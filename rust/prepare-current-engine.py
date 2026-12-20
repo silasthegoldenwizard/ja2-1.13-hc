@@ -16,9 +16,9 @@ EXPECTED_BASE_FILE_COUNT = 1891
 EXPECTED_BASE_TREE_SHA256 = (
     "4988c3649d4fe9df692d875ed39ce16ae0386d527e18d792ae4239401b56e705"
 )
-EXPECTED_FILE_COUNT = 2008
+EXPECTED_FILE_COUNT = 2009
 EXPECTED_TREE_SHA256 = (
-    "13d591f04c88cbd507eae045af12294399c42c2e9c7322de34f52008b9353605"
+    "9b72e8087e52e0c7fa142bae7f86bc44d6e6725ebf378f3e8bddc0be21f8cc29"
 )
 SOURCE_PATHS = (
     "Editor",
@@ -1039,6 +1039,18 @@ PATCHES = (
     (
         ROOT / "patches/rust-save-event-preflight-b465.patch",
         "a128cac8299e314c1d3dede65aaee91c4a5b182d99e664295570080f08748990",
+    ),
+    (
+        ROOT / "patches/rust-save-laptop-preflight-b465.patch",
+        "a408326b3f53d661c930f757f7eec872b32c423a48023ba79c2e01238b7723ba",
+    ),
+    (
+        ROOT / "patches/rust-save-laptop-span-b465.patch",
+        "4c22698771d2bf6f465e0a5f6ca080c834f492fb7299cfa618601d83fb72690b",
+    ),
+    (
+        ROOT / "patches/rust-save-candidate-owner-b465.patch",
+        "1dec84dcd170e2d25ba5a14753ebc3ada9a7c8aa617f61bd68e7a6d2cbaff12a",
     ),
 )
 

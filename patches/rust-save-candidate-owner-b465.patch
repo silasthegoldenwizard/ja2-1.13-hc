@@ -1,0 +1,286 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -37,6 +37,8 @@
+ #include "SaveLoadGame.h"
+ #ifdef P710_RUST_SAVE
+ #include "ja2_save.h"
++#include "vfs/Core/vfs.h"
++#include "vfs/Core/vfs_profile.h"
+ #endif
+ #include "Tactical Save.h"
+ #include "Squads.h"
+@@ -5089,6 +5091,67 @@
+ 	return TRUE;
+ }
+ 
++#ifdef P710_RUST_SAVE
++namespace p710::save_candidate
++{
++namespace
++{
++std::uint32_t code(bool value) { return value ? 1u : 0u; }
++std::uint32_t component(Component value) { return static_cast<std::uint32_t>(value); }
++}
++
++bool Begin(std::uint64_t token, bool inventoryRequired)
++{
++    auto* const vfs = getVFS();
++    auto* const profiles = vfs ? vfs->getProfileStack() : nullptr;
++    auto* const profile = profiles ? profiles->getWriteProfile() : nullptr;
++    if (!profile) return false;
++    const std::string root = profile->cRoot.to_string();
++    const Ja2SaveBytes bytes{reinterpret_cast<const std::uint8_t*>(root.data()), root.size()};
++    return ja2_save_candidate_begin(bytes, token, inventoryRequired ? 1 : 0) == 1;
++}
++bool Open(std::uint64_t token, Component value)
++{
++    return ja2_save_candidate_open(token, component(value)) == 1;
++}
++// Only initialized serializer bytes, not C++ objects with uninitialized padding.
++bool Write(std::uint64_t token, Component value, std::uint64_t start,
++           const void* data, std::size_t length)
++{
++    const Ja2SaveBytes bytes{static_cast<const std::uint8_t*>(data), length};
++    return ja2_save_candidate_write(token, component(value), start, bytes) == 1;
++}
++bool Seek(std::uint64_t token, Component value, std::uint64_t start, std::uint64_t end)
++{
++    return ja2_save_candidate_seek(token, component(value), start, end) == 1;
++}
++unsigned PrepareClose(std::uint64_t token, Component value, std::uint64_t expected)
++{
++    return ja2_save_candidate_prepare_close(token, component(value), expected);
++}
++bool Sync(std::uint64_t token, Component value)
++{
++    return ja2_save_candidate_sync(token, component(value)) == 1;
++}
++bool Close(std::uint64_t token, Component value)
++{
++    return ja2_save_candidate_close(token, component(value)) == 1;
++}
++unsigned Review(std::uint64_t token, Component value)
++{
++    return ja2_save_candidate_review(token, component(value));
++}
++unsigned Pair(std::uint64_t token, bool serializer, bool inventoryAbsent)
++{
++    return ja2_save_candidate_pair(token, code(serializer), code(inventoryAbsent));
++}
++bool Abort(std::uint64_t token)
++{
++    return ja2_save_candidate_abort(token) == 1;
++}
++}
++#endif
++
+ // WDS - Automatically try to save when an assertion failure occurs
+ extern bool alreadySaving = false;
+ extern bool bHideTopMessage;
+diff --git a/Ja2/SaveLoadGame.h b/Ja2/SaveLoadGame.h
+--- a/Ja2/SaveLoadGame.h
++++ b/Ja2/SaveLoadGame.h
+@@ -2,6 +2,8 @@
+ #define _SAVE_LOAD_GAME_H_
+ 
+ #include "GameSettings.h"
++#include <cstddef>
++#include <cstdint>
+ 
+ //forward declarations of common classes to eliminate includes
+ class OBJECTTYPE;
+@@ -96,6 +98,24 @@
+ #endif
+ BOOLEAN LoadSavedGame( int ubSavedGameID );
+ BOOLEAN LastLoadAttemptPreservedCurrentState();
++#ifdef P710_RUST_SAVE
++namespace p710::save_candidate
++{
++enum class Component : std::uint32_t { Inventory = 1, Main = 2 };
++// One strictly increasing nonzero token per generation. No writable FD escapes.
++bool Begin(std::uint64_t token, bool inventoryRequired);
++bool Open(std::uint64_t token, Component value);
++bool Write(std::uint64_t token, Component value, std::uint64_t start,
++           const void* data, std::size_t length);
++bool Seek(std::uint64_t token, Component value, std::uint64_t start, std::uint64_t end);
++unsigned PrepareClose(std::uint64_t token, Component value, std::uint64_t expected);
++bool Sync(std::uint64_t token, Component value);
++bool Close(std::uint64_t token, Component value);
++unsigned Review(std::uint64_t token, Component value);
++unsigned Pair(std::uint64_t token, bool serializer, bool inventoryAbsent);
++bool Abort(std::uint64_t token);
++}
++#endif
+ LOAD_SAVED_GAME_ATTEMPT LastLoadAttemptState();
+ UINT32 ClassifySavedGameLoadFailureMessage(UINT8 inventory, UINT8 squad, INT32 resolution, BOOLEAN profileAvailable);
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -607,6 +607,17 @@
+     --record-dispatch "${CMAKE_CURRENT_BINARY_DIR}/artifacts/xml-text/record-dispatch")
+ endif()
+ 
++if(P710_RUST_SAVE)
++  add_executable(p710_native_save_candidate_tests
++    "${P710_ENGINE_ROOT}/tests/native-core/native_save_candidate_tests.cpp")
++  target_link_libraries(p710_native_save_candidate_tests PRIVATE
++    ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++  target_link_options(p710_native_save_candidate_tests PRIVATE
++    "LINKER:--wrap=fsync" "LINKER:--wrap=close" "LINKER:--wrap=write")
++  add_dependencies(p710_native_save_candidate_tests p710_rust_save_header)
++  target_compile_definitions(p710_native_save_candidate_tests PRIVATE P710_RUST_SAVE)
++  add_test(NAME save.candidate_owner_content COMMAND p710_native_save_candidate_tests)
++endif()
+ add_executable(p710_native_profile101_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_profile101_tests.cpp")
+ target_link_libraries(p710_native_profile101_tests PRIVATE ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+diff --git a/tests/native-core/native_save_candidate_tests.cpp b/tests/native-core/native_save_candidate_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_save_candidate_tests.cpp
+@@ -0,0 +1,143 @@
++#include "SaveLoadGame.h"
++#include "FileMan.h"
++#include "vfs/Core/vfs.h"
++#include "vfs/Core/vfs_profile.h"
++#include "vfs/Core/Location/vfs_directory_tree.h"
++#include <array>
++#include <cstdlib>
++#include <cerrno>
++#include <cstdio>
++#include <cstring>
++#include <filesystem>
++#include <fcntl.h>
++#include <memory>
++#include <stdexcept>
++#include <string>
++#include <sys/stat.h>
++#include <unistd.h>
++
++namespace fs=std::filesystem;
++namespace {
++void check(bool value,const char* why) { if(!value) throw std::runtime_error(why); }
++std::array<unsigned char,7> expected{{'A','B',0,0,0,'C','D'}};
++
++bool native(const fs::path& path,bool substitute) {
++    const int fd=::open(path.c_str(),O_CLOEXEC|O_CREAT|O_EXCL|O_RDWR,0600);
++    check(fd>=0,"native exclusive open");
++    check(::write(fd,"AB",2)==2,"native first write");
++    check(::lseek(fd,5,SEEK_SET)==5,"native seek");
++    check(::write(fd,"CD",2)==2,"native second write");
++    check(::fsync(fd)==0&&::close(fd)==0,"native close");
++    if(substitute) {
++        const int edit=::open(path.c_str(),O_WRONLY|O_CLOEXEC);
++        check(edit>=0&&::pwrite(edit,"X",1,1)==1&&::close(edit)==0,"native substitution");
++    }
++    std::array<unsigned char,8> bytes{};
++    const int read=::open(path.c_str(),O_RDONLY|O_CLOEXEC);
++    check(read>=0,"native reopen");
++    const auto count=::read(read,bytes.data(),bytes.size());
++    check(::close(read)==0,"native read close");
++    return count==static_cast<ssize_t>(expected.size()) &&
++           std::memcmp(bytes.data(),expected.data(),expected.size())==0;
++}
++
++void mount(const fs::path& root) {
++    auto location=std::make_unique<vfs::CDirectoryTree>(vfs::Path(),vfs::Path(root.string()));
++    check(location->init(),"candidate VFS init");
++    auto profile=std::make_unique<vfs::CVirtualProfile>("candidate-owner",vfs::Path(root.string()),true);
++    auto* const rawLocation=location.get();auto* const rawProfile=profile.get();
++    profile->addLocation(location.release());
++    getVFS()->getProfileStack()->pushProfile(profile.release());
++    check(getVFS()->addLocation(rawLocation,rawProfile),"candidate VFS mount");
++}
++
++enum class Fault { None, Short, Mutate, SyncError, CloseError };
++Fault fault = Fault::None;
++int writer = -1;
++unsigned closes = 0;
++bool measured = false;
++}
++
++extern "C" int __real_fsync(int);
++extern "C" ssize_t __real_write(int, const void*, size_t);
++extern "C" int __real_close(int);
++extern "C" ssize_t __wrap_write(int fd, const void* bytes, size_t count) {
++    if (fault == Fault::Short && count == 2) {
++        fault = Fault::None;
++        return __real_write(fd, bytes, 1);
++    }
++    return __real_write(fd, bytes, count);
++}
++extern "C" int __wrap_fsync(int fd) {
++    if (!measured) return __real_fsync(fd);
++    writer = fd;
++    struct stat status{};
++    std::array<unsigned char, 7> bytes{};
++    // Independently verify the anonymous output, including the seek gap.
++    if (::fstat(fd, &status) || !S_ISREG(status.st_mode) || status.st_nlink ||
++        status.st_size != 7 || ::pread(fd, bytes.data(), 7, 0) != 7 || bytes != expected)
++        std::abort();
++    if (fault == Fault::SyncError) { errno = EIO; return -1; }
++    if (fault == Fault::Mutate && ::pwrite(fd, "X", 1, 1) != 1) std::abort();
++    return __real_fsync(fd);
++}
++extern "C" int __wrap_close(int fd) {
++    const int result = __real_close(fd);
++    if (measured && fd == writer) {
++        ++closes;
++        if (fault == Fault::CloseError) { errno = EIO; return -1; }
++    }
++    return result;
++}
++
++namespace {
++using namespace p710::save_candidate;
++bool output(std::uint64_t id, Component c, Fault mode) {
++    check(Open(id, c), "open");
++    fault = mode;
++    const bool first = Write(id, c, 0, "AB", 2);
++    if (mode == Fault::Short) {
++        check(!first && fault == Fault::None && !Write(id, c, 0, "AB", 2), "short write");
++        return false;
++    }
++    check(first && Seek(id, c, 2, 5) && Write(id, c, 5, "CD", 2), "serializer");
++    check(PrepareClose(id, c, 7) == 2, "extent");
++    writer = -1; closes = 0; measured = true;
++    const bool synced = Sync(id, c);
++    const bool closed = Close(id, c);
++    measured = false; fault = Fault::None;
++    check(writer >= 0 && closes == 1, "single writer close");
++    check(synced == (mode != Fault::SyncError), "sync status");
++    check(closed == (synced && mode != Fault::CloseError), "close status");
++    return Review(id, c) == 3;
++}
++}
++
++int main() try {
++    char scratch[] = "save-candidate-XXXXXX";
++    check(::mkdtemp(scratch) != nullptr, "exclusive test profile");
++    const auto root = fs::absolute(scratch);
++    const bool good = native(root / "native-good.sav", false);
++    const bool changed = native(root / "native-changed.sav", true);
++    check(good && !changed, "C++ oracle");
++    mount(root);
++    std::uint64_t id = 0;
++    for (bool required : {false, true}) {
++        for (auto mode : {Fault::None, Fault::Mutate, Fault::Short, Fault::SyncError, Fault::CloseError}) {
++            ++id;
++            check(Begin(id, required) && !Begin(id+1, false), "generation");
++            if (required) check(output(id, Component::Inventory, mode) == (mode == Fault::None), "IPQ");
++            const bool main = output(id, Component::Main, required ? Fault::None : mode);
++            check(main == (required || mode == Fault::None), "main result");
++            const bool accepted = Pair(id, true, !required) == 3;
++            check(accepted == (mode == Fault::None ? good : changed), "generation verdict");
++            check(Abort(id) && !Abort(id), "cleanup");
++            check(std::distance(fs::directory_iterator(root), fs::directory_iterator{}) == 2, "no new names");
++        }
++    }
++    fs::remove(root / "native-good.sav");
++    fs::remove(root / "native-changed.sav");
++    check(fs::remove(root), "empty test root");
++    std::puts("candidate: anonymous main and IPQ, C++ bytes, short write, mutation, sync and close verified");
++    return 0;
++} catch(const std::exception& ex) { std::fprintf(stderr,"FAIL: %s\n",ex.what());return 1; }

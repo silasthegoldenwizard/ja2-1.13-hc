@@ -1,10 +1,12 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 mod buffer;
+mod candidate;
 mod display;
 mod dossier;
 mod finance;
 mod groups;
+mod laptop_span;
 mod ledger;
 mod mail;
 mod messages;

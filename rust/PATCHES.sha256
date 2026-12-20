@@ -248,3 +248,6 @@ c63448716e8fcb8740e03e185abc29356e116b2ba36bcc9ae22be776e9f4817a  patches/rust-s
 2cc1e15f4f616676bb19f06906352fc02f5cc3855a4e2ffdc1d1f4ea8f6065cc  patches/rust-save-clock-preflight-b465.patch
 3a7183be6eb98045f764ee66be02aedfa7179e57e5e08385d299d641db772803  patches/rust-save-tactical-team-preflight-b465.patch
 a128cac8299e314c1d3dede65aaee91c4a5b182d99e664295570080f08748990  patches/rust-save-event-preflight-b465.patch
+a408326b3f53d661c930f757f7eec872b32c423a48023ba79c2e01238b7723ba  patches/rust-save-laptop-preflight-b465.patch
+4c22698771d2bf6f465e0a5f6ca080c834f492fb7299cfa618601d83fb72690b  patches/rust-save-laptop-span-b465.patch
+1dec84dcd170e2d25ba5a14753ebc3ada9a7c8aa617f61bd68e7a6d2cbaff12a  patches/rust-save-candidate-owner-b465.patch

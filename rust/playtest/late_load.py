@@ -8,7 +8,8 @@ def rows(data):
     for line in data.decode("ascii").splitlines():
         fields = line.split()
         require(len(fields) == 7 and fields[0] in
-                {"candidate", "clock", "destroy", "header", "options", "tactical",
+                {"candidate", "clock", "destroy", "event_cut", "event_read", "event_result",
+                 "header", "laptop_cut", "laptop_read", "laptop_result", "options", "tactical",
                  "team", "team_result", "town"}
                 and all(value.lstrip("-").isdigit() for value in fields[1:]),
                 "Ungültige Rückmeldung der späten Ladeprobe")
@@ -173,6 +174,52 @@ def verify_team(data, trace, saved):
                 team="gegner", maximum=maximum, abgelehnte_anzahl=count,
                 preflight=6, abbauten_vor_fehler=0, fortsetzung=True,
                 folgeeingabe=True, kartenhandler=2, neustart=False,
+                erneut_geladen=True)
+
+
+def verify_event(data, trace, saved, *, laptop=False):
+    parsed = rows(data)
+    block = "laptop" if laptop else "event"
+    result = block + "_result"
+    require([row[0] for row in parsed] ==
+            ["town", "header", "options", "tactical", block + "_cut", result,
+             "town", "header", "options", "tactical", "event_read",
+             *(["laptop_read"] if laptop else []), result],
+            "Blockprüfung oder Kartenhandler in falscher Reihenfolge")
+    (town_a, header_a, options_a, tactical_a, cut, result_a,
+     town_b, header_b, options_b, tactical_b, read, *tail) = parsed
+    result_b = tail[-1]
+    require(town_a[1:] == (0, 0, 0, 1, 0, 1) and town_b[1:] == (0, 0, 0, 0, 1, 1),
+            "Regulärer Stadtfilter-Handler weicht ab")
+    for attempt, header, options, tactical in ((1, header_a, options_a, tactical_a),
+                                                (2, header_b, options_b, tactical_b)):
+        span = saved["bytes"]
+        require(header[1:] == (attempt, span, header_a[3], 0, 1, 1) and 0 < header[3] < span and
+                options[1:] == (attempt, span, options_a[3], header[3], 1, 1) and options[3] > 0 and
+                tactical[1:] == (attempt, span, tactical_a[3], options[4] + options[3], 1, 1) and
+                62 < tactical[3] < span - tactical[4],
+                "Vollständiger Originalpuffer und fester Ladepräfix nicht belegt")
+    offset = tactical_a[4] + tactical_a[3]
+    _, attempt, span, limit, actual_offset, ok, count = cut
+    events_end = offset + 4 + count * 32
+    require((attempt, span, actual_offset, ok) == (1, saved["bytes"], offset, 1) and
+            count > 0 and events_end <= span, "Ereignisgrenze vor der Probe nicht belegt")
+    if laptop:
+        header_size = 257856  # Linux-x86-64-Layout der C++-Referenz.
+        require(limit + 1 == events_end + header_size <= span and
+                tail[0][1:] == (2, span, header_size, events_end, 1, 1),
+                "Kurzer Laptop-Kopf oder vollständige Kopie beim zweiten Versuch fehlt")
+        details = dict(laptopoffset=events_end, laptopkopfbytes=header_size, fehlende_laptopbytes=1)
+    else:
+        require(limit + 1 == events_end, "Ereignisblock nicht um genau ein Byte gekürzt")
+        details = dict(ereignisoffset=offset, fehlende_ereignisbytes=1)
+    require(read[1:] == (2, span, 4, offset, 1, 1) and
+            result_a[1:] == (1, 0, 1, 0, 1, 0) and result_b[1:] == (2, 0, 0, 0, 1, 1),
+            "Frühe Ablehnung, originaler Ereignisleser oder erfolgreicher Zweitversuch fehlt")
+    preserved_retry(trace, saved)
+    return dict(**details,
+                ausgeblendete_pufferbytes=span - limit, abbauten_vor_fehler=0,
+                fortsetzung=True, folgeeingabe=True, kartenhandler=2, neustart=False,
                 erneut_geladen=True)
 
 

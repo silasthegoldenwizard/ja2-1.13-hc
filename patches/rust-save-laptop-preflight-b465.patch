@@ -1,0 +1,225 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -6626,7 +6626,38 @@
+ #endif
+ }
+ 
+-BOOLEAN LoadSavedGame( int ubSavedGameID )
++static bool LaptopBlockFits(const CHAR8* buffer, std::size_t remaining)
++{
++    using Header = LaptopSaveInfoStruct;
++    static_assert(std::is_standard_layout<Header>::value,
++                  "Laptop preflight requires a standard-layout header");
++
++    if (remaining < sizeof(Header))
++        return false;
++
++    const auto* bytes = reinterpret_cast<const unsigned char*>(buffer);
++    const UINT8 orders =
++        bytes[offsetof(Header, usNumberOfBobbyRayOrderItems)];
++    const UINT8 ordersUsed =
++        bytes[offsetof(Header, usNumberOfBobbyRayOrderUsed)];
++    const UINT8 payouts =
++        bytes[offsetof(Header, ubNumberLifeInsurancePayouts)];
++    const UINT8 payoutsUsed =
++        bytes[offsetof(Header, ubNumberLifeInsurancePayoutUsed)];
++
++    remaining -= sizeof(Header);
++    if (ordersUsed != 0)
++    {
++        if (orders > remaining / sizeof(BobbyRayOrderStruct))
++            return false;
++        remaining -= std::size_t{orders} * sizeof(BobbyRayOrderStruct);
++    }
++
++    return payoutsUsed == 0 ||
++           payouts <= remaining / sizeof(LIFE_INSURANCE_PAYOUT);
++}
++
++BOOLEAN LoadSavedGame( int ubSavedGameID )
+ {
+ 	HWFILE	hFile;
+ 	SAVED_GAME_HEADER SaveGameHeader;
+@@ -6821,6 +6852,17 @@
+ 		saveInput.FreeBuffer();
+ 		return(FALSE);
+ 	}
++
++	// The event checks above bound this span before multiplication.
++	const std::size_t eventSpan =
++		sizeof(eventCount) + std::size_t{eventCount} * sizeof(STRATEGICEVENT);
++	if (!LaptopBlockFits(eventBuffer + eventSpan, eventBytes - eventSpan))
++	{
++		DebugMsg(TOPIC_JA2, DBG_LEVEL_3,
++			String("Laptop block exceeds save buffer before teardown"));
++		saveInput.FreeBuffer();
++		return(FALSE);
++	}
+ 
+ 	gLastLoadAttempt.fPreservedCurrentState = FALSE;
+ 
+diff --git a/tests/native-core/native_save_input_tests.cpp b/tests/native-core/native_save_input_tests.cpp
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -8,6 +8,7 @@
+ #include "SaveLoadGame.h"
+ #include "Game Clock.h"
+ #include "Game Events.h"
++#include "LaptopSave.h"
+ #include "Timer Control.h"
+ #include "Text.h"
+ #include "FileMan.h"
+@@ -122,14 +123,34 @@
+ unsigned tacticalCalls, tacticalRustCalls, directTacticalRustCalls;
+ unsigned teamRustCalls;
+ bool directTactical;
+-bool eventCases;
++bool eventCases, laptopCases;
++unsigned laptopCase;
+ bool eventShort, eventHeaderShort, eventRead;
+ constexpr std::size_t eventOffset = headerBytes + sizeof(GAME_OPTIONS) + sizeof(TacticalStatusType)
+     + 2 * sizeof(INT16) + sizeof(INT8) + GAME_CLOCK_WIRE_BYTES;
+ 
++constexpr auto laptopHeader = sizeof(LaptopSaveInfoStruct);
++std::size_t laptopTail() {
++    return ((laptopCase & 2u) ? sizeof(BobbyRayOrderStruct) : 0u)
++        + ((laptopCase & 4u) ? sizeof(LIFE_INSURANCE_PAYOUT) : 0u);
++}
+ Case eventCase() {
++    if (laptopCases)
++        return {eventOffset + sizeof(UINT32) + sizeof(STRATEGICEVENT) + laptopHeader
++                + laptopTail() - (eventShort ? 1u : 0u), 0};
+     return {eventOffset + sizeof(UINT32) + (eventHeaderShort ? 0 : sizeof(STRATEGICEVENT))
+-            - (eventShort ? 1u : 0u), 0};
++            + (eventShort ? 0u : laptopHeader) - (eventShort ? 1u : 0u), 0};
++}
++bool needsLaptopFixture() {
++    return scenario == Scenario::Commit || scenario == Scenario::OldCommit ||
++        scenario == Scenario::TacticalEntry || scenario == Scenario::ClockEntry;
++}
++std::size_t inputAllocationLimit() {
++    return allocationLimit + (needsLaptopFixture() ? laptopHeader : 0u);
++}
++Case withLaptopFixture(Case spec) {
++    if (needsLaptopFixture()) spec.physical += laptopHeader;
++    return spec;
+ }
+ char sentinel;
+ STR16 messages[128]{};
+@@ -164,6 +185,21 @@
+     if (countOffset <= count && sizeof(UINT32) <= count - countOffset) {
+         const UINT32 events = eventCases ? 1 : 0;
+         std::memcpy(output + countOffset, &events, sizeof(events));
++        const auto laptop = countOffset + sizeof(events) + events * sizeof(STRATEGICEVENT);
++        if (laptop <= count) {
++            auto* head = output + laptop;
++            const auto available = count - laptop;
++            std::memset(head, 0, available < laptopHeader ? available : laptopHeader);
++            if (laptopHeader > available) return;
++            if (laptopCases && (laptopCase & 2u)) {
++                head[offsetof(LaptopSaveInfoStruct, usNumberOfBobbyRayOrderItems)] = 1;
++                head[offsetof(LaptopSaveInfoStruct, usNumberOfBobbyRayOrderUsed)] = 1;
++            }
++            if (laptopCases && (laptopCase & 4u)) {
++                head[offsetof(LaptopSaveInfoStruct, ubNumberLifeInsurancePayouts)] = 1;
++                head[offsetof(LaptopSaveInfoStruct, ubNumberLifeInsurancePayoutUsed)] = 1;
++            }
++        }
+     }
+ }
+ 
+@@ -273,7 +309,7 @@
+     static_assert(caseCount == 36);
+     if (id >= caseCount) { check(false); return; }
+ 
+-    Case spec = eventCases ? eventCase() : cases[id];
++    Case spec = eventCases ? eventCase() : withLaptopFixture(cases[id]);
+     if (scenario == Scenario::TacticalShort109)
+         spec = {headerBytes + sizeof(TacticalStatusType) + 2 * sizeof(INT16) + sizeof(INT8) - 5, 0};
+     if (scenario == Scenario::TacticalShort110)
+@@ -364,7 +400,7 @@
+         ++allocations;
+         allocated = static_cast<std::size_t>(logical) + 1;
+         emit(Allocate);
+-        if (fault(NoMemory) || allocated > allocationLimit) {
++        if (fault(NoMemory) || allocated > inputAllocationLimit()) {
+             emit(AllocNull);
+             if (!close()) expectedOutcome = AtClose;
+             return;
+@@ -787,7 +823,7 @@
+     ++p.allocations;
+     p.allocated = bytes;
+     mark(Allocate);
+-    if (!has(NoMemory) && bytes <= allocationLimit) {
++    if (!has(NoMemory) && bytes <= inputAllocationLimit()) {
+         p.buffer = static_cast<unsigned char*>(__real_malloc(bytes));
+         if (p.buffer && bytes) std::memset(p.buffer, 0xa5, bytes);
+     }
+@@ -885,7 +921,7 @@
+             check(*static_cast<UINT32*>(destination) == 1);
+             return result;
+         }
+-        check(cursor == gpLoadBufferStart + giLoadBufferSize);
++        check(cursor == gpLoadBufferStart + giLoadBufferSize - laptopHeader - (laptopCases ? laptopTail() : 0u));
+         mark(EventReader);
+         throw AtEventReader;
+     }
+@@ -1030,7 +1066,8 @@
+     const bool dispatch = argc == 2 && !std::strcmp(argv[1], "--dispatch");
+     const bool effects = argc == 2 && !std::strcmp(argv[1], "--effects");
+     const bool preflight = argc == 2 && !std::strcmp(argv[1], "--preflight");
+-    eventCases = argc == 2 && !std::strcmp(argv[1], "--event-preflight");
++    laptopCases = argc == 2 && !std::strcmp(argv[1], "--laptop-preflight");
++    eventCases = laptopCases || (argc == 2 && !std::strcmp(argv[1], "--event-preflight"));
+     const bool commit = eventCases || (argc == 2 && !std::strcmp(argv[1], "--commit"));
+     const bool semantic = argc == 2 && !std::strcmp(argv[1], "--semantic");
+     const bool semanticEffects = argc == 2 && !std::strcmp(argv[1], "--semantic-effects");
+@@ -1103,7 +1140,7 @@
+     };
+     const unsigned runs = semantic || semanticEffects
+         ? sizeof semanticScenarios / sizeof *semanticScenarios
+-        : (eventCases ? 3u : tacticalShort || clockShort ? 2u :
++        : (eventCases ? (laptopCases ? 8u : 3u) : tacticalShort || clockShort ? 2u :
+             (headerReturns || preflight || commit || tacticalReject || tacticalTeamReject || tacticalEntry || clockEntry
+             ? 1u
+             : (effects ? sizeof targets / sizeof *targets : sizeof cases / sizeof *cases)));
+@@ -1116,7 +1153,8 @@
+                             (tacticalTeamReject ? Scenario::TacticalTeamReject :
+                             (tacticalEntry ? Scenario::TacticalEntry :
+                                 (clockEntry ? Scenario::ClockEntry : Scenario::Ordinary))))))));
+-        eventRead = eventCases && iCase == 2;
++        laptopCase = iCase;
++        eventRead = eventCases && (laptopCases ? (iCase & 1u) != 0 : iCase == 2);
+         if (eventRead) scenario = Scenario::ClockEntry;
+         optionsPasses = scenario != Scenario::InvalidOptions;
+         const unsigned id = preflight || commit || semantic || semanticEffects || tacticalReject || tacticalTeamReject ||
+@@ -1132,7 +1170,7 @@
+         p = Probe{};
+         eventShort = eventCases && !eventRead;
+         eventHeaderShort = eventCases && iCase == 0;
+-        p.spec = eventCases ? eventCase() : cases[id];
++        p.spec = eventCases ? eventCase() : withLaptopFixture(cases[id]);
+         if (scenario == Scenario::TacticalShort109)
+             p.spec = {headerBytes + sizeof(TacticalStatusType) + 2 * sizeof(INT16) + sizeof(INT8) - 5, 0};
+         if (scenario == Scenario::TacticalShort110)
+@@ -1224,6 +1262,8 @@
+         std::printf("input: %u rejected substitutions\n", runs);
+     else if (preflight)
+         std::printf("input: invalid game options preserve current state\n");
++    else if (laptopCases)
++        std::puts("input: four short laptop blocks rejected before teardown; four exact prefixes accepted");
+     else if (eventCases)
+         std::printf("input: short event count and queue rejected before teardown; real reader consumes complete queue\n");
+     else if (commit)
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -729,6 +729,7 @@
+ add_test(NAME save.input_tactical_reject COMMAND p710_native_save_input_tests --tactical-reject)
+ add_test(NAME save.input_tactical_team_reject COMMAND p710_native_save_input_tests --tactical-team-reject)
+ add_test(NAME save.input_event_preflight COMMAND p710_native_save_input_tests --event-preflight)
++add_test(NAME save.input_laptop_preflight COMMAND p710_native_save_input_tests --laptop-preflight)
+ add_test(NAME save.input_tactical_short COMMAND p710_native_save_input_tests --tactical-short)
+ add_test(NAME save.input_tactical_entry COMMAND p710_native_save_input_tests --tactical-entry)
+ add_test(NAME save.input_clock_short COMMAND p710_native_save_input_tests --clock-short)

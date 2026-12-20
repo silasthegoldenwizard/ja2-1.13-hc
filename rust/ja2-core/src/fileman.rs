@@ -6,6 +6,7 @@ pub mod paths;
 pub mod query;
 pub mod registry;
 pub mod search;
+pub mod staging;
 
 use std::cmp::Ordering;
 
