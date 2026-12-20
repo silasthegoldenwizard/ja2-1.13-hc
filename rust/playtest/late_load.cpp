@@ -3,6 +3,8 @@
 #include "Overhead.h"
 #include "SaveLoadGame.h"
 #include "Game Clock.h"
+#include "Game Events.h"
+#include "LaptopSave.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -22,6 +24,10 @@ int destroyStep;
 bool headerOk;
 GAME_OPTIONS optionsBefore;
 bool optionsSnapshot;
+UINT32 eventCount;
+constexpr int eventOffset = sizeof(SAVED_GAME_HEADER) + sizeof(GAME_OPTIONS) +
+	sizeof(TacticalStatusType) + 2 * sizeof(INT16) + sizeof(INT8) + GAME_CLOCK_WIRE_BYTES;
+static_assert(sizeof(UINT32) == 4 && sizeof(STRATEGICEVENT) == 32);
 
 const char* failureMode()
 {
@@ -35,6 +41,8 @@ const char* failureMode()
 bool readerMode() { return std::strcmp(failureMode(), "reader") == 0; }
 bool clockMode() { return std::strcmp(failureMode(), "clock") == 0; }
 bool teamMode() { return std::strcmp(failureMode(), "team") == 0; }
+bool laptopMode() { return std::strcmp(failureMode(), "laptop") == 0; }
+bool eventPrefixMode() { return laptopMode() || std::strcmp(failureMode(), "event") == 0; }
 
 int output()
 {
@@ -58,6 +66,11 @@ void record(const char* kind, int current, int span, int size, int offset, int o
 
 void destroy(int expected)
 {
+	if (eventPrefixMode() && attempt == 1)
+	{
+		record("destroy", attempt, expected, 0, 0, 0, 1);
+		std::abort();
+	}
 	if ((!readerMode() && !clockMode()) || injection != Injection::armed || attempt != 1) return;
 	if (++destroyStep != expected || LastLoadAttemptPreservedCurrentState() != FALSE)
 		std::abort();
@@ -79,7 +92,7 @@ extern "C" BOOLEAN __wrap__Z20ValidateDataInBufferPcS_ii(
 	CHAR8* source, CHAR8* start, INT32 span, INT32 size)
 {
 	const BOOLEAN accepted = __real__Z20ValidateDataInBufferPcS_ii(source, start, span, size);
-	if (!readerMode() && !clockMode() && !teamMode()) return accepted;
+	if (!readerMode() && !clockMode() && !teamMode() && !eventPrefixMode()) return accepted;
 	const bool same = headerOk && start == bufferStart && span == bufferSize &&
 		gpLoadBufferStart == bufferStart && giLoadBufferSize == bufferSize;
 	const int offset = same && source >= start && source <= start + span
@@ -106,7 +119,7 @@ extern "C" BOOLEAN __wrap__Z20ValidateDataInBufferPcS_ii(
 extern "C" BOOLEAN __wrap__Z18LoadDataFromBufferPvRPciPKc(
 	PTR destination, CHAR8*& source, INT32 size, const CHAR8* label)
 {
-	if (teamMode() && injection == Injection::armed && attempt == 1 && label &&
+	if ((teamMode() || eventPrefixMode()) && injection == Injection::armed && attempt == 1 && label &&
 		std::strcmp(label, "field by field data") == 0)
 	{
 		const bool same = headerOk && gpLoadBufferStart == bufferStart &&
@@ -125,6 +138,25 @@ extern "C" BOOLEAN __wrap__Z18LoadDataFromBufferPvRPciPKc(
 			offset == teamOffset && bufferSize - offset >= size &&
 			gfBufferLoadFailed == FALSE;
 		if (!valid) std::abort();
+		if (eventPrefixMode())
+		{
+			constexpr int recordsOffset = eventOffset + sizeof(UINT32);
+			if (bufferSize < recordsOffset) std::abort();
+			std::memcpy(&eventCount, bufferStart + eventOffset, sizeof(eventCount));
+			if (eventCount == 0 || eventCount > (bufferSize - recordsOffset) / sizeof(STRATEGICEVENT))
+				std::abort();
+			const BOOLEAN result = __real__Z18LoadDataFromBufferPvRPciPKc(destination, source, size, label);
+			if (!result) std::abort();
+			// End the private view one byte before the selected boundary.
+			const int eventsEnd = recordsOffset + static_cast<int>(eventCount * sizeof(STRATEGICEVENT));
+			constexpr int laptopHeader = sizeof(LaptopSaveInfoStruct);
+			if (laptopMode() && bufferSize - eventsEnd < laptopHeader) std::abort();
+			giLoadBufferSize = eventsEnd + (laptopMode() ? laptopHeader : 0) - 1;
+			injection = Injection::consumed;
+			record(laptopMode() ? "laptop_cut" : "event_cut", attempt, bufferSize,
+				giLoadBufferSize, eventOffset, 1, eventCount);
+			return result;
+		}
 		TacticalTeamType savedTeams[MAXTEAMS]{};
 		std::memcpy(savedTeams, source, sizeof(savedTeams));
 		const UINT32 maximum = gGameExternalOptions.ubGameMaximumNumberOfEnemies;
@@ -146,6 +178,26 @@ extern "C" BOOLEAN __wrap__Z18LoadDataFromBufferPvRPciPKc(
 		injection = Injection::consumed;
 		record("team", attempt, bufferSize, size, offset, 1,
 			static_cast<int>((maximum << 16) | count));
+		return result;
+	}
+	if (eventPrefixMode() && attempt == 2 && label && std::strcmp(label, "uiNumGameEvents") == 0)
+	{
+		const bool valid = headerOk && gpLoadBufferStart == bufferStart && giLoadBufferSize == bufferSize &&
+			source == bufferStart + eventOffset && size == sizeof(UINT32) && destination;
+		const BOOLEAN result = __real__Z18LoadDataFromBufferPvRPciPKc(destination, source, size, label);
+		const bool ok = valid && result && source == bufferStart + eventOffset + size &&
+			*static_cast<UINT32*>(destination) == eventCount;
+		record("event_read", attempt, bufferSize, size, eventOffset, ok, result != FALSE);
+		return result;
+	}
+	if (laptopMode() && attempt == 2 && label && std::strcmp(label, "LaptopSaveInfo") == 0)
+	{
+		const int offset = eventOffset + sizeof(UINT32) + eventCount * sizeof(STRATEGICEVENT);
+		const bool valid = headerOk && gpLoadBufferStart == bufferStart && giLoadBufferSize == bufferSize &&
+			source == bufferStart + offset && size == sizeof(LaptopSaveInfoStruct) && destination;
+		const BOOLEAN result = __real__Z18LoadDataFromBufferPvRPciPKc(destination, source, size, label);
+		const bool ok = valid && result && source == bufferStart + offset + size;
+		record("laptop_read", attempt, bufferSize, size, offset, ok, result != FALSE);
 		return result;
 	}
 	if (!clockMode() || injection != Injection::armed || attempt != 1 ||
@@ -206,7 +258,7 @@ extern "C" BOOLEAN __wrap__Z18LoadDataFromBufferPvRPciS0_iPKc(
 		const BOOLEAN result = __real__Z18LoadDataFromBufferPvRPciS0_iPKc(
 			destination, source, size, start, span, label);
 		record("options", attempt, span, size, offset, valid && result, 1);
-		if (!readerMode() && !clockMode() && !teamMode() &&
+		if (!readerMode() && !clockMode() && !teamMode() && !eventPrefixMode() &&
 			injection == Injection::armed && valid && result)
 		{
 			injection = Injection::consumed;
@@ -224,13 +276,14 @@ extern "C" BOOLEAN __wrap__Z18LoadDataFromBufferPvRPciS0_iPKc(
 
 void RecordLateLoadResult(BOOLEAN result)
 {
-	if (!teamMode()) return;
+	if (!teamMode() && !eventPrefixMode()) return;
 	const LOAD_SAVED_GAME_ATTEMPT state = LastLoadAttemptState();
 	const bool expected = attempt == 1
-		? result == FALSE && state.fPreservedCurrentState == TRUE && state.uiPreflightResult == 6
+		? result == FALSE && state.fPreservedCurrentState == TRUE && state.uiPreflightResult == (teamMode() ? 6u : 0u)
 		: attempt == 2 && result == TRUE && state.fPreservedCurrentState == FALSE &&
 			state.uiPreflightResult == 0;
-	record("team_result", attempt, static_cast<int>(state.uiPreflightResult),
+	const char* kind = teamMode() ? "team_result" : laptopMode() ? "laptop_result" : "event_result";
+	record(kind, attempt, static_cast<int>(state.uiPreflightResult),
 		state.fPreservedCurrentState, destroyStep,
 		injection == Injection::consumed && expected, result != FALSE);
 }

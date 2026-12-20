@@ -1623,6 +1623,23 @@ def status_test(name):
                 "last[team] = std::min<uint16_t>(uint16_t(sum - 1), input.total_soldiers); } } "
                 "return observed.status != status || observed.reserved[0] || observed.reserved[1] || "
                 "std::memcmp(observed.last, last, sizeof(last)); }()")
+    if name == "ja2_save_laptop_span":
+        return ("[&] { if (!header || !order_width || !payout_width || header > available) return observed != 0; "
+                "size_t left = available - header; "
+                "if (orders_used) { if (orders > left / order_width) return observed != 0; "
+                "left -= orders * order_width; } "
+                "if (payouts_used) { if (payouts > left / payout_width) return observed != 0; "
+                "left -= payouts * payout_width; } return observed != available - left; }()")
+    if name in {"ja2_save_candidate_begin", "ja2_save_candidate_open"}:
+        return "observed > 1"
+    if name in {"ja2_save_candidate_write", "ja2_save_candidate_seek",
+                "ja2_save_candidate_sync", "ja2_save_candidate_close",
+                "ja2_save_candidate_abort"}:
+        return "observed > 1"
+    if name == "ja2_save_candidate_prepare_close":
+        return "observed > 2"
+    if name in {"ja2_save_candidate_review", "ja2_save_candidate_pair"}:
+        return "observed != 0 && observed != 1 && observed != 3"
     if name == "ja2_save_read":
         return ("observed != uint32_t(start && current >= start && total >= 0 && size >= 0 && (!size || has_dst) && "
                 "size <= total && size_t(total) <= SIZE_MAX-start && current-start <= size_t(total-size))")

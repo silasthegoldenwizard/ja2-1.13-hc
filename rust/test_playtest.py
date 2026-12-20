@@ -76,6 +76,53 @@ class LateLoadTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 late_load.verify_team(broken, self.trace(), dict(bytes=1000, unveraendert=True))
 
+    def test_cut_event_record_preserves_game_and_retry(self):
+        data = (b"town 0 0 0 1 0 1\n"
+                b"header 1 2000 800 0 1 1\n"
+                b"options 1 2000 20 800 1 1\n"
+                b"tactical 1 2000 180 820 1 1\n"
+                b"event_cut 1 2000 1035 1000 1 1\n"
+                b"event_result 1 0 1 0 1 0\n"
+                b"town 0 0 0 0 1 1\n"
+                b"header 2 2000 800 0 1 1\n"
+                b"options 2 2000 20 800 1 1\n"
+                b"tactical 2 2000 180 820 1 1\n"
+                b"event_read 2 2000 4 1000 1 1\n"
+                b"event_result 2 0 0 0 1 1\n")
+        saved = dict(bytes=2000, unveraendert=True)
+        result = late_load.verify_event(data, self.trace(), saved)
+        self.assertEqual((result["fehlende_ereignisbytes"], result["ausgeblendete_pufferbytes"],
+                          result["abbauten_vor_fehler"], result["erneut_geladen"]), (1, 965, 0, True))
+        for before, after in ((b"1035", b"1036"), (b"event_read 2 2000", b"event_read 1 2000"),
+                              (b"event_result 1 0 1 0", b"event_result 1 0 1 1")):
+            with self.assertRaises(RuntimeError):
+                late_load.verify_event(data.replace(before, after), self.trace(), saved)
+
+    def test_cut_laptop_head_preserves_game_and_reads_original_on_retry(self):
+        data = (b"town 0 0 0 1 0 1\n"
+                b"header 1 300000 800 0 1 1\n"
+                b"options 1 300000 20 800 1 1\n"
+                b"tactical 1 300000 180 820 1 1\n"
+                b"laptop_cut 1 300000 258891 1000 1 1\n"
+                b"laptop_result 1 0 1 0 1 0\n"
+                b"town 0 0 0 0 1 1\n"
+                b"header 2 300000 800 0 1 1\n"
+                b"options 2 300000 20 800 1 1\n"
+                b"tactical 2 300000 180 820 1 1\n"
+                b"event_read 2 300000 4 1000 1 1\n"
+                b"laptop_read 2 300000 257856 1036 1 1\n"
+                b"laptop_result 2 0 0 0 1 1\n")
+        saved = dict(bytes=300000, unveraendert=True)
+        result = late_load.verify_event(data, self.trace(), saved, laptop=True)
+        self.assertEqual((result["laptopoffset"], result["laptopkopfbytes"], result["fehlende_laptopbytes"],
+                          result["abbauten_vor_fehler"], result["erneut_geladen"]), (1036, 257856, 1, 0, True))
+        for before, after in ((b"258891", b"1035"), (b"258891", b"258892"),
+                              (b"laptop_read 2 300000 257856 1036 1 1\n", b""),
+                              (b"257856 1036 1 1", b"257856 1037 1 1"),
+                              (b"laptop_result 1 0 1 0", b"laptop_result 1 0 1 1")):
+            with self.subTest(before=before, after=after), self.assertRaises(RuntimeError):
+                late_load.verify_event(data.replace(before, after), self.trace(), saved, laptop=True)
+
     def test_clock_reader_failure_is_destructive_after_twelve_steps(self):
         data = (b"town 0 0 0 1 0 1\n"
                 b"header 1 2000 800 0 1 1\n"
@@ -106,6 +153,32 @@ class LateLoadTests(unittest.TestCase):
                        data.replace(b"clock 1 2000 4 1581 1 0", b"clock 1 2000 4 1581 1 1")):
             with self.assertRaises(RuntimeError):
                 late_load.verify_clock(broken, trace, dict(bytes=2000, unveraendert=True))
+
+
+class CampaignProfileTests(unittest.TestCase):
+    def test_stage_pins_only_the_private_campaign_resolution(self):
+        with tempfile.TemporaryDirectory() as path, patch.object(drive, "WORKSPACE", Path(path)):
+            source = Path(path) / "profile"
+            source.mkdir()
+            (source / "Language.ini").write_bytes(b"lang")
+            (source / "vfs_config.native.ini").write_bytes(b"PROFILE_ROOT = " + bytes(source) + b"\nWRITE = true\n")
+            ini = source / "Ja2.ini"
+            template = (b"[Ja2 Settings]\r\n; SCREEN_RESOLUTION=9\r\n"
+                        b"  Screen_Resolution = 14 \r\nCUSTOM_SCREEN_RESOLUTION_X=1920\r\n")
+            for i, original in enumerate((template, template.replace(b"14 ", b"4 ").replace(b"\r\n", b"\n"))):
+                ini.write_bytes(original)
+                profile = Path(path) / str(i)
+                config = drive.stage(profile)
+                expected = original.replace(b"14 ", b"4 ")
+                self.assertEqual((profile / ini.name).read_bytes(), expected)
+                self.assertEqual(config[ini.name], hashlib.sha256(expected).hexdigest())
+                self.assertEqual(ini.read_bytes(), original)
+            for i, bad in enumerate((template + b"screen_resolution=6", template.replace(b"14 ", b"14x"),
+                                     b"[Ja2 Settings]\n; SCREEN_RESOLUTION=4", b"[Other]\nSCREEN_RESOLUTION=4")):
+                ini.write_bytes(bad)
+                with self.assertRaises(RuntimeError):
+                    drive.stage(Path(path) / f"bad-{i}")
+                self.assertEqual(ini.read_bytes(), bad)
 
 
 class IntroProfileTests(unittest.TestCase):

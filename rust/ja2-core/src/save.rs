@@ -2,6 +2,7 @@ pub mod buffer;
 pub mod dossier;
 pub mod finance;
 pub mod groups;
+pub mod laptop_span;
 pub mod ledger;
 pub mod mail;
 pub mod messages;

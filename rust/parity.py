@@ -56,10 +56,12 @@ FILE_IO = {"ja2_file_open", "ja2_file_begin_io", "ja2_file_finish_io", "ja2_file
            "ja2_file_publish", "ja2_file_remove", "ja2_file_contains", "ja2_file_invalidate", "ja2_file_pop"}
 FILE_PATHS = {"ja2_file_size", "ja2_file_find", "ja2_file_sound_search", "ja2_file_join", "ja2_file_date"}
 SAVE_IO = {"ja2_save_filename", "ja2_save_field", "ja2_save_read",
-           "ja2_save_input_capacity", "ja2_save_input_length",
+           "ja2_save_input_capacity", "ja2_save_input_length", "ja2_save_laptop_span",
            "ja2_save_load_preflight", "ja2_save_load_failure_message", "ja2_save_tactical_teams",
            "ja2_save_mail_count", "ja2_save_mail_subject",
            "ja2_save_mail_decode", "ja2_save_mail_body"}
+SAVE_CANDIDATE = {"ja2_save_candidate_" + op for op in (
+    "begin", "open", "write", "seek", "prepare_close", "sync", "close", "review", "pair", "abort")}
 SAVE_BUFFER = {"ja2_save_read", "ja2_save_elements"}
 SAVE_MESSAGES = {"ja2_save_message_" + op for op in (
     "plan", "length", "decode", "encode", "range", "push",
@@ -455,12 +457,14 @@ PROFILES = {
                         "native_vehicle_save_tests.cpp": "p710_native_vehicle_save_tests",
                         "native_militia_movement_save_tests.cpp": "p710_native_militia_movement_save_tests",
                         "native_schedule_save_tests.cpp": "p710_native_schedule_save_tests",
-                        "native_underground_sector_save_tests.cpp": "p710_native_underground_sector_save_tests"},
+                        "native_underground_sector_save_tests.cpp": "p710_native_underground_sector_save_tests",
+                         "native_save_candidate_tests.cpp": "p710_native_save_candidate_tests"},
+        "enabled_only": ("native_save_candidate_tests.cpp",),
         "crate": "ja2_save_ffi",
         "exclusive_header": "ja2_save",
-        "symbols": SAVE_IO | SAVE_HEADERS | SAVE_BUFFER | SAVE_MESSAGES | SAVE_SCROLL | SAVE_HISTORY | SAVE_FINANCE | SAVE_DOSSIER | SAVE_GROUPS | SAVE_MOVEMENT | SAVE_SQUADS | SAVE_ROSTER | SAVE_VEHICLE | SAVE_PATROL | SAVE_SCHEDULE
+        "symbols": SAVE_IO | SAVE_CANDIDATE | SAVE_HEADERS | SAVE_BUFFER | SAVE_MESSAGES | SAVE_SCROLL | SAVE_HISTORY | SAVE_FINANCE | SAVE_DOSSIER | SAVE_GROUPS | SAVE_MOVEMENT | SAVE_SQUADS | SAVE_ROSTER | SAVE_VEHICLE | SAVE_PATROL | SAVE_SCHEDULE
                    | SAVE_SECTOR_LIST | SAVE_SECTOR_FLAGS,
-        "symbols_by_adapter": {"SaveLoadGame.cpp": SAVE_IO, "SaveLoadScreen.cpp": SAVE_HEADERS,
+        "symbols_by_adapter": {"SaveLoadGame.cpp": SAVE_IO | SAVE_CANDIDATE, "SaveLoadScreen.cpp": SAVE_HEADERS,
                                "BufferMan.cpp": SAVE_BUFFER, "message.cpp": SAVE_MESSAGES,
                                "Map Screen Interface Bottom.cpp": SAVE_SCROLL,
                                "history.cpp": SAVE_HISTORY, "finances.cpp": SAVE_FINANCE,
@@ -479,6 +483,7 @@ PROFILES = {
                    "save.input_tactical_reject": "input: tactical status rejection preserves current state",
                    "save.input_tactical_team_reject": "input: tactical team rejection preserves current state",
                    "save.input_event_preflight": "input: short event count and queue rejected before teardown; real reader consumes complete queue",
+                   "save.input_laptop_preflight": "input: absent laptop and four short blocks rejected before teardown; four exact prefixes accepted",
                    "save.input_tactical_short": "input: tactical status truncation rejected at versions 109 and 110",
                    "save.input_tactical_entry": "input: tactical status reader keeps validated bounds after teardown",
                    "save.input_clock_short": "input: game clock truncation rejected at versions 109 and 110",
@@ -507,9 +512,11 @@ PROFILES = {
                    "save.mail_matrix": "PASS: 364 mail checks digest=0xdca19874e3160807",
                    "save.buffer_matrix": "PASS: 33463 buffer checks digest=0x8411b60ef5787b50",
                    "save.header_matrix": "PASS: 8994 header checks digest=0xbe4077c335c101d2"},
-        "dispatch": {"save.input_dispatch": "input: 33 capacity and 19 length calls",
+        "dispatch": {"save.candidate_owner_content": "candidate: anonymous main and IPQ, C++ bytes, short write, mutation, sync and close verified",
+                     "save.input_dispatch": "input: 33 capacity and 19 length calls",
                      "save.input_effects": "input: 10 rejected substitutions",
                      "save.input_semantic_effects": "input: 7 rejected semantic substitutions",
+                     "save.input_laptop_effects": "input: substituted zero rejects intact laptop before teardown and releases buffer once",
                      "save.tactical_team_effects": "save tactical teams: 4102 rejected Rust substitutions",
                      "save.movement_dispatch": "PASS: 119 movement dispatch checks",
                      "save.squads_dispatch": "PASS: 2040 squads dispatch checks",
@@ -2342,7 +2349,8 @@ def native(run, variant):
     if run.args.profile == "fileman":
         targets.extend(("p710_native_vfs_tests", "p710_native_item_file_services_tests"))
     targets.extend(target for p in profiles for target in p.get("additional_targets", ()))
-    targets.extend(target for p in profiles for target in p.get("extra_tests", {}).values())
+    targets.extend(target for p in profiles for name, target in p.get("extra_tests", {}).items()
+                   if name not in p.get("enabled_only", ()) or options["P710_RUST_" + p["switch"]] == "ON")
     targets.extend(p["runtime_target"] for p in profiles if "runtime_target" in p)
     expected, candidates = {}, set()
     for profile in profiles:

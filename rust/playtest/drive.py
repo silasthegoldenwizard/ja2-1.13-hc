@@ -86,6 +86,18 @@ def pointer_warps(data, cold):
     return rows
 
 
+def campaign_resolution(data):
+    """Die Xvfb-Kampagne und alle Bild- und Klickkoordinaten nutzen 1280 × 720."""
+    keys = list(re.finditer(rb"(?im)^[ \t]*SCREEN_RESOLUTION[ \t]*=[ \t]*", data))
+    check(len(keys) == 1, "Keine eindeutige Auflösung in der Kampagnenvorlage")
+    key = keys[0]
+    sections = re.findall(rb"(?m)^[ \t]*\[([^\]\r\n]+)\]", data[:key.start()])
+    check(sections and sections[-1].strip().lower() == b"ja2 settings", "Falscher Abschnitt für SCREEN_RESOLUTION")
+    value = re.compile(rb"[0-9]+(?=[ \t]*(?:;[^\r\n]*)?\r?$)", re.M).match(data, key.end())
+    check(value is not None, "Ungültige Auflösung in der Kampagnenvorlage")
+    return data[:value.start()] + b"4" + data[value.end():]
+
+
 def stage(profile):
     source = WORKSPACE / "profile"
     for subdir in ("Maps/Temp", "Temp", "ShadeTables", "Cache", "Config", "Runtime"):
@@ -95,6 +107,8 @@ def stage(profile):
         path = source / name
         check(path.is_file() and not path.is_symlink(), f"Unerwartete Profilvorlage {name}")
         data = path.read_bytes()
+        if name == "Ja2.ini":
+            data = campaign_resolution(data)
         config[name] = hashlib.sha256(data).hexdigest()
         if name == "vfs_config.native.ini":
             old = b"PROFILE_ROOT = " + bytes(source)
@@ -1173,7 +1187,7 @@ class Campaign:
             self.messages()
         if args.late_clock_failure:
             self.late_clock_failure(profile)
-        elif args.late_team_failure:
+        elif args.late_team_failure or args.late_event_failure or args.late_laptop_failure:
             self.late_team_failure(profile)
         elif args.late_reader_failure:
             self.late_reader_failure(profile)
@@ -1263,8 +1277,10 @@ def run(args, profile):
         env["JA2_TEST_DOCUMENT_MOD"] = "1"
     if args.messages:
         env["JA2_TEST_MESSAGES"] = "1"
-    if args.late_load_failure or args.late_reader_failure or args.late_team_failure or args.late_clock_failure:
+    if args.late_load_failure or args.late_reader_failure or args.late_team_failure or args.late_clock_failure or args.late_event_failure or args.late_laptop_failure:
         env["JA2_TEST_LATE_LOAD_FAILURE"] = ("clock" if args.late_clock_failure else
+                                               "event" if args.late_event_failure else
+                                               "laptop" if args.late_laptop_failure else
                                                "team" if args.late_team_failure else
                                                "reader" if args.late_reader_failure else "semantic")
         env["JA2_TEST_LATE_LOAD_FD"] = str(args.late_load_fd)
@@ -1328,7 +1344,8 @@ def run(args, profile):
                 campaign.play(profile, args)
         except Exception:
             if (args.original_menu or args.late_load_failure or args.late_reader_failure or
-                    args.late_team_failure or args.late_clock_failure):
+                    args.late_team_failure or args.late_clock_failure or args.late_event_failure or
+                    args.late_laptop_failure):
                 probe = "Menüprobe" if args.original_menu else "Späte Ladeprobe"
                 print(f"{probe}: Spielstatus {process.poll()}", flush=True)
                 try:
@@ -1416,7 +1433,7 @@ def run(args, profile):
         result["audio"] = dict(bloecke=blocks, signal=signal, fehler=failed)
     if args.messages:
         result["message_rows"] = campaign.message_rows
-    if args.late_load_failure or args.late_reader_failure or args.late_team_failure or args.late_clock_failure:
+    if args.late_load_failure or args.late_reader_failure or args.late_team_failure or args.late_clock_failure or args.late_event_failure or args.late_laptop_failure:
         result["late_load"] = campaign.late_load
     if args.rust_calls:
         result["rust_calls"] = counts.read_text()
@@ -1438,6 +1455,8 @@ if __name__ == "__main__":
     parser.add_argument("--late-load-failure", action="store_true")
     parser.add_argument("--late-reader-failure", action="store_true")
     parser.add_argument("--late-team-failure", action="store_true")
+    parser.add_argument("--late-event-failure", action="store_true")
+    parser.add_argument("--late-laptop-failure", action="store_true")
     parser.add_argument("--late-clock-failure", action="store_true")
     parser.add_argument("--late-load-fd", type=int, metavar="MEMFD")
     parser.add_argument("--laptop-clip", action="store_true")
@@ -1481,11 +1500,13 @@ if __name__ == "__main__":
     if options.player_pause and not options.world_clock:
         parser.error("--player-pause benötigt --world-clock")
     if (options.late_load_failure or options.late_reader_failure or
-            options.late_team_failure or options.late_clock_failure):
+            options.late_team_failure or options.late_clock_failure or options.late_event_failure or
+            options.late_laptop_failure):
         if options.late_load_fd is None or options.late_load_fd < 3 or options.save or options.seed or options.measure:
             parser.error("Die späte Ladeprobe benötigt ihren Speicherpuffer und einen eigenen Lauf ohne Messung")
         if sum((options.late_load_failure, options.late_reader_failure,
-                options.late_team_failure, options.late_clock_failure)) != 1:
+                options.late_team_failure, options.late_clock_failure, options.late_event_failure,
+                options.late_laptop_failure)) != 1:
             parser.error("Nur eine Ladefehlerprobe gleichzeitig auswählen")
         if os.readlink(f"/proc/self/fd/{options.late_load_fd}") != "/memfd:ja2-late-load (deleted)":
             parser.error("Kein anonymer Speicherpuffer für die späte Ladeprobe")

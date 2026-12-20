@@ -1933,7 +1933,9 @@ class WholeGameTests(unittest.TestCase):
         names = {"ja2_save_filename", "ja2_save_field", "ja2_save_read",
                  "ja2_save_input_capacity", "ja2_save_input_length",
                  "ja2_save_load_preflight", "ja2_save_load_failure_message",
-                 "ja2_save_tactical_teams"}
+                 "ja2_save_tactical_teams", "ja2_save_laptop_span"}
+        names.update("ja2_save_candidate_" + op for op in (
+            "begin", "open", "write", "seek", "prepare_close", "sync", "close", "review", "pair", "abort"))
         names.update("ja2_save_mail_" + op for op in ("count", "subject", "decode", "body"))
         buffers = {"ja2_save_read", "ja2_save_elements"}
         headers = {"ja2_save_slot", "ja2_save_header", "ja2_save_version"}

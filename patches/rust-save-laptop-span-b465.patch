@@ -1,0 +1,186 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -6645,6 +6645,12 @@
+     const UINT8 payoutsUsed =
+         bytes[offsetof(Header, ubNumberLifeInsurancePayoutUsed)];
+ 
++#ifdef P710_RUST_SAVE
++    const std::size_t span = ja2_save_laptop_span(
++        remaining, sizeof(Header), sizeof(BobbyRayOrderStruct), sizeof(LIFE_INSURANCE_PAYOUT),
++        ordersUsed, orders, payoutsUsed, payouts);
++    return span >= sizeof(Header) && span <= remaining;
++#else
+     remaining -= sizeof(Header);
+     if (ordersUsed != 0)
+     {
+@@ -6655,6 +6661,7 @@
+ 
+     return payoutsUsed == 0 ||
+            payouts <= remaining / sizeof(LIFE_INSURANCE_PAYOUT);
++#endif
+ }
+ 
+ BOOLEAN LoadSavedGame( int ubSavedGameID )
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -743,11 +743,13 @@
+     "LINKER:--wrap=ja2_save_input_length"
+     "LINKER:--wrap=ja2_save_read"
+     "LINKER:--wrap=ja2_save_tactical_teams"
++    "LINKER:--wrap=ja2_save_laptop_span"
+     "LINKER:--wrap=ja2_save_load_preflight"
+     "LINKER:--wrap=ja2_save_load_failure_message")
+   add_test(NAME save.input_dispatch COMMAND p710_native_save_input_tests --dispatch)
+   add_test(NAME save.input_effects COMMAND p710_native_save_input_tests --effects)
+   add_test(NAME save.input_semantic_effects COMMAND p710_native_save_input_tests --semantic-effects)
++  add_test(NAME save.input_laptop_effects COMMAND p710_native_save_input_tests --laptop-effects)
+ endif()
+ add_executable(p710_native_save_tactical_team_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_save_tactical_team_tests.cpp")
+diff --git a/tests/native-core/native_save_input_tests.cpp b/tests/native-core/native_save_input_tests.cpp
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -121,9 +121,10 @@
+ unsigned preflightCalls, messageCalls, semanticInjections;
+ unsigned totalSemanticInjections;
+ unsigned tacticalCalls, tacticalRustCalls, directTacticalRustCalls;
+-unsigned teamRustCalls;
++unsigned teamRustCalls, laptopRustCalls;
+ bool directTactical;
+-bool eventCases, laptopCases;
++bool eventCases, laptopCases, laptopEffect;
++constexpr unsigned laptopAbsentCase = 8;
+ unsigned laptopCase;
+ bool eventShort, eventHeaderShort, eventRead;
+ constexpr std::size_t eventOffset = headerBytes + sizeof(GAME_OPTIONS) + sizeof(TacticalStatusType)
+@@ -135,9 +136,11 @@
+         + ((laptopCase & 4u) ? sizeof(LIFE_INSURANCE_PAYOUT) : 0u);
+ }
+ Case eventCase() {
+-    if (laptopCases)
+-        return {eventOffset + sizeof(UINT32) + sizeof(STRATEGICEVENT) + laptopHeader
+-                + laptopTail() - (eventShort ? 1u : 0u), 0};
++    if (laptopCases) {
++        constexpr auto afterEvents = eventOffset + sizeof(UINT32) + sizeof(STRATEGICEVENT);
++        if (laptopCase == laptopAbsentCase) return {afterEvents, 0};
++        return {afterEvents + laptopHeader + laptopTail() - (eventShort && !laptopEffect ? 1u : 0u), 0};
++    }
+     return {eventOffset + sizeof(UINT32) + (eventHeaderShort ? 0 : sizeof(STRATEGICEVENT))
+             + (eventShort ? 0u : laptopHeader) - (eventShort ? 1u : 0u), 0};
+ }
+@@ -191,13 +194,12 @@
+             const auto available = count - laptop;
+             std::memset(head, 0, available < laptopHeader ? available : laptopHeader);
+             if (laptopHeader > available) return;
+-            if (laptopCases && (laptopCase & 2u)) {
+-                head[offsetof(LaptopSaveInfoStruct, usNumberOfBobbyRayOrderItems)] = 1;
+-                head[offsetof(LaptopSaveInfoStruct, usNumberOfBobbyRayOrderUsed)] = 1;
+-            }
+-            if (laptopCases && (laptopCase & 4u)) {
+-                head[offsetof(LaptopSaveInfoStruct, ubNumberLifeInsurancePayouts)] = 1;
+-                head[offsetof(LaptopSaveInfoStruct, ubNumberLifeInsurancePayoutUsed)] = 1;
++            if (laptopCases) {
++                // Used enables an array. It is not the count; inactive counts can be nonzero.
++                head[offsetof(LaptopSaveInfoStruct, usNumberOfBobbyRayOrderItems)] = (laptopCase & 2u) ? 1 : 7;
++                head[offsetof(LaptopSaveInfoStruct, usNumberOfBobbyRayOrderUsed)] = (laptopCase & 2u) ? 2 : 0;
++                head[offsetof(LaptopSaveInfoStruct, ubNumberLifeInsurancePayouts)] = (laptopCase & 4u) ? 1 : 9;
++                head[offsetof(LaptopSaveInfoStruct, ubNumberLifeInsurancePayoutUsed)] = (laptopCase & 4u) ? 255 : 0;
+             }
+         }
+     }
+@@ -710,6 +712,25 @@
+     if (semanticMutation) { ++semanticInjections; ++totalSemanticInjections; return (value + 1) % 4; }
+     return value;
+ }
++extern "C" decltype(ja2_save_laptop_span) __real_ja2_save_laptop_span;
++extern "C" decltype(ja2_save_laptop_span) __wrap_ja2_save_laptop_span;
++extern "C" std::size_t __wrap_ja2_save_laptop_span(
++    std::size_t available, std::size_t header, std::size_t orderWidth, std::size_t payoutWidth,
++    uint8_t ordersUsed, uint8_t orders, uint8_t payoutsUsed, uint8_t payouts) {
++    check(p.active && p.headerReached && header == laptopHeader && available >= header);
++    check(orderWidth == sizeof(BobbyRayOrderStruct) && payoutWidth == sizeof(LIFE_INSURANCE_PAYOUT));
++    const auto span = __real_ja2_save_laptop_span(available, header, orderWidth, payoutWidth,
++                                                ordersUsed, orders, payoutsUsed, payouts);
++    if (laptopCases) {
++        check(ordersUsed == ((laptopCase & 2u) ? 2 : 0) && orders == ((laptopCase & 2u) ? 1 : 7));
++        check(payoutsUsed == ((laptopCase & 4u) ? 255 : 0) && payouts == ((laptopCase & 4u) ? 1 : 9));
++        const bool shortened = eventShort && !laptopEffect;
++        check(available == laptopHeader + laptopTail() - (shortened ? 1u : 0u));
++        check(span == (shortened ? 0u : laptopHeader + laptopTail()));
++    }
++    ++laptopRustCalls;
++    return laptopEffect ? 0 : span;
++}
+ extern "C" Ja2SaveTacticalTeamPlan __real_ja2_save_tactical_teams(Ja2SaveTacticalTeams);
+ extern "C" Ja2SaveTacticalTeamPlan __wrap_ja2_save_tactical_teams(Ja2SaveTacticalTeams input) {
+     check(p.active && p.headerReached && input.total_soldiers == TOTAL_SOLDIERS
+@@ -1066,7 +1087,8 @@
+     const bool dispatch = argc == 2 && !std::strcmp(argv[1], "--dispatch");
+     const bool effects = argc == 2 && !std::strcmp(argv[1], "--effects");
+     const bool preflight = argc == 2 && !std::strcmp(argv[1], "--preflight");
+-    laptopCases = argc == 2 && !std::strcmp(argv[1], "--laptop-preflight");
++    laptopEffect = argc == 2 && !std::strcmp(argv[1], "--laptop-effects");
++    laptopCases = laptopEffect || (argc == 2 && !std::strcmp(argv[1], "--laptop-preflight"));
+     eventCases = laptopCases || (argc == 2 && !std::strcmp(argv[1], "--event-preflight"));
+     const bool commit = eventCases || (argc == 2 && !std::strcmp(argv[1], "--commit"));
+     const bool semantic = argc == 2 && !std::strcmp(argv[1], "--semantic");
+@@ -1090,7 +1112,7 @@
+         !tacticalShort && !tacticalEntry && !clockShort && !clockEntry &&
+         !invalidSlot && !headerReturns) return 2;
+ #ifndef P710_RUST_SAVE
+-    if (dispatch || effects || semanticEffects) return 2;
++    if (dispatch || effects || semanticEffects || laptopEffect) return 2;
+ #endif
+     is_networked = false;
+     pMessageStrings = messages;
+@@ -1140,7 +1162,7 @@
+     };
+     const unsigned runs = semantic || semanticEffects
+         ? sizeof semanticScenarios / sizeof *semanticScenarios
+-        : (eventCases ? (laptopCases ? 8u : 3u) : tacticalShort || clockShort ? 2u :
++        : (eventCases ? (laptopEffect ? 1u : laptopCases ? laptopAbsentCase + 1u : 3u) : tacticalShort || clockShort ? 2u :
+             (headerReturns || preflight || commit || tacticalReject || tacticalTeamReject || tacticalEntry || clockEntry
+             ? 1u
+             : (effects ? sizeof targets / sizeof *targets : sizeof cases / sizeof *cases)));
+@@ -1153,8 +1175,8 @@
+                             (tacticalTeamReject ? Scenario::TacticalTeamReject :
+                             (tacticalEntry ? Scenario::TacticalEntry :
+                                 (clockEntry ? Scenario::ClockEntry : Scenario::Ordinary))))))));
+-        laptopCase = iCase;
+-        eventRead = eventCases && (laptopCases ? (iCase & 1u) != 0 : iCase == 2);
++        laptopCase = laptopEffect ? 7u : iCase;
++        eventRead = eventCases && !laptopEffect && (laptopCases ? (iCase & 1u) != 0 : iCase == 2);
+         if (eventRead) scenario = Scenario::ClockEntry;
+         optionsPasses = scenario != Scenario::InvalidOptions;
+         const unsigned id = preflight || commit || semantic || semanticEffects || tacticalReject || tacticalTeamReject ||
+@@ -1167,6 +1189,7 @@
+         tacticalCalls = 0;
+         tacticalRustCalls = 0;
+         teamRustCalls = 0;
++        laptopRustCalls = 0;
+         p = Probe{};
+         eventShort = eventCases && !eventRead;
+         eventHeaderShort = eventCases && iCase == 0;
+@@ -1221,6 +1244,8 @@
+         const unsigned expectedMessageCalls = scenario == Scenario::Inventory ||
+             scenario == Scenario::Attachment || scenario == Scenario::Version ? 1u : 0u;
+         check(preflightCalls == expectedPreflightCalls && messageCalls == expectedMessageCalls);
++        // The short header must fail in C++ before any field access or ABI call.
++        if (laptopCases) check(laptopRustCalls == (laptopCase == 0 || laptopCase == laptopAbsentCase ? 0u : 1u));
+         check(semanticInjections == (semanticEffects
+             ? expectedPreflightCalls + expectedMessageCalls : 0u));
+ #else
+@@ -1262,8 +1287,10 @@
+         std::printf("input: %u rejected substitutions\n", runs);
+     else if (preflight)
+         std::printf("input: invalid game options preserve current state\n");
++    else if (laptopEffect)
++        std::puts("input: substituted zero rejects intact laptop before teardown and releases buffer once");
+     else if (laptopCases)
+-        std::puts("input: four short laptop blocks rejected before teardown; four exact prefixes accepted");
++        std::puts("input: absent laptop and four short blocks rejected before teardown; four exact prefixes accepted");
+     else if (eventCases)
+         std::printf("input: short event count and queue rejected before teardown; real reader consumes complete queue\n");
+     else if (commit)

@@ -62,7 +62,8 @@ def build_pair(run, work):
                              audio_sources=run.args.audio_sources,
                              fade=run.args.rust_calls,
                              late_load=run.args.late_load_failure or run.args.late_reader_failure or
-                             run.args.late_team_failure or run.args.late_clock_failure)
+                             run.args.late_team_failure or run.args.late_clock_failure or
+                             run.args.late_event_failure or run.args.late_laptop_failure)
         games[side] = (game, original, window)
         run.info["spiele"][side] = dict(original_sha256=digest(original), probe_sha256=digest(game),
                                        optionen=run.info["konfiguration"][variant])
@@ -84,6 +85,10 @@ def launch(run, games, side, name, extra):
         extra = [*extra, "--late-reader-failure"]
     if run.args.late_team_failure:
         extra = [*extra, "--late-team-failure"]
+    if run.args.late_event_failure:
+        extra = [*extra, "--late-event-failure"]
+    if run.args.late_laptop_failure:
+        extra = [*extra, "--late-laptop-failure"]
     if run.args.late_clock_failure:
         extra = [*extra, "--late-clock-failure"]
     if run.args.laptop_clip:
@@ -143,7 +148,8 @@ def launch(run, games, side, name, extra):
         pictures = buffer("ja2-loading") if run.args.rust_calls else None
         tables = buffer("ja2-xml-post") if run.args.rust_calls else None
         late = buffer("ja2-late-load") if (run.args.late_load_failure or run.args.late_reader_failure or
-                                             run.args.late_team_failure or run.args.late_clock_failure) else None
+                                             run.args.late_team_failure or run.args.late_clock_failure or
+                                             run.args.late_event_failure or run.args.late_laptop_failure) else None
         if strip is not None:
             command.extend(("--sector-scroll", strip.fileno()))
             if run.args.audio_points:
@@ -163,19 +169,24 @@ def launch(run, games, side, name, extra):
             data = late.read(4097)
             details = (late_load.verify_clock(data, trace["events"], trace["late_load"])
                        if run.args.late_clock_failure else
+                       late_load.verify_event(data, trace["events"], trace["late_load"], laptop=run.args.late_laptop_failure)
+                       if run.args.late_event_failure or run.args.late_laptop_failure else
                        late_load.verify_team(data, trace["events"], trace["late_load"])
                        if run.args.late_team_failure else
                        late_load.verify_reader(data, trace["events"], trace["late_load"])
                        if run.args.late_reader_failure else
                        late_load.verify(data, trace["events"], trace["late_load"]))
             key = ("uhr_ladefehler" if run.args.late_clock_failure else
+                   "ereignis_ladefehler" if run.args.late_event_failure else
+                   "laptop_ladefehler" if run.args.late_laptop_failure else
                    "team_ladefehler" if run.args.late_team_failure else
                    "taktischer_ladefehler" if run.args.late_reader_failure else "spaeter_ladefehler")
+            saved = {field: trace["late_load"][field] for field in ("bytes", "sha256")}
+            if run.args.late_event_failure or run.args.late_laptop_failure:
+                saved["ausgeblendete_pufferbytes"] = details.pop("ausgeblendete_pufferbytes")
             require(details == run.info.setdefault(key, details),
                     "Später Ladefehler weicht zwischen C++ und Rust ab")
-            run.info.setdefault(key + "_dateien", {})[name] = {
-                key: trace["late_load"][key] for key in ("bytes", "sha256")
-            }
+            run.info.setdefault(key + "_dateien", {})[name] = saved
         if pictures is not None:
             pictures.seek(0)
             data = pictures.read(loading.LIMIT + 1)
@@ -538,6 +549,9 @@ def launch(run, games, side, name, extra):
         if "--save" in extra or "--seed" in extra or run.args.sector_save:
             cold = "--seed" in extra
             loads = 1 if cold or run.args.sector_save else 3
+            required.add("ja2_save_laptop_span")
+            require(counts["ja2_save_laptop_span"]["aufrufe"] == loads,
+                    "Erwartet eine Laptop-Umfangsprüfung je Ladung")
             require(all(row["status_abweichend"] == 0 for key, row in counts.items()
                         if key.startswith("ja2_save_schedule_")), "Tagesplanfelder abweichend")
             require(counts["ja2_save_sector_encode"]["aufrufe"] == (0 if cold else loads)
@@ -746,7 +760,7 @@ def round_trip(run, games, side, trial, measure):
     metrics = summarize(trace, measure, run.args.save, sector_save=run.args.sector_save,
                         late_load="destructive" if run.args.late_clock_failure else
                         run.args.late_load_failure or run.args.late_reader_failure or
-                        run.args.late_team_failure)
+                        run.args.late_team_failure or run.args.late_event_failure or run.args.late_laptop_failure)
     info = run.info
     entry = dict(name=name, seite=side, paar=trial, messung=measure, **metrics)
     info["laeufe"].append(entry)
@@ -797,6 +811,8 @@ def write_history(run):
 def execute(run):
     args, info = run.args, run.info
     scene = ("late-clock-failure" if args.late_clock_failure else
+             "late-event-failure" if args.late_event_failure else
+             "late-laptop-failure" if args.late_laptop_failure else
              "late-team-failure" if args.late_team_failure else
              "late-reader-failure" if args.late_reader_failure else
              "late-load-failure" if args.late_load_failure else "world-clock" if args.world_clock else
@@ -954,6 +970,32 @@ def report(info):
                   "Hauptmenü geladen. Alle 400 Plätze und 40 Bewegungsgruppen stimmen vor dem "
                   "Speichern, im Ladepuffer und im angezeigten Sektor überein. "
                   "SHA-256 der 841 Vergleichsbytes einschließlich Profilkennung `" + info["a9_trupp_sha256"] + "`.", ""]
+    if "ereignis_ladefehler" in info:
+        values = info["ereignis_ladefehler"]
+        lines += ["## Ereignisblock vor dem Zustandsabbau", "",
+                  f"Der Ereignisblock begann bei Byte {values['ereignisoffset']}. Im ersten Versuch endete "
+                  f"der sichtbare Puffer {values['fehlende_ereignisbytes']} Byte vor dem Ende des Blocks; "
+                  "auch alle folgenden Abschnitte lagen außerhalb der sichtbaren Grenze. Die Prüfung lehnte "
+                  "den gekürzten privaten Lesepuffer "
+                  "vor dem ersten Abbau ab. Nach dem Dialog blieb die Karte bedienbar. "
+                  "Der zweite Versuch las den Ereigniszähler aus dem unveränderten Slot und lud erfolgreich.", ""]
+        for name, saved in info["ereignis_ladefehler_dateien"].items():
+            lines += [f"- {name}: {saved['ausgeblendete_pufferbytes']} ausgeblendete Pufferbytes · "
+                      f"unveränderte Datei {saved['bytes']} Bytes · SHA-256 `{saved['sha256']}`"]
+        lines += [""]
+    if "laptop_ladefehler" in info:
+        values = info["laptop_ladefehler"]
+        lines += ["## Laptop-Kopf vor dem Zustandsabbau", "",
+                  f"Der Laptop-Kopf begann bei Byte {values['laptopoffset']} und umfasst "
+                  f"{values['laptopkopfbytes']} Bytes. Nur im ersten Versuch endete der sichtbare "
+                  f"private Puffer {values['fehlende_laptopbytes']} Byte vor dem Ende des Kopfes. "
+                  "Die Vorprüfung lehnte vor dem ersten Abbau ab. Die Karte blieb bedienbar. "
+                  "Beim zweiten Versuch las der echte Laptop-Leser den vollständigen Kopf "
+                  "an der ursprünglichen Position; derselbe Slot lud erfolgreich.", ""]
+        for name, saved in info["laptop_ladefehler_dateien"].items():
+            lines += [f"- {name}: {saved['ausgeblendete_pufferbytes']} ausgeblendete Pufferbytes · "
+                      f"unveränderte Datei {saved['bytes']} Bytes · SHA-256 `{saved['sha256']}`"]
+        lines += [""]
     if "spaeter_ladefehler" in info:
         values = info["spaeter_ladefehler"]
         lines += ["## Semantisch abgelehnter Ladeversuch", "",
@@ -1170,6 +1212,10 @@ def main():
                         help="ersten taktischen Statusleser gezielt ablehnen und den Folgezustand prüfen")
     parser.add_argument("--late-team-failure", action="store_true",
                         help="lokalen taktischen Teamkandidaten überbelegen und den Folgezustand prüfen")
+    parser.add_argument("--late-event-failure", action="store_true",
+                        help="Ereignisblock im privaten Lesepuffer kürzen und erfolgreichen Wiederholungsversuch prüfen")
+    parser.add_argument("--late-laptop-failure", action="store_true",
+                        help="Laptop-Kopf im privaten Lesepuffer kürzen und denselben Slot erneut laden")
     parser.add_argument("--late-clock-failure", action="store_true",
                         help="ersten Uhrleser nach dem Abbau gezielt ablehnen und den Hauptmenüpfad prüfen")
     parser.add_argument("--mail", action="store_true",
@@ -1192,14 +1238,16 @@ def main():
     mode.add_argument("--overhead", action="store_true", help="Rust zusätzlich ohne interne Zeitmessung spielen")
     parser.set_defaults(mode="spieltest")
     args = parser.parse_args()
-    if args.late_load_failure or args.late_reader_failure or args.late_team_failure or args.late_clock_failure:
+    if (args.late_load_failure or args.late_reader_failure or args.late_team_failure or
+            args.late_clock_failure or args.late_event_failure or args.late_laptop_failure):
         incompatible = (args.profile != "gesamt" or args.save or args.mail or args.ledger or args.world_clock or
                         args.first_sector or args.team or args.messages or args.intro or args.overhead or
                         args.rust_calls or args.sound)
         if incompatible:
             parser.error("Die Ladefehlerprobe benötigt gesamt als eigenen Spieltest")
         if sum((args.late_load_failure, args.late_reader_failure,
-                args.late_team_failure, args.late_clock_failure)) != 1:
+                args.late_team_failure, args.late_clock_failure, args.late_event_failure,
+                args.late_laptop_failure)) != 1:
             parser.error("Nur eine Ladefehlerprobe gleichzeitig auswählen")
         args.measure = False
     if args.arrival_delay:

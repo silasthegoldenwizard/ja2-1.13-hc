@@ -15,6 +15,14 @@ pub enum InsertOutcome {
     NoMemory,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum ExclusiveTake<V> {
+    Missing,
+    NotAllowed,
+    Aliased,
+    Taken(V),
+}
+
 /// Metadata ordered by handle. The caller assigns and validates individual IDs.
 pub struct Table<V> {
     entries: Vec<(u32, V)>,
@@ -61,6 +69,33 @@ impl<V> Table<V> {
 }
 
 impl<V: HasContext> Table<V> {
+    /// Take an eligible entry only if no other registered handle shares its context.
+    /// Rejections do not modify the table; a missing handle is never inspected.
+    /// This only covers registered aliases, not any external backend users.
+    pub fn take_exclusive(
+        &mut self,
+        id: u32,
+        allowed: impl FnOnce(&V) -> bool,
+    ) -> ExclusiveTake<V> {
+        let Ok(index) = self.search(id) else {
+            return ExclusiveTake::Missing;
+        };
+        let entry = &self.entries[index].1;
+        if !allowed(entry) {
+            return ExclusiveTake::NotAllowed;
+        }
+        let context = entry.context();
+        if self
+            .entries
+            .iter()
+            .enumerate()
+            .any(|(other, (_, entry))| other != index && entry.context() == context)
+        {
+            return ExclusiveTake::Aliased;
+        }
+        ExclusiveTake::Taken(self.entries.remove(index).1)
+    }
+
     pub fn contains_context(&self, context: V::Context) -> bool {
         self.entries
             .iter()
@@ -86,7 +121,7 @@ impl<V: HasContext> Table<V> {
 
 #[cfg(test)]
 mod tests {
-    use super::{HasContext, InsertOutcome, Table};
+    use super::{ExclusiveTake, HasContext, InsertOutcome, Table};
     use std::collections::{btree_map::Entry, BTreeMap};
 
     #[derive(Debug, PartialEq, Eq)]
@@ -207,6 +242,39 @@ mod tests {
         assert_eq!(table.get(3), None);
         assert!(!table.contains_context(7));
         assert_eq!(table.pop_context(), Some(value(8, false, "other")));
+    }
+
+    #[test]
+    fn takes_only_the_allowed_handle_when_its_context_is_exclusive() {
+        let mut table = Table::new();
+        for (id, item) in [
+            (9, value(8, true, "candidate")),
+            (3, value(8, false, "reader alias")),
+            (7, value(6, true, "other stream")),
+        ] {
+            assert_eq!(table.insert(id, item), InsertOutcome::Inserted);
+        }
+        assert_eq!(
+            table.take_exclusive(0, |_| unreachable!()),
+            ExclusiveTake::Missing
+        );
+        assert_eq!(
+            table.take_exclusive(3, |entry| entry.write),
+            ExclusiveTake::NotAllowed
+        );
+        assert_eq!(
+            table.take_exclusive(9, |entry| entry.write),
+            ExclusiveTake::Aliased
+        );
+        assert_eq!(table.get(3), Some(&value(8, false, "reader alias")));
+        assert_eq!(table.get(9), Some(&value(8, true, "candidate")));
+        assert_eq!(table.remove(3), Some(value(8, false, "reader alias")));
+        assert_eq!(
+            table.take_exclusive(9, |entry| entry.write),
+            ExclusiveTake::Taken(value(8, true, "candidate"))
+        );
+        assert!(!table.contains_context(8));
+        assert_eq!(table.get(7), Some(&value(6, true, "other stream")));
     }
 
     #[test]
