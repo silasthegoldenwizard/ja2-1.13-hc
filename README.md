@@ -11,7 +11,7 @@ campaign, your saves and your mods working.
 **There’s no ready-to-play download yet.** Check [Releases](https://github.com/silasthegoldenwizard/ja2-1.13-hc/releases) for updates.
 
 Want to build it yourself? Grab the `.tar.zst` file from the
-[alpha release](https://github.com/silasthegoldenwizard/ja2-1.13-hc/releases/tag/v0.1.0-alpha.2)
+[alpha release](https://github.com/silasthegoldenwizard/ja2-1.13-hc/releases/tag/v0.1.0-alpha.4)
 and follow `BUILD-AND-RELINK.md` inside. You’ll need your own copy of JA2,
 the v1.13 data and Linux with X11 or XWayland.
 
