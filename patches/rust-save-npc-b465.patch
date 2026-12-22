@@ -1,0 +1,503 @@
+diff --git a/TacticalAI/NPC.cpp b/TacticalAI/NPC.cpp
+--- a/TacticalAI/NPC.cpp
++++ b/TacticalAI/NPC.cpp
+@@ -5,6 +5,10 @@
+ 	#include "Soldier Profile.h"
+ 
+ 	#include "NPC.h"
++#include <initializer_list>
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++#endif
+ 	#include "Isometric Utils.h"
+ 	#include "Quests.h"
+ 	#include "interface Dialogue.h"
+@@ -3304,29 +3308,75 @@
+ 	return( TRUE );
+ }
+ 
++namespace {
++struct ScriptRecord { UINT8 profile, record; };
++struct RefreshGroup {
++	UINT32 before;
++	std::initializer_list<ScriptRecord> records;
++};
++// Ordered suffix, not a set: older games refresh three SKYRIDER records twice.
++constexpr RefreshGroup QuoteRefresh[] = {
++	{88, {{NO_PROFILE, 5}, {DARYL, 11}, {DARYL, 14}, {DARYL, 15}}},
++	{89, {{KINGPIN, 23}, {KINGPIN, 27}}},
++	{90, {{KINGPIN, 25}, {KINGPIN, 26}}},
++	{92, {{MATT, 14},
++#ifndef JA2UB
++	      {AUNTIE, 8},
++#endif
++	}},
++	{93, {{JENNY, 7}, {JENNY, 8}, {FRANK, 7}, {FRANK, 8}, {FATHER, 12}, {FATHER, 13}}},
++	{94, {{CONRAD, 0}, {CONRAD, 2}, {CONRAD, 9}}},
++	{95, {{WALDO, 6}, {WALDO, 7}, {WALDO, 10}, {WALDO, 11}, {WALDO, 12}}},
++	{96, {{HANS, 18}, {ARMAND, 13}, {DARREN, 4}, {DARREN, 5}}},
++	{97, {{JOHN, 22}, {JOHN, 23}, {SKYRIDER, 19}, {SKYRIDER, 21}, {SKYRIDER, 22}}},
++	{98, {{SKYRIDER, 19}, {SKYRIDER, 21}, {SKYRIDER, 22}}},
++	{WALDO_CAN_REPAIR_HELICOPTER, {{WALDO, 5}, {WALDO, 6}, {WALDO, 7}, {WALDO, 13},
++	                              {WALDO, 14}, {WALDO, 15}, {WALDO, 16}, {WALDO, 17}, {WALDO, 18}}},
++};
++constexpr UINT32 RefreshCount = sizeof(QuoteRefresh) / sizeof(QuoteRefresh[0]);
++struct QuoteLoadPlan { UINT32 profiles, sectors, firstRefresh; };
++
++QuoteLoadPlan QuotePlan(UINT32 version, bool backup)
++{
++	static_assert(STOMP12_SAVEGAME_DATATYPE_CHANGE == 111 && WALDO_CAN_REPAIR_HELICOPTER == 149);
++	const UINT32 profiles = !backup && version < 44 ? MAX_NUM_SOLDIERS :
++		version < 111 ? NUM_PROFILES_v111 : NUM_PROFILES;
++	const UINT32 sectors = !backup && version >= 56 ? NUM_CIVQUOTE_SECTORS : 0;
++#ifdef P710_RUST_SAVE
++	const auto result = ja2_save_npc_quotes(version, backup);
++	const auto first = result.first_refresh;
++	if (result.profiles == profiles && result.sectors == sectors && first <= RefreshCount &&
++	    (backup ? first == RefreshCount :
++	     ((!first || QuoteRefresh[first - 1].before <= version) &&
++	      (first == RefreshCount || QuoteRefresh[first].before > version))))
++		return {result.profiles, result.sectors, first};
++#endif
++	UINT32 index = backup ? RefreshCount : 0;
++	while (index < RefreshCount && QuoteRefresh[index].before <= version) ++index;
++	return {profiles, sectors, index};
++}
++}
++
+ BOOLEAN LoadNPCInfoFromSavedGameFile(CHAR8** ppBuffer, UINT32 uiSaveGameVersion)
+ {
+-	UINT32		uiNumBytesRead = 0;
+ 	UINT32		cnt;
+ 	UINT8			ubLoadQuote = 0;
+-	UINT32		uiNumberToLoad = 0;
+ 	INT32		numBytesRead = 0;
+ 	INT8		padding;
+ 
+ 
+-	// If we are trying to restore a saved game prior to version 44, use the
+-	// MAX_NUM_SOLDIERS, else use NUM_PROFILES.  Dave used the wrong define!
+-	// Verion 111 increased NUM_PROFILES from 170 to 255
+-	if ( uiSaveGameVersion >= 111 )
+-		uiNumberToLoad = NUM_PROFILES;
+-	else if ( uiSaveGameVersion >= 44 )
+-		uiNumberToLoad = NUM_PROFILES_v111;
+-	else
+-		uiNumberToLoad = MAX_NUM_SOLDIERS;
++	const auto plan = QuotePlan(uiSaveGameVersion, false);
+ 
+ 	//Loop through all the NPC quotes
+-	for ( cnt = 0; cnt < uiNumberToLoad; cnt++ )
+-	{
++	for ( cnt = 0; cnt < plan.profiles; cnt++ )
++	{
++		// Pre-44 used MAX_NUM_SOLDIERS, now larger than the quote array.
++		// Preserve any earlier read failure; never index past the last slot.
++		if (cnt >= NUM_PROFILES)
++		{
++			gfBufferLoadFailed = TRUE;
++			return FALSE;
++		}
+ 		//Load a byte specify that there is an npc quote Loadd
+ 		LoadDataFromBuffer(&ubLoadQuote, *ppBuffer, sizeof(UINT8), "NPC quote flag");
+ 
+@@ -3430,9 +3480,9 @@
+ 		}
+ 	}
+ 
+-	if ( uiSaveGameVersion >= 56 )
+-	{
+-		for ( cnt = 0; cnt < NUM_CIVQUOTE_SECTORS; cnt++ )
++	if ( plan.sectors )
++	{
++		for ( cnt = 0; cnt < plan.sectors; cnt++ )
+ 		{
+ 			if ( !LoadDataFromBuffer(&ubLoadQuote, *ppBuffer, sizeof(UINT8), "NPCInfo old quote") )
+ 			{
+@@ -3477,91 +3527,9 @@
+ 		return false;
+ 	}
+ 
+-	if ( uiSaveGameVersion < 88 )
+-	{
+-		RefreshNPCScriptRecord(NO_PROFILE, 5); // special pass-in value for "replace PC scripts"
+-		RefreshNPCScriptRecord(DARYL, 11);
+-		RefreshNPCScriptRecord(DARYL, 14);
+-		RefreshNPCScriptRecord(DARYL, 15);
+-	}
+-	if ( uiSaveGameVersion < 89 )
+-	{
+-		RefreshNPCScriptRecord(KINGPIN, 23);
+-		RefreshNPCScriptRecord(KINGPIN, 27);
+-	}
+-	if ( uiSaveGameVersion < 90 )
+-	{
+-		RefreshNPCScriptRecord(KINGPIN, 25);
+-		RefreshNPCScriptRecord(KINGPIN, 26);
+-	}
+-	if ( uiSaveGameVersion < 92 )
+-	{
+-		RefreshNPCScriptRecord(MATT, 14);
+-#ifdef JA2UB
+-		//no Ub
+-#else
+-		RefreshNPCScriptRecord(AUNTIE, 8);
+-#endif
+-	}
+-	if ( uiSaveGameVersion < 93 )
+-	{
+-		RefreshNPCScriptRecord(JENNY, 7);
+-		RefreshNPCScriptRecord(JENNY, 8);
+-		RefreshNPCScriptRecord(FRANK, 7);
+-		RefreshNPCScriptRecord(FRANK, 8);
+-		RefreshNPCScriptRecord(FATHER, 12);
+-		RefreshNPCScriptRecord(FATHER, 13);
+-	}
+-	if ( uiSaveGameVersion < 94 )
+-	{
+-		RefreshNPCScriptRecord(CONRAD, 0);
+-		RefreshNPCScriptRecord(CONRAD, 2);
+-		RefreshNPCScriptRecord(CONRAD, 9);
+-	}
+-	if ( uiSaveGameVersion < 95 )
+-	{
+-		RefreshNPCScriptRecord(WALDO, 6);
+-		RefreshNPCScriptRecord(WALDO, 7);
+-		RefreshNPCScriptRecord(WALDO, 10);
+-		RefreshNPCScriptRecord(WALDO, 11);
+-		RefreshNPCScriptRecord(WALDO, 12);
+-	}
+-	if ( uiSaveGameVersion < 96 )
+-	{
+-		RefreshNPCScriptRecord(HANS, 18);
+-		RefreshNPCScriptRecord(ARMAND, 13);
+-		RefreshNPCScriptRecord(DARREN, 4);
+-		RefreshNPCScriptRecord(DARREN, 5);
+-	}
+-	if ( uiSaveGameVersion < 97 )
+-	{
+-		RefreshNPCScriptRecord(JOHN, 22);
+-		RefreshNPCScriptRecord(JOHN, 23);
+-		RefreshNPCScriptRecord(SKYRIDER, 19);
+-		RefreshNPCScriptRecord(SKYRIDER, 21);
+-		RefreshNPCScriptRecord(SKYRIDER, 22);
+-	}
+-
+-	if ( uiSaveGameVersion < 98 )
+-	{
+-		RefreshNPCScriptRecord(SKYRIDER, 19);
+-		RefreshNPCScriptRecord(SKYRIDER, 21);
+-		RefreshNPCScriptRecord(SKYRIDER, 22);
+-	}
+-
+-	// anv: 
+-	if ( uiSaveGameVersion < WALDO_CAN_REPAIR_HELICOPTER )
+-	{
+-		RefreshNPCScriptRecord(WALDO, 5);
+-		RefreshNPCScriptRecord(WALDO, 6);
+-		RefreshNPCScriptRecord(WALDO, 7);
+-		RefreshNPCScriptRecord(WALDO, 13);
+-		RefreshNPCScriptRecord(WALDO, 14);
+-		RefreshNPCScriptRecord(WALDO, 15);
+-		RefreshNPCScriptRecord(WALDO, 16);
+-		RefreshNPCScriptRecord(WALDO, 17);
+-		RefreshNPCScriptRecord(WALDO, 18);
+-	}
++	for (UINT32 i = plan.firstRefresh; i < RefreshCount; ++i)
++		for (const auto& entry : QuoteRefresh[i].records)
++			RefreshNPCScriptRecord(entry.profile, entry.record);
+ 
+ 	return(TRUE);
+ }
+@@ -3610,20 +3578,13 @@
+ 
+ BOOLEAN LoadBackupNPCInfoFromSavedGame(CHAR8** ppBuffer, UINT32 uiSaveGameVersion)
+ {
+-	UINT32		uiNumBytesRead = 0;
+ 	UINT32		cnt;
+ 	UINT8			ubLoadQuote = 0;
+-	UINT32		uiNumberOfProfilesToLoad = 0;
+ 	INT32		numBytesRead = 0;
+ 	INT8		padding;
+ 
+-	if ( guiCurrentSaveGameVersion >= STOMP12_SAVEGAME_DATATYPE_CHANGE )
+-		uiNumberOfProfilesToLoad = NUM_PROFILES;
+-	else
+-		uiNumberOfProfilesToLoad = NUM_PROFILES_v111;
+-
+-	//Loop through all the NPC quotes
+-	for ( cnt = 0; cnt < uiNumberOfProfilesToLoad; cnt++ )
++	const auto plan = QuotePlan(guiCurrentSaveGameVersion, true);
++	for ( cnt = 0; cnt < plan.profiles; cnt++ )
+ 	{
+ 		//Load a byte specify that there is an npc quote Loadd
+ 		if ( !LoadDataFromBuffer(&ubLoadQuote, *ppBuffer, sizeof(UINT8), "ubLoadQuote") )
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -392,15 +392,18 @@
+                           "${P710_ENGINE_ROOT}/Strategic/Scheduling.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Queen Command.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Quests.cpp"
++                          "${P710_ENGINE_ROOT}/TacticalAI/NPC.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Map Screen Interface Map Inventory.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Map Screen Interface Bottom.cpp")
+     set_property(SOURCE "${source}" APPEND PROPERTY COMPILE_DEFINITIONS
+       "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,p710_engine_Utils>:P710_RUST_SAVE>"
++      "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,p710_engine_TacticalAI>:P710_RUST_SAVE>"
+       "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,p710_engine_Strategic>:P710_RUST_SAVE>")
+     set_property(SOURCE "${source}" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_save_include}")
+   endforeach()
+   add_dependencies(p710_engine_Utils p710_rust_save_header)
+   add_dependencies(p710_engine_Strategic p710_rust_save_header)
++  add_dependencies(p710_engine_TacticalAI p710_rust_save_header)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/Tactical/Squads.cpp" "${P710_ENGINE_ROOT}/Tactical/Vehicles.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Tactical Save.cpp" APPEND PROPERTY COMPILE_DEFINITIONS
+     "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,p710_engine_Tactical>:P710_RUST_SAVE>")
+@@ -674,6 +677,19 @@
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ add_test(NAME saves.original_strategic_ai_bounds
+   COMMAND p710_native_strategic_ai_save_tests)
++add_executable(p710_native_npc_save_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_npc_save_tests.cpp")
++target_link_libraries(p710_native_npc_save_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++target_link_options(p710_native_npc_save_tests PRIVATE "LINKER:--wrap=_Z9FileWritejPKvjPj")
++add_test(NAME save.npc_matrix COMMAND p710_native_npc_save_tests --npc)
++if(P710_RUST_SAVE)
++  add_dependencies(p710_native_npc_save_tests p710_rust_save_header)
++  target_compile_definitions(p710_native_npc_save_tests PRIVATE P710_RUST_SAVE)
++  target_link_options(p710_native_npc_save_tests PRIVATE "LINKER:--wrap=ja2_save_npc_quotes")
++  add_test(NAME save.npc_dispatch COMMAND p710_native_npc_save_tests --npc-dispatch)
++endif()
++
+ add_executable(p710_native_knowledge_save_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_knowledge_save_tests.cpp")
+ target_link_libraries(p710_native_knowledge_save_tests PRIVATE
+diff --git a/tests/native-core/native_npc_save_tests.cpp b/tests/native-core/native_npc_save_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_npc_save_tests.cpp
+@@ -0,0 +1,222 @@
++#include "types.h"
++#include "FileMan.h"
++#include "GameSettings.h"
++#include "Overhead.h"
++#include "Soldier Profile.h"
++#include "NPC.h"
++#include "MemMan.h"
++#include "BufferMan.h"
++#include "SaveLoadGame.h"
++#include "GameVersion.h"
++#include <array>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <vector>
++
++extern NPCQuoteInfo* gpNPCQuoteInfoArray[NUM_PROFILES];
++extern NPCQuoteInfo* gpBackupNPCQuoteInfoArray[NUM_PROFILES];
++extern NPCQuoteInfo* gpCivQuoteInfoArray[20];
++namespace {
++using Bytes=std::vector<CHAR8>;
++constexpr unsigned current=2000,legacy=1800;
++constexpr HWFILE stream=747;
++static_assert(sizeof(NPCQuoteInfo)==40 && NUM_NPC_QUOTE_RECORDS==50 && NUM_PROFILES==255 && NUM_PROFILES_v111==170);
++unsigned cases,calls,stop;
++bool recording,negative;
++Bytes written;
++void check(bool valid,const char* why) {
++    if (!valid) {
++        std::fprintf(stderr,"FAIL: npc case %u step %u: %s\n", cases,calls,why);
++        std::exit(1);
++    }
++}
++void record(unsigned n) {
++    if(recording) for(unsigned i=0;i<32;i+=8) std::putchar(UINT8(n>>i));
++}
++void append(Bytes& to,const Bytes& from) {
++    to.insert(to.end(),from.begin(),from.end());
++}
++void clear() {
++    auto freeGroup=[](auto& group){for(auto& p:group)if(p){MemFree(p);p=nullptr;}};
++    freeGroup(gpNPCQuoteInfoArray);freeGroup(gpBackupNPCQuoteInfoArray);freeGroup(gpCivQuoteInfoArray);
++}
++// All bytes in current records are fields. In older ones the grids moved,
++// the filler and alignment bytes were skipped, and four values were absent.
++Bytes decoded(const Bytes& block,bool backup) {
++    const bool old=block.size()==legacy;
++    Bytes out(current,0);
++    for (unsigned j=0;j<(backup?1u:50u);++j) {
++        auto* dst=out.data()+j*40;
++        auto* src=block.data()+j*(old?36:40);
++        if(!old) {std::memcpy(dst,src,40);continue;}
++        std::memcpy(dst,src,4);
++        std::memcpy(dst+28,src+4,4);
++        std::memcpy(dst+4,src+8,9);
++        std::memcpy(dst+13,src+18,6);
++        std::memcpy(dst+20,src+24,4);
++        std::memcpy(dst+26,src+28,2);
++        std::memcpy(dst+32,src+32,4);
++    }
++    return out;
++}
++}
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++namespace {
++unsigned substitution,decisions,expectedVersion;
++bool secondList;
++void startPlan(unsigned version,bool backup){
++    expectedVersion=version;secondList=backup;decisions=0;
++}
++void finishPlan(){check(decisions==1,"one quote plan per reader");}
++}
++extern "C" Ja2SaveNpcQuotes __real_ja2_save_npc_quotes(UINT32,UINT8);
++extern "C" Ja2SaveNpcQuotes __wrap_ja2_save_npc_quotes(UINT32 v,UINT8 backup){
++    check(!decisions++ && v==expectedVersion && backup==secondList,"plan version and source");
++    auto plan=__real_ja2_save_npc_quotes(v,backup);
++    unsigned skipped=0;
++    for (unsigned before : {88,89,90,92,93,94,95,96,97,98,149}) skipped+=backup || before<=v;
++    check(plan.profiles==(!backup && v<44?1284:v<111?170:255) &&
++          plan.sectors==(!backup && v>=56?20:0) && plan.first_refresh==skipped,"Rust plan");
++    switch (substitution) {
++        case 1:plan.profiles=plan.profiles==170?255:170;break;
++        case 2:plan.sectors=plan.sectors?0:20;break;
++        case 3:plan.first_refresh=skipped?skipped-1:1;break;
++        case 4:plan.first_refresh=255;break;
++    }
++    return plan;
++}
++#else
++namespace {
++void startPlan(unsigned,bool) {}
++void finishPlan() {}
++}
++#endif
++extern "C" BOOLEAN __wrap__Z9FileWritejPKvjPj(HWFILE file,const void* ptr,UINT32 n,UINT32* put){
++    check(file==stream && put && ptr && (n==1 || n==current),"writer arguments");
++    *put=n-(++calls==stop);
++    const auto* start=static_cast<const CHAR8*>(ptr);
++    written.insert(written.end(),start,start+*put);
++    return !negative;
++}
++namespace {
++struct Fixture {
++    bool backup;
++    unsigned argument,version,profiles,civilians;
++    Bytes input,expected;
++    std::array<Bytes,275> live;
++    std::vector<unsigned> ends;
++    Fixture(bool second,unsigned arg,unsigned layout,unsigned flag,unsigned salt):
++        backup(second),argument(arg),version(layout),profiles((second?layout:arg)<111?170:255),
++        civilians(!second && arg>=56?20:0) {
++        for (unsigned j=0;j<(second?255u:275u);++j) {
++            bool civ=j>=255;
++            const bool available=civ?civilians!=0:j<profiles;
++            const bool present=flag && available && (j==0 || j+1==profiles || j==255 || j==274);
++            if(available) input.push_back(present?CHAR8(flag):0);
++            expected.push_back(CHAR8(present));ends.push_back(expected.size());
++            if(!present)continue;
++            Bytes block(civ || version>=111?current:legacy);
++            for(unsigned k=0;k<block.size();++k) block[k]=CHAR8((salt+17*j+13*k+(k>>8))&255);
++            append(input,block);
++            live[j]=decoded(block,backup);
++            append(expected,live[j]);ends.push_back(expected.size());
++        }
++    }
++    void checkLive() const {
++        for (unsigned j=0;j<live.size();++j) {
++            auto* p=j>=255?gpCivQuoteInfoArray[j-255]:backup?gpBackupNPCQuoteInfoArray[j]:gpNPCQuoteInfoArray[j];
++            check(bool(p)==!live[j].empty(),"live presence");
++            if(p)check(!std::memcmp(p,live[j].data(),current),"live records");
++        }
++    }
++    void read(unsigned limit=UINT32_MAX) const {
++        ++cases;calls=0;
++        guiCurrentSaveGameVersion=version;
++        auto bytes=input;bytes.push_back(73);
++        giLoadBufferSize=limit<input.size()?limit:input.size();
++        auto* cursor=gpLoadBufferStart=bytes.data();gfBufferLoadFailed=FALSE;
++        startPlan(backup?version:argument,backup);
++        const bool ok=backup?LoadBackupNPCInfoFromSavedGame(&cursor,argument):LoadNPCInfoFromSavedGameFile(&cursor,argument);
++        finishPlan();
++        check(ok==(limit>=input.size()) && bool(gfBufferLoadFailed)==!ok,"reader result");
++        check(cursor>=bytes.data() && cursor<=bytes.data()+giLoadBufferSize && bytes.back()==73,"reader bounds");
++        if(ok) {
++            check(cursor==bytes.data()+input.size(),"reader cursor");
++            checkLive();
++        }
++        record(backup);record(argument);record(version);record(giLoadBufferSize);record(cursor-bytes.data());record(ok);record(gfBufferLoadFailed);record(0);
++        gpLoadBufferStart=nullptr;giLoadBufferSize=0;gfBufferLoadFailed=FALSE;
++    }
++    void write(unsigned fail=0,bool no=false) const {
++        ++cases;stop=fail;negative=no;calls=0;written.clear();
++        const bool ok=backup?SaveBackupNPCInfoToSaveGameFile(stream):SaveNPCInfoToSaveGameFile(stream);
++        check(ok==!fail && calls==(fail?fail:ends.size()),"writer result");
++        check(written.size()==ends[calls-1]-unsigned(!ok) && (written.empty() || !std::memcmp(expected.data(),written.data(),written.size())),"writer payload");
++        checkLive();
++        record(backup);record(fail);record(no);record(calls);record(written.size());record(ok);
++        if(recording && !fail && !no) check(std::fwrite(written.data(),1,written.size(),stdout)==written.size(),"record bytes");
++    }
++};
++void legacyLimit() {
++    static_assert(MAX_NUM_SOLDIERS == 1284);
++    for (unsigned v : {0u,43u}) {
++        std::array<CHAR8,MAX_NUM_SOLDIERS> flags{};
++        auto* cursor=gpLoadBufferStart=flags.data();
++        giLoadBufferSize=flags.size();gfBufferLoadFailed=FALSE;
++        guiCurrentSaveGameVersion=v;
++        startPlan(v,false);
++        check(!LoadNPCInfoFromSavedGameFile(&cursor,v) && gfBufferLoadFailed &&
++              cursor==flags.data()+NUM_PROFILES,"legacy slot bound");
++        finishPlan();
++        gpLoadBufferStart=nullptr;giLoadBufferSize=0;gfBufferLoadFailed=FALSE;
++        Fixture(false,44,44,0,0).read();
++    }
++}
++void matrix(){
++    for (bool backup:{false,true}) {
++        for (auto v:{44u,53u,55u,56u,65u,87u,88u,89u,90u,91u,92u,93u,94u,95u,96u,97u,98u,110u,111u,148u,149u,187u,UINT32_MAX}) {
++            for(unsigned flag:{1u,2u,255u,0u}) {
++                Fixture f(backup,v,v,flag,31+v+flag);
++                f.read();f.write();
++            }
++        }
++        for(auto arg:{110u,111u}) {
++            for(auto v:{110u,111u}) {
++                clear();Fixture f(backup,arg,v,1,73);
++                f.read();f.write();
++                unsigned n=v<111?legacy:current;
++                for(unsigned limit:{0u,1u,n-1,n,n+1,unsigned(f.input.size()-1)}) {f.read(limit);f.read();}
++                for(unsigned k:{1u,2u,3u,unsigned(f.ends.size()-1),unsigned(f.ends.size())}) {f.write(k);f.write(0,true);}
++            }
++        }
++        clear();
++    }
++}
++}
++int main(int argc,char** argv){
++    for (auto& profile:gMercProfiles) profile.Type=PROFILETYPE_NONE;
++#ifdef P710_RUST_SAVE
++    if (argc==2 && !std::strcmp(argv[1],"--npc-dispatch")) {
++        for (auto answer : {1u,2u,3u,4u}) {
++            substitution=answer;
++            legacyLimit();matrix();
++            substitution=0;
++            for (bool second : {false,true}) {
++                Fixture f(second,187,187,1,73);
++                f.read();f.write();clear();
++            }
++        }
++        std::puts("PASS: NPC quote substitutions with clean follow-ups");
++        return 0;
++    }
++#endif
++    recording=argc==2 && !std::strcmp(argv[1],"--npc-record");
++    if (!recording && (argc!=2 || std::strcmp(argv[1],"--npc"))) return 2;
++    if (!recording) legacyLimit();
++    cases=0;
++    matrix();
++    if (!recording) std::printf("PASS: %u NPC quote sequences\n", cases);
++    return std::ferror(stdout)?1:0;
++}

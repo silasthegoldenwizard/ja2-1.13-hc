@@ -1,15 +1,16 @@
 # Hades Core auf Linux x86-64
 
-Der [öffentliche Entwicklungsstand](../docs/RUST-PORT.md) vom 16. Dezember
-2026 enthält den Rust-Workspace und die 228 Integrationspatches bis zu den
-[Lichtwegen](ja2-palette-ffi/README.md#lichtwege). Der integrierte Baum
-umfasst 1.998 Dateien. Seine SHA-256-Prüfsumme lautet
-`f9dd7393fa30f66ec391aca0e97e4cd53cf6090b6080173cdf6c2618e70e5bd8`.
+Der [Entwicklungsstand vom 22. Dezember 2026](../docs/RUST-PORT.md)
+umfasst [342 Integrationspatches](PATCHES.sha256). Der integrierte Baum
+enthält 2.044 Dateien, SHA-256
+`acf8e19892fec2c36c2e572e97ac3c71187e3df449b6c6ed3faa3913524c4537`.
+Beim Laden prüft Rust weitere Datenblöcke und steuert den Abschluss
+eingebetteter Dateien. C++ führt die Dateioperationen weiterhin aus.
 
 ## Geprüfter Stand
 
 Im Projektstamm führt `cargo test --manifest-path rust/Cargo.toml --locked --workspace`
-die Rust-Tests aus. Der letzte lokale Abgleich ergab 1.438 bestandene Tests.
+die Rust-Tests aus. Der Abgleich auf Patch 342 ergab 1.758 bestandene Tests.
 Zwei weitere Tests für SLF und STCI verwenden separat erzeugte Testdaten.
 Der [Meilensteinvergleich](PARITAET.md) und die [Spielprüfungen](playtest/README.md)
 erfordern die vollständige Entwicklungsumgebung. Die geprüften Spielwege
@@ -19,8 +20,8 @@ Laden. Eine vollständige Kampagne bleibt offen.
 ## Offene Punkte und nächste Schritte
 
 - Die [Rekonstruktion](prepare-current-engine.py) setzt die separate
-  C++-Referenz `b4652956ed9fc9df795d8e3efa22450c0a08d228` voraus. Für
-  einen vollständigen Spielbuild aus öffentlichen Quellen fehlt diese Basis.
+  C++-Referenz `b4652956ed9fc9df795d8e3efa22450c0a08d228` voraus. Zum
+  Spielen stattdessen das [vollständige Quellpaket](../docs/STATUS.md#build-the-game) verwenden.
 - Weitere Komponenten nach den [Architekturentscheidungen](ZIEL.md)
   migrieren. Mod-Konfigurationen und fortgeschrittene Spielstände
   brauchen eigene Vergleiche.

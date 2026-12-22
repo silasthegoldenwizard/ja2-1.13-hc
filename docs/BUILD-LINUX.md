@@ -1,5 +1,10 @@
 # Native Linux build context
 
+Building a Hades Core single-player release? Use the [attached source package](STATUS.md#build-the-game)
+and its `BUILD-AND-RELINK.md`. It includes the engine, uses 29 Rust options
+and supports single-player only. The reconstruction and optional RakNet
+instructions below are for the earlier native preview, not the single-player release packages.
+
 ## Source reconstruction details
 
 The overlay contains new source, build, and synthetic-test files.

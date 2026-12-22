@@ -10,6 +10,12 @@ pub fn load(count: u8, hosed: bool) -> u32 {
     u32::from(count) + if hosed { 256 } else { 0 }
 }
 
+/// Publish only a complete list. The legacy next ID wraps after 255 and
+/// 511 nodes, so zero must remain distinct from a failed replacement.
+pub fn publication(expected: u32, staged: u32) -> Option<u8> {
+    (expected <= 511 && staged == expected).then_some((staged as u8).wrapping_add(1))
+}
+
 pub fn count(count: u32) -> u8 {
     count.min(32) as u8
 }
@@ -70,6 +76,19 @@ pub fn empty(actions: [u8; 4]) -> Option<i8> {
 #[cfg(test)]
 mod tests {
     use super::{awake, count, empty, load, morning, order, pair};
+
+    #[test]
+    fn publish_only_after_the_last_node() {
+        for count in 0..=511 {
+            for staged in 0..=512 {
+                let expected = (count == staged).then_some(((count + 1) % 256) as u8);
+                assert_eq!(super::publication(count, staged), expected);
+            }
+        }
+        for n in [512, u32::MAX] {
+            assert_eq!(super::publication(n, n), None);
+        }
+    }
 
     #[test]
     fn load_and_count_boundaries() {

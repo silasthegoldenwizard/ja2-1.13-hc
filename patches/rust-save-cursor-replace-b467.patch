@@ -1,0 +1,331 @@
+diff --git a/Tactical/Interface Items.cpp b/Tactical/Interface Items.cpp
+--- a/Tactical/Interface Items.cpp
++++ b/Tactical/Interface Items.cpp
+@@ -69,6 +69,12 @@
+ 	#include "Sound Control.h"
+ 
+ #include <language.hpp>
++#include "BufferMan.h"
++#include "MapLBERollback.h"
++#include <new>
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++#endif
+ 
+ 
+ ////////////////////////////////////////////////////////////////////////////////////////////////////////
+@@ -13075,46 +13081,53 @@
+ }
+ 
+ 
++// A held item can come from the ground (255); that is not an inactive cursor.
++static UINT16 CursorSource(const ITEM_CURSOR_SAVE_INFO& saved)
++{
++	static_assert(NUM_INV_SLOTS == 55 && TOTAL_SOLDIERS == 1284 && static_cast<UINT8>(NO_SLOT) == 255);
++	const auto& item = saved.ItemPointerInfo;
++	const UINT8 slot = saved.ubInvSlot;
++	const UINT16 native = !saved.fCursorActive ? 256 :
++		saved.fCursorActive == TRUE && item.exists() && saved.ubSoldierID.i < TOTAL_SOLDIERS &&
++		(slot == static_cast<UINT8>(NO_SLOT) || slot < NUM_INV_SLOTS) ? slot : UINT16_MAX;
++#ifdef P710_RUST_SAVE
++	const UINT16 result = ja2_save_cursor_source(saved.fCursorActive, saved.ubSoldierID.i, slot,
++		item.usItem, item.ubNumberOfObjects);
++	if (result == native) return result;
++#endif
++	return native;
++}
++
+ BOOLEAN LoadItemCursorFromSavedGame(CHAR8** ppBuffer)
+ {
+-	ITEM_CURSOR_SAVE_INFO		SaveStruct;
+-	SOLDIERTYPE*			pLoadedSoldier = NULL;
+-
+-	// Load structure
+-	if ( !SaveStruct.Load(ppBuffer) )
+-	{
+-		return(FALSE);
+-	}
+-
+-
+-
+-
+-
+-	if ( SaveStruct.fCursorActive != FALSE && SaveStruct.fCursorActive != TRUE )
+-	{
+-		return(FALSE);
+-	}
+-	if ( SaveStruct.fCursorActive )
+-	{
+-		if ( !SaveStruct.ItemPointerInfo.exists() ||
+-			( SaveStruct.ubInvSlot != static_cast<UINT8>( NO_SLOT ) &&
+-			  SaveStruct.ubInvSlot >= NUM_INV_SLOTS ) ||
+-			!GetSoldier( &pLoadedSoldier, SaveStruct.ubSoldierID ) )
+-		{
+-			return(FALSE);
+-		}
+-	}
+-
+-
+-	gItemPointer = SaveStruct.ItemPointerInfo;
+-	gpItemPointerSoldier = pLoadedSoldier;
+-	gbItemPointerSrcSlot = SaveStruct.fCursorActive ?
+-		static_cast<INT8>( SaveStruct.ubInvSlot ) : NO_SLOT;
+-	gpItemPointer = SaveStruct.fCursorActive ? &gItemPointer : NULL;
+-	if ( gpItemPointer != NULL )
+-		ReEvaluateDisabledINVPanelButtons();
+-
+-	return(TRUE);
++	if (!ppBuffer || !*ppBuffer || gfBufferLoadFailed) return FALSE;
++	try
++	{
++		MapLBERollback rollback;
++		ITEM_CURSOR_SAVE_INFO saved;
++		if (!saved.Load(ppBuffer) || gfBufferLoadFailed) return FALSE;
++		const UINT16 source = CursorSource(saved);
++		if (source == UINT16_MAX) return FALSE;
++		const bool active = source != 256;
++		SOLDIERTYPE* soldier = nullptr;
++		if (active && !GetSoldier(&soldier, saved.ubSoldierID)) return FALSE;
++
++		// Run the historical assignment (including action-item repair) in private.
++		OBJECTTYPE item;
++		item = saved.ItemPointerInfo;
++		PublishLoadedItem(gItemPointer, item);
++		gpItemPointerSoldier = soldier;
++		gbItemPointerSrcSlot = active ? static_cast<INT8>(source) : NO_SLOT;
++		gpItemPointer = active ? &gItemPointer : nullptr;
++		rollback.committed = true;
++	}
++	catch (const std::bad_alloc&)
++	{
++		return FALSE;
++	}
++
++	if (gpItemPointer) ReEvaluateDisabledINVPanelButtons();
++	return TRUE;
+ }
+ 
+ BOOLEAN SaveItemCursorToSavedGame( HWFILE hFile )
+diff --git a/Ja2/MapLBERollback.h b/Ja2/MapLBERollback.h
+--- a/Ja2/MapLBERollback.h
++++ b/Ja2/MapLBERollback.h
+@@ -17,3 +17,14 @@
+ 		}
+ 	}
+ };
++
++// The pending copy owns the displaced stack after publication.
++inline void PublishLoadedItem(OBJECTTYPE& destination, OBJECTTYPE& item) noexcept
++{
++	destination.usItem = item.usItem;
++	destination.ubNumberOfObjects = item.ubNumberOfObjects;
++	destination.ubMission = item.ubMission;
++	destination.fFlags = item.fFlags;
++	static_assert(noexcept(destination.objectStack.swap(item.objectStack)));
++	destination.objectStack.swap(item.objectStack);
++}
+diff --git a/TileEngine/physics.cpp b/TileEngine/physics.cpp
+--- a/TileEngine/physics.cpp
++++ b/TileEngine/physics.cpp
+@@ -2886,12 +2886,7 @@
+ {
+ 	// Only the serialized prefix, never the owning OBJECTTYPE.
+ 	memcpy(static_cast<void*>(&slot), &loaded, physicsPodBytes);
+-	slot.Obj.usItem = item.usItem;
+-	slot.Obj.ubNumberOfObjects = item.ubNumberOfObjects;
+-	slot.Obj.ubMission = item.ubMission;
+-	slot.Obj.fFlags = item.fFlags;
+-	static_assert(noexcept(slot.Obj.objectStack.swap(item.objectStack)));
+-	slot.Obj.objectStack.swap(item.objectStack);
++	PublishLoadedItem(slot.Obj, item);
+ }
+ 
+ BOOLEAN LoadPhysicsTableFromSavedGame(CHAR8** ppBuffer)
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -413,10 +413,12 @@
+   add_dependencies(p710_engine_TileEngine p710_rust_save_header)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/Tactical/Squads.cpp" "${P710_ENGINE_ROOT}/Tactical/Vehicles.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Keys.cpp"
++                      "${P710_ENGINE_ROOT}/Tactical/Interface Items.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Tactical Save.cpp" APPEND PROPERTY COMPILE_DEFINITIONS
+     "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,p710_engine_Tactical>:P710_RUST_SAVE>")
+   set_property(SOURCE "${P710_ENGINE_ROOT}/Tactical/Squads.cpp" "${P710_ENGINE_ROOT}/Tactical/Vehicles.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Keys.cpp"
++                      "${P710_ENGINE_ROOT}/Tactical/Interface Items.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Tactical Save.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_save_include}")
+   add_dependencies(p710_engine_Tactical p710_rust_save_header)
+ endif()
+@@ -1850,11 +1852,15 @@
+   add_test(NAME save.postal_span_dispatch COMMAND p710_native_leave_item_save_tests --postal-span-dispatch)
+ endif()
+ add_test(NAME saves.original_item_cursor_lifecycle COMMAND p710_native_item_cursor_save_tests)
++add_test(NAME save.cursor_replace_matrix COMMAND p710_native_item_cursor_save_tests --cursor-replace)
++target_link_options(p710_native_item_cursor_save_tests PRIVATE "LINKER:--wrap=_ZN10OBJECTTYPEaSERKS_")
+ add_test(NAME save.cursor_span_matrix COMMAND p710_native_item_cursor_save_tests --cursor-span)
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_item_cursor_save_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_item_cursor_save_tests PRIVATE P710_RUST_SAVE)
+   target_link_options(p710_native_item_cursor_save_tests PRIVATE "LINKER:--wrap=ja2_save_cursor_span_187")
++  target_link_options(p710_native_item_cursor_save_tests PRIVATE "LINKER:--wrap=ja2_save_cursor_source")
++  add_test(NAME save.cursor_replace_dispatch COMMAND p710_native_item_cursor_save_tests --cursor-replace-dispatch)
+   add_test(NAME save.cursor_span_dispatch COMMAND p710_native_item_cursor_save_tests --cursor-span-dispatch)
+ endif()
+ add_test(NAME saves.original_arms_dealer_lifecycle COMMAND p710_native_arms_dealer_save_tests)
+diff --git a/tests/native-core/native_item_cursor_save_tests.cpp b/tests/native-core/native_item_cursor_save_tests.cpp
+--- a/tests/native-core/native_item_cursor_save_tests.cpp
++++ b/tests/native-core/native_item_cursor_save_tests.cpp
+@@ -256,8 +256,152 @@
+ }
+ }
+ 
++#include "MapLBERollback.h"
++#include <new>
++namespace {
++unsigned failCopy;
++}
++OBJECTTYPE& realItemCopy(OBJECTTYPE*, const OBJECTTYPE&) asm("__real__ZN10OBJECTTYPEaSERKS_");
++OBJECTTYPE& wrapItemCopy(OBJECTTYPE*, const OBJECTTYPE&) asm("__wrap__ZN10OBJECTTYPEaSERKS_");
++OBJECTTYPE& wrapItemCopy(OBJECTTYPE* dst, const OBJECTTYPE& src) {
++    auto& result=realItemCopy(dst, src);
++    if (src.usItem==1 && failCopy && !--failCopy) throw std::bad_alloc();
++    return result;
++}
++#ifdef P710_RUST_SAVE
++namespace {
++unsigned cursorFault, sourceCalls;
++UINT16 expectedSoldier;
++UINT8 expectedActive, expectedSlot;
++bool observeSource;
++}
++extern "C" decltype(ja2_save_cursor_source) __real_ja2_save_cursor_source;
++extern "C" UINT16 __wrap_ja2_save_cursor_source(UINT8 active,UINT16 soldier,UINT8 slot,UINT16 item,UINT8 number){
++    const auto value=__real_ja2_save_cursor_source(active,soldier,slot,item,number);
++    if (!observeSource) return value;
++    check(!sourceCalls++ && active==expectedActive && soldier==expectedSoldier && slot==expectedSlot &&
++          item==(guiCurrentSaveGameVersion==101?2:1) && number==1,"source arguments");
++    const bool valid=active==1 && soldier<1284 && (slot<55 || slot==255);
++    check(value==(!active?256:valid?slot:65535),"source value");
++    switch(cursorFault) {
++        case 1:return value==65535?256:65535;
++        case 2:return value==256?255:256;
++        case 3:return value?0:1;
++        default:return value;
++    }
++}
++#endif
++namespace {
++Bytes cursorRows(unsigned version,unsigned id,unsigned active,unsigned slot,unsigned soldier){
++    Bytes b;
++    if(version==101){
++        OLD_ITEM_CURSOR_SAVE_INFO_101 old{};
++        old.ubSoldierID=soldier;old.ubInvSlot=slot;old.fCursorActive=active;
++        old.ItemPointerInfo.usItem=2;old.ItemPointerInfo.ubNumberOfObjects=1;
++        append(b,old);
++    }else{
++        auto data=cursorFixture();
++        b.assign(data.begin()+watchedBytes,data.end()-quoteBytes);
++        put(b,0,UINT16(soldier));b[2]=slot;b[3]=active;
++        b[11]=9;b[12]=3;put(b,81,id);
++    }
++    return b;
++}
++void cursorCase(unsigned version,unsigned limit,unsigned id,unsigned active,unsigned slot,unsigned soldier,bool fail=false){
++    setupCursorSpan();guiCurrentSaveGameVersion=version;
++    for (unsigned i:{0u,1u,1283u}){
++        MercPtrs[i]=&Menptr[i];Menptr[i].bActive=i!=1;Menptr[i].ubID=SoldierID(i);
++    }
++    MercPtrs[2]=nullptr;
++    publishSentinelState(&Menptr[1]);
++    const auto* prior=&gItemPointer.objectStack.front();
++    LBEArray.emplace_back();auto* saved=&LBEArray.back();saved->uniqueID=19;gLastLBEUniqueID=20;
++    auto b=cursorRows(version,id,active,slot,soldier);
++    gpLoadBufferStart=reinterpret_cast<CHAR8*>(b.data());
++    giLoadBufferSize=INT32(limit<b.size()?limit:b.size());gfBufferLoadFailed=FALSE;
++    auto cursor=gpLoadBufferStart;
++    failCopy=fail;
++#ifdef P710_RUST_SAVE
++    expectedActive=active;expectedSlot=slot;expectedSoldier=soldier;sourceCalls=0;observeSource=true;
++#endif
++    const bool ok=LoadItemCursorFromSavedGame(&cursor);
++#ifdef P710_RUST_SAVE
++    observeSource=false;
++    check(sourceCalls==unsigned(limit>=b.size()),"source count");
++#endif
++    const bool registered=ok && version>=102;
++    check(!failCopy && LBEArray.size()==1+unsigned(registered) &&
++          gLastLBEUniqueID==(registered?int(id+1):20),"bag count or next ID");
++    if(version==101 && limit<b.size())
++        check(!ok && gfBufferLoadFailed && cursor==gpLoadBufferStart,"truncated legacy record");
++    if(fail)check(!gfBufferLoadFailed && cursor==gpLoadBufferStart+b.size(),"copy failure");
++    const bool eligible=(soldier==0 || soldier==1283) && (slot<55 || slot==255);
++    check(ok==(!fail && limit>=b.size() && (!active || (active==1 && eligible))),"return value");
++    check(!LBEArray.empty() && saved==&LBEArray.front() && saved->uniqueID==19,"old bag");
++    if(!ok){
++        check(sentinelStateIsUnchanged(&Menptr[1]) && !gItemPointer.ubNumberOfObjects &&
++              prior==&gItemPointer.objectStack.front(),"old cursor");
++    }else{
++        check(!gfBufferLoadFailed && cursor==gpLoadBufferStart+b.size(),"consumption");
++        check(gpItemPointer==(active?&gItemPointer:nullptr) && gpItemPointerSoldier==(active?MercPtrs[soldier]:nullptr)
++              && gbItemPointerSrcSlot==(active?INT8(slot):NO_SLOT),"cursor source");
++        check(gItemPointer.usItem==(version==101?2:1) && gItemPointer.ubNumberOfObjects==1,"item");
++        if(version>=102)check(gItemPointer.IsActiveLBE(0) && gItemPointer.ubMission==9 && gItemPointer.fFlags==3 &&
++                              LBEArray.back().uniqueID==int(id),"bag data");
++    }
++    if(record && !fail){
++        const UINT32 row[]={unsigned(ok),unsigned(gfBufferLoadFailed),unsigned(cursor-gpLoadBufferStart),
++                            unsigned(LBEArray.size()),unsigned(gLastLBEUniqueID),gItemPointer.usItem,
++                            unsigned(gpItemPointerSoldier?gpItemPointerSoldier->ubID.i:1284),UINT8(gbItemPointerSrcSlot)};
++        check(std::fwrite(row,4,8,stdout)==8,"record");
++    }
++    gpLoadBufferStart=nullptr;giLoadBufferSize=0;gfBufferLoadFailed=FALSE;
++    if(!ok){
++        auto retry=cursorRows(version,id,1,255,0);
++        check(load(retry) && !gfBufferLoadFailed && gpItemPointer==&gItemPointer &&
++              gpItemPointerSoldier==MercPtrs[0] && gbItemPointerSrcSlot==NO_SLOT &&
++              LBEArray.size()==1+unsigned(version>=102) && gLastLBEUniqueID==(version>=102?int(id+1):20),"retry");
++    }
++    LBEArray.clear();gLastLBEUniqueID=0;
++}
++}
++namespace {
++void cursorMatrix(){
++    if (!record) {
++        constexpr unsigned size101 = sizeof(OLD_ITEM_CURSOR_SAVE_INFO_101);
++        for (unsigned active : {0, 1}) {
++            for (unsigned n = 0; n <= size101; ++n)
++                cursorCase(101, n, 72, active, 54, 0);
++        }
++    }
++    for (unsigned n=0;n<215;++n) cursorCase(187,n,72,1,255,0);
++    for (unsigned v:{101,102,187}) {
++        for (unsigned active:{0,1,2,255}) for (unsigned slot:{0,54,55,254,255}) {
++            if (v==101) for (unsigned id:{0,1,2,255}) cursorCase(v,999,72,active,slot,id);
++            else for (unsigned id:{0,1,2,1283,1284,65535}) cursorCase(v,999,72,active,slot,id);
++        }
++        if (v>=102) for (unsigned active:{0,1}) cursorCase(v,999,72,active,54,0,true);
++    }
++}
++}
+ int main(int argc, char** argv)
+ {
++    record = argc == 2 && !std::strcmp(argv[1], "--cursor-replace-record");
++    if (record || (argc == 2 && !std::strcmp(argv[1], "--cursor-replace"))) {
++        cursorMatrix();
++        if (failures) return 1;
++        if (!record) std::puts("PASS: cursor source and bag replacements");
++        return std::ferror(stdout) ? 1 : 0;
++    }
++#ifdef P710_RUST_SAVE
++    if (argc == 2 && !std::strcmp(argv[1], "--cursor-replace-dispatch")) {
++        for (cursorFault = 1; cursorFault <= 3; ++cursorFault) cursorMatrix();
++        if (failures) return 1;
++        std::puts("PASS: cursor substitutions and retries");
++        return 0;
++    }
++#endif
++
+ #ifdef P710_RUST_SAVE
+     if (argc == 2 && !std::strcmp(argv[1], "--cursor-span-dispatch")) {
+         for (spanFault = 1; spanFault <= 3; ++spanFault) cursorSpans();

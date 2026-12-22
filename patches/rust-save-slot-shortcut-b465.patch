@@ -1,0 +1,222 @@
+diff --git a/Ja2/SaveLoadScreen.cpp b/Ja2/SaveLoadScreen.cpp
+--- a/Ja2/SaveLoadScreen.cpp
++++ b/Ja2/SaveLoadScreen.cpp
+@@ -1148,6 +1148,10 @@
+ 	{
+ 		if( !HandleTextInput( &Event ) && Event.usEvent == KEY_DOWN )
+ 		{
++#if defined(P710_RUST_SAVE) && !defined(_WIN32)
++			const auto row = ja2_save_shortcut(Event.usParam);
++			if (row < NUM_SAVE_GAMES_NEW) SetSelection(static_cast<UINT8>(row));
++#else
+ 			switch( Event.usParam )
+ 			{
+ 				case '1':
+@@ -1208,6 +1212,7 @@
+ 					SetSelection( 18 );
+ 					break;
+ 			}
++#endif
+ 		}
+ 
+ 		// Only when loading a game so it doesn't interfere with textbox navigation.
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -724,6 +724,8 @@
+ add_test(NAME saves.original_header_boundaries COMMAND p710_native_save_header_tests)
+ add_test(NAME save.hint_matrix COMMAND p710_native_save_header_tests --hints)
+ add_test(NAME save.navigation_matrix COMMAND p710_native_save_header_tests --navigation)
++target_link_options(p710_native_save_header_tests PRIVATE "LINKER:--wrap=DequeueSpecificEvent")
++add_test(NAME save.shortcut_matrix COMMAND p710_native_save_header_tests --shortcut)
+ add_test(NAME save.header_matrix COMMAND p710_native_save_header_tests --headers)
+ add_test(NAME save.buffer_matrix COMMAND p710_native_save_header_tests --buffers)
+ add_test(NAME save.ledger_matrix COMMAND p710_native_save_header_tests --ledger)
+@@ -734,7 +736,7 @@
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_save_header_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_save_header_tests PRIVATE P710_RUST_SAVE)
+-  foreach(symbol IN ITEMS slot hint navigate filename header version field read elements
++  foreach(symbol IN ITEMS slot hint navigate shortcut filename header version field read elements
+       history_encode history_decode finance_encode finance_decode
+       history_page finance_page ledger_count ledger_last
+       finance_scan finance_sum finance_debits posting cash_pack cash_unpack
+@@ -743,6 +745,7 @@
+   endforeach()
+   add_test(NAME save.hint_dispatch COMMAND p710_native_save_header_tests --hints-dispatch)
+   add_test(NAME save.navigation_dispatch COMMAND p710_native_save_header_tests --navigation-dispatch)
++  add_test(NAME save.shortcut_dispatch COMMAND p710_native_save_header_tests --shortcut-dispatch)
+   add_test(NAME save.header_dispatch COMMAND p710_native_save_header_tests --headers-dispatch)
+   add_test(NAME save.buffer_dispatch COMMAND p710_native_save_header_tests --buffers-dispatch)
+   add_test(NAME save.ledger_dispatch COMMAND p710_native_save_header_tests --ledger-dispatch)
+diff --git a/tests/native-core/native_save_header_tests.cpp b/tests/native-core/native_save_header_tests.cpp
+--- a/tests/native-core/native_save_header_tests.cpp
++++ b/tests/native-core/native_save_header_tests.cpp
+@@ -99,6 +99,13 @@
+ #include "Text.h"
+ #include "mousesystem.h"
+ extern void MoveSelectionUpOrDown(BOOLEAN);
++#include "input.h"
++extern void GetSaveLoadScreenUserInput();
++extern CHAR16 gzGameDescTextField[];
++#include "Text Input.h"
++#include "screenids.h"
++extern void InitSaveLoadScreenTextInputBoxes();
++extern void DestroySaveLoadTextInputBoxes();
+ extern UINT16 PAGE_SLOT;
+ extern void LoadSaveGameOldOrNew();
+ extern void InitMSysButtons(BOOLEAN);
+@@ -557,6 +564,126 @@
+     }
+ }
+ 
++// No SDL window in the native fixture. Inject at the queue boundary only.
++InputAtom pendingShortcut{};
++extern "C" BOOLEAN __real_DequeueSpecificEvent(InputAtom*,UINT32);
++extern "C" BOOLEAN __wrap_DequeueSpecificEvent(InputAtom* out,UINT32 mask) {
++    if (!pendingShortcut.usEvent) return __real_DequeueSpecificEvent(out,mask);
++    check(out && (mask & pendingShortcut.usEvent),"shortcut queue mask");
++    *out=pendingShortcut;
++    pendingShortcut={};
++    return TRUE;
++}
++void sendShortcut(UINT32 key) {
++    pendingShortcut.usEvent=KEY_DOWN;
++    pendingShortcut.usParam=key;
++    GetSaveLoadScreenUserInput();
++    check(!pendingShortcut.usEvent,"shortcut input consumed");
++}
++#ifdef P710_RUST_SAVE
++unsigned shortcutCalls=0;
++bool editShortcut=false;
++extern "C" uint32_t __real_ja2_save_shortcut(uint32_t);
++extern "C" uint32_t __wrap_ja2_save_shortcut(uint32_t key) {
++    const auto target=__real_ja2_save_shortcut(key);
++    ++shortcutCalls;
++    if (!editShortcut) return target;
++    return target==8 ? 10 : target==10 ? UINT32_MAX : 8;
++}
++void shortcutDispatch() {
++    gGameExternalOptions.fSaveGameSlot=TRUE;
++    LoadSaveGameOldOrNew();
++    gfSaveLoadScreenExit=TRUE;
++    PAGE_SLOT=1;
++    VAL_SLOT_START=19;
++    gfSaveGame=FALSE;
++    gbSelectedSaveLocation=-1;
++    std::fill_n(gbSaveGameArray,NUM_SAVE_GAMES,FALSE);
++    gbSaveGameArray[27]=gbSaveGameArray[29]=TRUE;
++    auto attempt=[](UINT32 key,int expected,bool changed) {
++        const auto before=shortcutCalls;
++        gfRedrawSaveLoadScreen=FALSE;
++        sendShortcut(key);
++        check(shortcutCalls==before+1,"shortcut dispatch count");
++        check(gbSelectedSaveLocation==expected && bool(gfRedrawSaveLoadScreen)==changed,"shortcut result used");
++    };
++    attempt('9',8,true);
++    editShortcut=true;
++    attempt('9',10,true);
++    gbSelectedSaveLocation=-1;
++    attempt('!',-1,false);
++    attempt('x',8,true);
++    gbSaveGameArray[29]=FALSE;
++    attempt('9',8,false);
++}
++#endif
++
++void shortcutField() {
++    gGameExternalOptions.fSaveGameSlot=TRUE;
++    LoadSaveGameOldOrNew();
++    PAGE_SLOT=VAL_SLOT_START=0;
++    gfSaveGame=TRUE;
++    gbSelectedSaveLocation=8;
++    gbSaveGameArray[8]=FALSE;
++    gfSaveLoadScreenExit=FALSE;
++    guiSaveLoadExitScreen=SAVE_LOAD_SCREEN;
++    InitSaveLoadScreenTextInputBoxes();
++    check(GetActiveFieldID()==1,"active save description");
++    gfRedrawSaveLoadScreen=FALSE;
++    sendShortcut('2');
++    CHAR16 text[48]{};
++    Get16BitStringFromField(1,text,48);
++    check(text[0]==L'2' && !text[1],"digit consumed by description");
++    check(gbSelectedSaveLocation==8 && !gfRedrawSaveLoadScreen,"no selection during editing");
++    DestroySaveLoadTextInputBoxes();
++}
++void shortcutMatrix() {
++    gfSaveLoadScreenExit=TRUE;
++    const std::string keys="1234567890!@#$%^&*(";
++    for (unsigned width : {11u,19u}) {
++        gGameExternalOptions.fSaveGameSlot=width==19;
++        LoadSaveGameOldOrNew();
++        check(NUM_SLOT==width,"shortcut width");
++        for (unsigned start : {0u,11u,19u,228u,236u}) {
++            VAL_SLOT_START=start;
++            PAGE_SLOT=start!=0;
++            for (unsigned code=0;code<259;++code) {
++                const unsigned key=code==256 ? 0x131u : code==257 ? 0x10028u : code==258 ? UINT32_MAX : code;
++                const auto pos=key<128 ? keys.find(char(key)) : std::string::npos;
++                const int row=pos==std::string::npos ? -1 : int(pos);
++                for (unsigned state=0;state<4;++state) {
++                    gfSaveGame=state>=2;
++                    const bool occupied=state&1;
++                    std::fill_n(gbSaveGameArray,NUM_SAVE_GAMES,occupied ? 0 : 1);
++                    if (row>=0) gbSaveGameArray[start+row]=occupied ? 255 : 0;
++                    for (int current : {-1,0,8,18}) {
++                        gbSelectedSaveLocation=current;
++                        gfRedrawSaveLoadScreen=FALSE;
++                        gzGameDescTextField[0]=L'X';
++                        std::fill_n(gbSaveGameSelectedLocation,NUM_SAVE_GAMES,9);
++                        sendShortcut(key);
++                        const bool accepted=row!=-1 && (gfSaveGame || occupied);
++                        const bool clear=accepted && gfSaveGame && current!=row;
++                        check(gbSelectedSaveLocation==(accepted ? row : current),"shortcut selection");
++                        check(bool(gfRedrawSaveLoadScreen)==accepted,"shortcut redraw");
++                        check(gzGameDescTextField[0]==(clear ? 0 : L'X'),"shortcut description");
++                        unsigned graphics=0;
++                        for (int i=0;i<20;++i) {
++                            const int idle=width==19 ? 0 : 2;
++                            const int expected=accepted && i==row ? idle+1 : accepted && i==current ? idle : 9;
++                            check(gbSaveGameSelectedLocation[i]==expected,"shortcut graphics");
++                            graphics=graphics*31+unsigned(gbSaveGameSelectedLocation[i]);
++                        }
++                        for (unsigned v : {width,start,key,state,unsigned(current),unsigned(gbSelectedSaveLocation),
++                                           unsigned(gfRedrawSaveLoadScreen),unsigned(gzGameDescTextField[0]),graphics}) record32(v);
++                    }
++                }
++            }
++        }
++    }
++}
++
++
+ void headerMatrix() {
+     struct Restore {
+         UINT16 start = VAL_SLOT_START;
+@@ -2134,6 +2261,26 @@
+                     std::cout << "PASS: " << checks << " navigation checks digest=0x" << std::hex << digest << "\n";
+                 return std::cout ? 0 : 1;
+             }
++#ifdef P710_RUST_SAVE
++            if (argc == 2 && !std::strcmp(argv[1], "--shortcut-dispatch")) {
++                shortcutDispatch();
++                cleanup();
++                std::cout << "PASS: " << checks << " shortcut dispatch checks\n";
++                return std::cout ? 0 : 1;
++            }
++#endif
++            recording = argc == 2 && !std::strcmp(argv[1], "--shortcut-record");
++            if (recording || (argc == 2 && !std::strcmp(argv[1], "--shortcut"))) {
++                shortcutField();
++#ifdef P710_RUST_SAVE
++                if (shortcutCalls) throw std::runtime_error("shortcut dispatch while editing");
++#endif
++                shortcutMatrix();
++                cleanup();
++                if (!recording)
++                    std::cout << "PASS: " << checks << " shortcut checks digest=0x" << std::hex << digest << "\n";
++                return std::cout ? 0 : 1;
++            }
+             recording = argc == 2 && !std::strcmp(argv[1], "--ledger-record");
+             if (recording || (argc == 2 && !std::strcmp(argv[1], "--ledger"))) {
+                 ledgerMatrix();

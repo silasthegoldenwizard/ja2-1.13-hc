@@ -1,0 +1,268 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -6935,26 +6935,50 @@
+         memcpy(&value, next, sizeof(value));
+         return skip(sizeof(value));
+     }
+-    bool object(unsigned depth) {
++    bool object(unsigned depth, bool dealer = false) {
+         UINT16 item;
+         UINT8 number;
+         int count;
+         if (depth > 64 || !read(item) || item >= MAXITEMS || !read(number) ||
+             !skip(2) || !read(count) || count < number || count >= 512 || (!count && item != NONE))
+             return false;
++        if (dealer && depth == 1 && (!number || item == NONE || item >= gMAXITEMS_READ)) return false;
+         for (int i = 0; i < count; ++i) {
+             if (left < sizeof(ObjectData)) return false;
++            if (dealer) {
++                // The native loader returns false for invalid references without
++                // necessarily setting the global buffer failure flag.
++                UINT16 ammo, bomb;
++                memcpy(&ammo, next + offsetof(ObjectData, gun.usGunAmmoItem), sizeof(ammo));
++                memcpy(&bomb, next + offsetof(ObjectData, misc.usBombItem), sizeof(bomb));
++                if (((Item[item].usItemClass & (IC_GUN | IC_LAUNCHER)) && ammo >= MAXITEMS) ||
++                    (item == ACTION_ITEM && next[offsetof(ObjectData, misc.bActionValue)] == ACTION_ITEM_BLOW_UP &&
++                        bomb >= MAXITEMS)) return false;
++            }
+             const bool bag = item != NONE && i < number && Item[item].usItemClass == IC_LBEGEAR &&
+                 static_cast<UINT8>(next[2]) == 255;
+             int attachments;
+             if (!skip(sizeof(ObjectData)) || !read(attachments) || attachments < 0) return false;
+-            for (int a = 0; a < attachments; ++a) if (!object(depth + 1)) return false;
++            for (int a = 0; a < attachments; ++a) if (!object(depth + 1, dealer)) return false;
+             if (bag) {
+                 int id, slots;
+                 if (!skip(12) || !read(id) || id < 0 || id == INT_MAX || !skip(4) ||
+                     !read(slots) || slots < 0 || slots > MAX_ITEMS_IN_LBE) return false;
+-                for (int k = 0; k < slots; ++k) if (!object(depth + 1)) return false;
++                for (int k = 0; k < slots; ++k) if (!object(depth + 1, dealer)) return false;
+             }
++        }
++        return true;
++    }
++    bool dealers() {
++        int lists;
++        if (!read(lists) || lists < 0 || lists > NUM_ARMS_DEALERS ||
++            !skip(sizeof(gArmsDealerStatus))) return false;
++        for (int i = 0; i < lists; ++i) {
++            int count;
++            if (!read(count) || count < 0 ||
++                static_cast<size_t>(count) > left / SIZEOF_DEALER_SPECIAL_ITEM_POD) return false;
++            for (int j = 0; j < count; ++j)
++                if (!skip(SIZEOF_DEALER_SPECIAL_ITEM_POD) || !object(1, true)) return false;
+         }
+         return true;
+     }
+@@ -7095,6 +7119,26 @@
+     }
+ };
+ 
++size_t DealerSpan187(const CHAR8* start, size_t remaining) {
++    static_assert(NUM_ARMS_DEALERS == 80 && sizeof(ARMS_DEALER_STATUS) == 48020 &&
++        SIZEOF_DEALER_SPECIAL_ITEM_POD == 17 && SIZEOF_OBJECTTYPE_POD == 5);
++    static_assert(offsetof(ObjectData, gun.usGunAmmoItem) == 6 && offsetof(ObjectData, misc.usBombItem) == 4 &&
++        offsetof(ObjectData, misc.bActionValue) == 10 && ACTION_ITEM == 234 && ACTION_ITEM_BLOW_UP == 3);
++    SaveSpan187 cursor{start, remaining};
++    const size_t native = cursor.dealers() ? remaining - cursor.left : 0;
++#ifdef P710_RUST_SAVE
++    UINT8 classes[MAXITEMS];
++    for (size_t i = 0; i < MAXITEMS; ++i) {
++        const auto type = Item[i].usItemClass;
++        classes[i] = (type == IC_LBEGEAR ? 1 : 0) | (type & (IC_GUN | IC_LAUNCHER) ? 2 : 0);
++    }
++    const auto bytes = ja2_save_dealer_span_187(
++        {reinterpret_cast<const UINT8*>(start), remaining}, {classes, sizeof(classes)}, gMAXITEMS_READ);
++    if (bytes == native) return bytes;
++#endif
++    return native;
++}
++
+ size_t DialogueSpan187(const CHAR8* start, size_t remaining) {
+     SaveSpan187 cursor{start, remaining};
+     const size_t native = cursor.dialogue() ? remaining - cursor.left : 0;
+@@ -7162,6 +7206,10 @@
+ }
+ 
+ #if defined(P710_NATIVE_HOST)
++size_t NativeTestDealerSpan187(const CHAR8* start, size_t remaining) {
++    return DealerSpan187(start, remaining);
++}
++
+ size_t NativeTestDialogueSpan187(const CHAR8* start, size_t remaining) {
+     return DialogueSpan187(start, remaining);
+ }
+@@ -7508,9 +7556,10 @@
+ 		if (!consume(SoldierSpan187(cursor, remaining)) ||
+ 			!consume(FileMailSpan187(cursor, remaining)) ||
+ 			!strategyAndMaps() ||
+-			!consume(DialogueSpan187(cursor, remaining)))
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Invalid save block between soldiers and random table before teardown"));
++			!consume(DialogueSpan187(cursor, remaining)) ||
++			!consume(DealerSpan187(cursor, remaining)))
++		{
++			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Invalid save block between soldiers and dealers before teardown"));
+ 			saveInput.FreeBuffer();
+ 			return FALSE;
+ 		}
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -899,11 +899,14 @@
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ target_link_options(p710_native_dealer_layout_save_tests PRIVATE "LINKER:--wrap=_Z9FileWritejPKvjPj"
+   "LINKER:--wrap=_Z23InitializeOneArmsDealerh")
++add_test(NAME save.dealer_span_matrix COMMAND p710_native_dealer_layout_save_tests --dealer-span)
+ add_test(NAME save.dealers_matrix COMMAND p710_native_dealer_layout_save_tests --dealers)
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_dealer_layout_save_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_dealer_layout_save_tests PRIVATE P710_RUST_SAVE)
+   target_link_options(p710_native_dealer_layout_save_tests PRIVATE "LINKER:--wrap=ja2_save_dealer_status_count")
++  target_link_options(p710_native_dealer_layout_save_tests PRIVATE "LINKER:--wrap=ja2_save_dealer_span_187")
++  add_test(NAME save.dealer_span_dispatch COMMAND p710_native_dealer_layout_save_tests --dealer-span-dispatch)
+   add_test(NAME save.dealers_dispatch COMMAND p710_native_dealer_layout_save_tests --dealers-dispatch)
+ endif()
+ 
+diff --git a/tests/native-core/native_dealer_layout_save_tests.cpp b/tests/native-core/native_dealer_layout_save_tests.cpp
+--- a/tests/native-core/native_dealer_layout_save_tests.cpp
++++ b/tests/native-core/native_dealer_layout_save_tests.cpp
+@@ -146,7 +146,137 @@
+     }
+ }
+ }
++extern size_t NativeTestDealerSpan187(const CHAR8*, size_t);
++#ifdef P710_RUST_SAVE
++namespace {
++const UINT8* spanData;
++size_t spanLength, spanExpected, spanCalls;
++unsigned spanFault;
++}
++extern "C" decltype(ja2_save_dealer_span_187) __real_ja2_save_dealer_span_187;
++extern "C" size_t __wrap_ja2_save_dealer_span_187(Ja2SaveBytes input, Ja2SaveBytes flags, UINT32 limit) {
++    const auto bytes = __real_ja2_save_dealer_span_187(input, flags, limit);
++    check(limit == gMAXITEMS_READ && flags.data && flags.len == MAXITEMS, "dealer class view");
++    for (unsigned i = 0; i < MAXITEMS; ++i) {
++        const auto type = Item[i].usItemClass;
++        check(flags.data[i] == (unsigned(type == IC_LBEGEAR) + 2 * bool(type & (IC_GUN | IC_LAUNCHER))),
++              "dealer item class");
++    }
++    check(input.data == spanData && input.len == spanLength && bytes == spanExpected,
++          "dealer span arguments and extent");
++    ++spanCalls;
++    switch (spanFault) {
++        case 1: return bytes ? 0 : 3841604;
++        case 2: return bytes + 1;
++        case 3: return SIZE_MAX;
++        default: return bytes;
++    }
++}
++#endif
++namespace {
++void checkSpan(const Bytes& data, size_t limit, size_t expected) {
++    check(limit <= data.size(), "dealer span input range");
++#ifdef P710_RUST_SAVE
++    spanData = reinterpret_cast<const UINT8*>(data.data());
++    spanLength = limit;
++    spanExpected = expected;
++    spanCalls = 0;
++#endif
++    const auto bytes = NativeTestDealerSpan187(data.data(), limit);
++    check(bytes == expected, "dealer span extent");
++#ifdef P710_RUST_SAVE
++    check(spanCalls == 1, "one dealer span call");
++    spanData = nullptr;
++#endif
++    emit({UINT32(limit), UINT32(bytes)});
++}
++void dealerSpans() {
++    constexpr int prefix = 4 + 80 * 48020, item = prefix + 4 + 17;
++    constexpr int stack = item + 9, full = stack + 52 + 4;
++    Bytes source(full + 1);
++    put(source, 0, 2);
++    put(source, prefix, 1);
++    put(source, prefix + 4, INT16(42));
++    put(source, item, UINT16(1));
++    source[item + 2] = 1;
++    put(source, item + 5, 1);
++    source[full] = 73;
++    gMAXITEMS_READ = 2;
++    auto good = [&]() { checkSpan(source, full, full); };
++    auto bad = [&](int n) { checkSpan(source, n, 0); };
++    good();
++    checkSpan(source, full + 1, full);
++    for (int cut : {0, 1, 2, 3, 4, 5, 48024, prefix - 48020}) { bad(cut); good(); }
++    for (int cut = prefix - 1; cut < full; ++cut) { bad(cut); good(); }
++    for (int at : {0, prefix, item + 5, stack + 48, full - 4}) {
++        int original;
++        std::memcpy(&original, &source[at], 4);
++        for (int v : {-1, 512, INT32_MAX}) {
++            put(source, at, v); bad(full); put(source, at, original); good();
++        }
++    }
++    for (UINT16 v : {0, 2, 16001}) {
++        put(source, item, v); bad(full); put(source, item, UINT16(1)); good();
++    }
++    source[item + 2] = 0; bad(full); source[item + 2] = 1; good();
++    source.resize(prefix + 324);
++    for (int n : {0, 1, 79, 80, 81}) {
++        put(source, 0, n);
++        // Clear all list lengths, including the bytes used by the post above.
++        std::memset(source.data() + prefix, 0, 324);
++        checkSpan(source, source.size(), n <= 80 ? prefix + 4 * n : 0);
++    }
++    put(source, 0, 1);
++    put(source, prefix, 1);
++    const int child = item + 61;
++    put(source, item, UINT16(1));
++    source[item + 2] = 1;
++    put(source, item + 5, 1);
++    put(source, stack + 48, 1);
++    put(source, child, UINT16(16000));
++    source[child + 2] = 1;
++    put(source, child + 5, 1);
++    const int end = child + 61;
++    auto nested = [&]() { checkSpan(source, end, end); };
++    for (auto type : {IC_GUN, IC_LAUNCHER}) {
++        Item[16000].usItemClass = type;
++        put(source, child + 9 + 6, UINT16(16001)); bad(end);
++        put(source, child + 9 + 6, UINT16(16000)); nested();
++    }
++    put(source, child, UINT16(234));
++    put(source, child + 9 + 4, UINT16(16001));
++    source[child + 9 + 10] = 3; bad(end);
++    source[child + 9 + 10] = 2; nested();
++    source[child + 9 + 10] = 3;
++    put(source, child + 9 + 4, UINT16(16000)); nested();
++    Item[1].usItemClass = IC_LBEGEAR;
++    source[stack + 2] = CHAR8(255);
++    bad(end + 23);
++    checkSpan(source, end + 24, end + 24);
++    put(source, end + 12, INT32_MAX); bad(end + 24);
++    put(source, end + 12, 0);
++    put(source, end + 20, 1); bad(end + 32);
++    checkSpan(source, end + 33, end + 33);
++    Item[1].usItemClass = 0;
++    checkSpan(source, end + 33, end);
++    Item[16000].usItemClass = 0;
++}
++}
++
+ int main(int argc,char** argv){
++#ifdef P710_RUST_SAVE
++    if (argc == 2 && !std::strcmp(argv[1], "--dealer-span-dispatch")) {
++        for (spanFault = 1; spanFault <= 3; ++spanFault) dealerSpans();
++        std::puts("PASS: dealer span substitutions and retries");
++        return 0;
++    }
++#endif
++    record = argc == 2 && !std::strcmp(argv[1], "--dealer-span-record");
++    if (record || (argc == 2 && !std::strcmp(argv[1], "--dealer-span"))) {
++        dealerSpans();
++        if (!record) std::puts("PASS: dealer span boundaries before teardown");
++        return std::ferror(stdout) ? 1 : 0;
++    }
+ #ifdef P710_RUST_SAVE
+     if(argc==2 && !std::strcmp(argv[1],"--dealers-dispatch")){
+         CHAR8* empty=nullptr;

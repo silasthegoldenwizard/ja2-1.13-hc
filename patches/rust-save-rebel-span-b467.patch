@@ -1,0 +1,821 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -7387,6 +7387,18 @@
+ }
+ #endif
+ 
++size_t RebelSpan187(const CHAR8* start, size_t remaining) {
++    const auto bounds = RebelCommand::CurrentSaveBounds();
++    const size_t native = RebelCommand::FitsSave187(start, remaining, bounds) ? sizeof(RebelCommand::SaveInfo) : 0;
++#ifdef P710_RUST_SAVE
++    Ja2RebelBounds wire{bounds.towns, bounds.enabled, {}, bounds.training, bounds.draft};
++    std::copy_n(bounds.first, sizeof(bounds.first), wire.first);
++    const auto bytes = ja2_save_rebel_span_187({reinterpret_cast<const UINT8*>(start), remaining}, wire);
++    if (bytes == native) return bytes;
++#endif
++    return native;
++}
++
+ size_t MilitiaSpan187(const CHAR8* start, size_t remaining) {
+     SaveSpan187 cursor{start, remaining};
+     const size_t native = cursor.militia() ? remaining - cursor.left : 0;
+@@ -7618,6 +7630,10 @@
+ }
+ 
+ #if defined(P710_NATIVE_HOST)
++size_t NativeTestRebelSpan187(const CHAR8* start, size_t remaining) {
++    return RebelSpan187(start, remaining);
++}
++
+ size_t NativeTestMilitiaSpan187(const CHAR8* start, size_t remaining) {
+     return MilitiaSpan187(start, remaining);
+ }
+@@ -8034,9 +8050,10 @@
+ 			!consume(CampaignSpan187(remaining)) ||
+ 			!consume(HistorySpan187(cursor, remaining)) ||
+ 			!consume(DivisionSpan187(cursor, remaining)) ||
+-			!consume(MilitiaSpan187(cursor, remaining)))
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Invalid save block between soldiers and militia before teardown"));
++			!consume(MilitiaSpan187(cursor, remaining)) ||
++			!consume(RebelSpan187(cursor, remaining)))
++		{
++			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Invalid save block between soldiers and Rebel Command before teardown"));
+ 			saveInput.FreeBuffer();
+ 			return FALSE;
+ 		}
+diff --git a/Strategic/Rebel Command.h b/Strategic/Rebel Command.h
+--- a/Strategic/Rebel Command.h
++++ b/Strategic/Rebel Command.h
+@@ -223,6 +223,15 @@
+ void HourlyUpdate();
+ void Init();
+ void ShowWebsiteAvailableMessage();
++// Counts are saturated at the number of nonnegative INT8 levels.
++struct SaveBounds {
++    UINT8 towns, enabled;
++    UINT8 first[RCD_NUM_DIRECTIVES];
++    UINT8 training, draft;
++};
++SaveBounds CurrentSaveBounds();
++bool FitsSave187(const void* data, size_t remaining, const SaveBounds& bounds);
++
+ BOOLEAN Load(CHAR8** ppBuffer);
+ BOOLEAN Save(HWFILE file);
+ 
+diff --git a/Strategic/Rebel Command.cpp b/Strategic/Rebel Command.cpp
+--- a/Strategic/Rebel Command.cpp
++++ b/Strategic/Rebel Command.cpp
+@@ -107,6 +107,9 @@
+ 
+ #include <unordered_map>
+ #include <unordered_set>
++#include <cstring>
++#include <new>
++#include <type_traits>
+ 
+ #define		DIRECTIVE_TEXT(id)		RCDT_##id, RCDT_##id##_EFFECT, RCDT_##id##_DESC, RCDT_##id##_IMPROVE,
+ #define		MISSION_TEXT(id)		RCAMT_##id##_TITLE, RCAMT_##id##_DESC,
+@@ -131,11 +134,6 @@
+ {
+ 	// cache these values on load so that we don't need to search for them every time something happens
+ 	std::vector<UINT16> gasCans;
+-
+-	void Clear()
+-	{
+-		gasCans.clear();
+-	}
+ }
+ 
+ namespace MissionHelpers
+@@ -4127,52 +4125,138 @@
+ 	}
+ }
+ 
++static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ && sizeof(SaveInfo) == 1996 &&
++	std::is_trivially_copyable<SaveInfo>::value && MAX_TOWNS == 50 && FIRST_TOWN == 1 &&
++	offsetof(SaveInfo, regions) == 0 && sizeof(RegionSaveInfo) == 36 &&
++	offsetof(RegionSaveInfo, adminStatus) == 0 && sizeof(RegionAdminStatus) == 4 &&
++	offsetof(RegionSaveInfo, actions) == 4 && sizeof(RebelCommandAdminActions) == 4 &&
++	REBEL_COMMAND_MAX_ACTIONS_PER_REGION == 6 && RCAA_NONE == -1 && RCAA_NUM_ACTIONS == 15 &&
++	RAS_NONE == 0 && RAS_INACTIVE == 2 && offsetof(SaveInfo, directives) == 1800 &&
++	sizeof(DirectiveSaveInfo) == 8 && offsetof(DirectiveSaveInfo, iLevel) == 0 &&
++	offsetof(DirectiveSaveInfo, id) == 4 && sizeof(RebelCommandDirectives) == 4 &&
++	RCD_NUM_DIRECTIVES == 10 && RCD_TRAIN_MILITIA == 2 && RCD_DRAFT == 9 &&
++	offsetof(SaveInfo, iActiveDirective) == 1964 && offsetof(SaveInfo, iSelectedDirective) == 1968 &&
++	offsetof(SaveInfo, iMilitiaStatsLevel) == 1972 && offsetof(SaveInfo, availableMissions) == 1974 &&
++	NUM_ARC_AGENT_SLOTS == 2 && RCAM_NONE == -1 && RCAM_NUM_MISSIONS == 12);
++
++SaveBounds CurrentSaveBounds()
++{
++	// Use the inputs of SetupInfo, never a table from the previous world.
++	const auto& s = gRebelCommandSettings;
++	const auto count = [](const auto& v) { return static_cast<UINT8>(v.size() < 128 ? v.size() : 128); };
++	return {static_cast<UINT8>(NUM_TOWNS), static_cast<UINT8>(gGameExternalOptions.fRebelCommandEnabled),
++		{count(s.iGatherSuppliesIncome), count(s.fSupportMilitiaDiscounts), count(s.fTrainMilitiaDiscount),
++		 count(s.fCreatePropagandaModifier), count(s.iEliteMilitiaPerDay), count(s.iHvtStrikesChance),
++		 count(s.iSpottersModifier), count(s.fRaidMinesPercentage), count(s.iCreateTurncoatsPerDay),
++		 count(s.iDraftPerDayModifier)}, count(s.iTrainMilitiaSpeedBonus), count(s.iDraftLoyaltyLossPerDay)};
++}
++
++bool FitsSave187(const void* data, size_t remaining, const SaveBounds& bounds)
++{
++	if (!data || remaining < sizeof(SaveInfo) || bounds.towns > MAX_TOWNS) return false;
++	// Decode as integers before evaluating any saved enum. Skip padding and reserve slots.
++	const auto* bytes = static_cast<const UINT8*>(data);
++	const auto word = [bytes](size_t pos) {
++		INT32 value;
++		std::memcpy(&value, bytes + pos, sizeof(value));
++		return value;
++	};
++	for (int town = FIRST_TOWN; town < bounds.towns; ++town) {
++		const size_t row = town * sizeof(RegionSaveInfo);
++		const auto status = word(row);
++		if (status < RAS_NONE || status > RAS_INACTIVE) return false;
++		for (int slot = 0; slot < REBEL_COMMAND_MAX_ACTIONS_PER_REGION; ++slot) {
++			const auto action = word(row + offsetof(RegionSaveInfo, actions) + slot * sizeof(INT32));
++			if (action < RCAA_NONE || action >= RCAA_NUM_ACTIONS) return false;
++		}
++	}
++	for (int slot = 0; slot < RCD_NUM_DIRECTIVES; ++slot) {
++		const size_t row = offsetof(SaveInfo, directives) + slot * sizeof(DirectiveSaveInfo);
++		const auto id = word(row + offsetof(DirectiveSaveInfo, id));
++		const auto level = bytes[row];
++		if (id < 0 || id >= RCD_NUM_DIRECTIVES || level > INT8_MAX) return false;
++		if (!bounds.enabled) continue;
++		if (level >= bounds.first[id]) return false;
++		if (slot == RCD_TRAIN_MILITIA || slot == RCD_DRAFT) {
++			const auto second = id == RCD_TRAIN_MILITIA ? bounds.training : id == RCD_DRAFT ? bounds.draft : 0;
++			if (level >= second) return false;
++		}
++	}
++	const auto active = word(offsetof(SaveInfo, iActiveDirective));
++	const auto selected = word(offsetof(SaveInfo, iSelectedDirective));
++	// Invalid active directives reset both selections in EnterWebsite and DailyUpdate.
++	if (active >= 0 && active < RCD_NUM_DIRECTIVES && (selected < 0 || selected >= RCD_NUM_DIRECTIVES))
++		return false;
++	if (bytes[offsetof(SaveInfo, iMilitiaStatsLevel)] > INT8_MAX) return false;
++	const auto* offers = bytes + offsetof(SaveInfo, availableMissions);
++	const auto valid = [](UINT8 id) { return id == static_cast<UINT8>(RCAM_NONE) || id < RCAM_NUM_MISSIONS; };
++	return offers[0] == offers[1] || (valid(offers[0]) && valid(offers[1]));
++}
++
++struct PendingInfo {
++	Info tables;
++	decltype(MissionHelpers::missionInfo) missions;
++	decltype(ItemIdCache::gasCans) cans;
++
++	void Build();
++	void Publish() noexcept {
++		info.directives.swap(tables.directives);
++		info.adminActions.swap(tables.adminActions);
++		MissionHelpers::missionInfo.swap(missions);
++		ItemIdCache::gasCans.swap(cans);
++		iCurrentRegionId = 1;
++	}
++};
++
++static bool RefreshMissions(SaveInfo& data, decltype(missionMap)& active)
++{
++	if (data.availableMissions[0] == data.availableMissions[1]) {
++		data.availableMissions[0] = data.availableMissions[1] = RCAM_NONE;
++	}
++	// Use insert: the first event for a mission wins, even when both types occur.
++	for (const auto& event : GetAllStrategicEventsOfType(EVENT_REBELCOMMAND)) {
++		MissionFirstEvent first;
++		DeserialiseMissionFirstEvent(event.second, first);
++		MissionSecondEvent second;
++		DeserialiseMissionSecondEvent(event.second, second);
++		const auto id = first.isFirstEvent ? first.missionId : second.missionId;
++		if (guiCurrentSaveGameVersion == 187 && id >= RCAM_NUM_MISSIONS) return false;
++		active.emplace(static_cast<RebelCommandAgentMissions>(id), event.second);
++	}
++	return true;
++}
++
+ BOOLEAN Load(CHAR8** ppBuffer)
+ {
+-	if ( guiCurrentSaveGameVersion >= REBELCOMMAND )
+-	{
+-		if ( !LoadDataFromBuffer(&rebelCommandSaveInfo, *ppBuffer, sizeof(RebelCommand::SaveInfo), "Rebel Command SaveInfo") )
+-		{
+-			return(FALSE);
+-		}
+-		SetupInfo();
+-	}
+-	else
+-	{
++	if (guiCurrentSaveGameVersion < REBELCOMMAND) {
+ 		Init();
+-	}
+-
+-	// missions update check
+-	if ( rebelCommandSaveInfo.availableMissions[0] == rebelCommandSaveInfo.availableMissions[1] && rebelCommandSaveInfo.availableMissions[0] != RCAM_NONE )
+-	{
+-		// init missions
+-		for ( int i = 0; i < NUM_ARC_AGENT_SLOTS; ++i )
+-		{
+-			rebelCommandSaveInfo.availableMissions[i] = RCAM_NONE;
+-		}
+-	}
+-
+-	// go through every strategic event to find active agent missions
+-	std::vector<std::pair<UINT32, UINT32>> missions = GetAllStrategicEventsOfType(EVENT_REBELCOMMAND);
+-	missionMap.clear();
+-	for ( std::vector<std::pair<UINT32, UINT32>>::iterator it = missions.begin(); it != missions.end(); ++it )
+-	{
+-		MissionFirstEvent evt1;
+-		DeserialiseMissionFirstEvent(it->second, evt1);
+-		if ( evt1.isFirstEvent )
+-		{
+-			missionMap.insert(std::make_pair(static_cast<RebelCommandAgentMissions>(evt1.missionId), it->second));
+-		}
+-
+-		MissionSecondEvent evt2;
+-		DeserialiseMissionSecondEvent(it->second, evt2);
+-
+-		if ( evt2.isSecondEvent )
+-		{
+-			missionMap.insert(std::make_pair(static_cast<RebelCommandAgentMissions>(evt2.missionId), it->second));
+-		}
+-	}
+-	return TRUE;
++		missionMap.clear();
++		RefreshMissions(rebelCommandSaveInfo, missionMap);
++		return TRUE;
++	}
++	SaveInfo data;
++	if (!LoadDataFromBuffer(&data, *ppBuffer, sizeof(data), "Rebel Command SaveInfo")) return FALSE;
++	if (guiCurrentSaveGameVersion == 187 && !FitsSave187(&data, sizeof(data), CurrentSaveBounds())) {
++		gfBufferLoadFailed = TRUE;
++		return FALSE;
++	}
++	try {
++		PendingInfo next;
++		next.Build();
++		decltype(missionMap) active;
++		if (!RefreshMissions(data, active)) {
++			gfBufferLoadFailed = TRUE;
++			return FALSE;
++		}
++		static_assert(noexcept(missionMap.swap(active)));
++		missionMap.swap(active);
++		next.Publish();
++		std::memcpy(&rebelCommandSaveInfo, &data, sizeof(data));
++		return TRUE;
++	} catch (const std::bad_alloc&) {
++		gfBufferLoadFailed = TRUE;
++		return FALSE;
++	}
+ }
+ 
+ BOOLEAN Save(HWFILE file)
+@@ -4187,7 +4271,13 @@
+ 
+ void SetupInfo()
+ {
+-	iCurrentRegionId = 1;
++	PendingInfo next;
++	next.Build();
++	next.Publish();
++}
++
++void PendingInfo::Build()
++{
+ 
+ 	const auto toFloatVec = [](const std::vector<INT32> intVec, std::vector<FLOAT>& floatVec)
+ 	{
+@@ -4198,139 +4288,139 @@
+ 
+ 	// initialise directives
+ 	Directive d;
+-	info.directives.clear();
++	tables.directives.clear();
+ 
+ 	d.iCostToImprove = gRebelCommandSettings.iGatherSuppliesCosts;
+ 	toFloatVec(gRebelCommandSettings.iGatherSuppliesIncome, d.fValue1);
+ 	d.fValue2.clear();
+-	info.directives.insert(info.directives.begin() + RCD_GATHER_SUPPLIES, d);
++	tables.directives.insert(tables.directives.begin() + RCD_GATHER_SUPPLIES, d);
+ 
+ 	d.iCostToImprove = gRebelCommandSettings.iSupportMilitiaCosts;
+ 	d.fValue1 = gRebelCommandSettings.fSupportMilitiaDiscounts;
+ 	d.fValue2.clear();
+-	info.directives.insert(info.directives.begin() + RCD_SUPPORT_MILITIA, d);
++	tables.directives.insert(tables.directives.begin() + RCD_SUPPORT_MILITIA, d);
+ 
+ 	d.iCostToImprove = gRebelCommandSettings.iTrainMilitiaCosts;
+ 	d.fValue1 = gRebelCommandSettings.fTrainMilitiaDiscount;
+ 	toFloatVec(gRebelCommandSettings.iTrainMilitiaSpeedBonus, d.fValue2);
+-	info.directives.insert(info.directives.begin() + RCD_TRAIN_MILITIA, d);
++	tables.directives.insert(tables.directives.begin() + RCD_TRAIN_MILITIA, d);
+ 
+ 	d.iCostToImprove = gRebelCommandSettings.iCreatePropagandaCosts;
+ 	d.fValue1 = gRebelCommandSettings.fCreatePropagandaModifier;
+ 	d.fValue2.clear();
+-	info.directives.insert(info.directives.begin() + RCD_CREATE_PROPAGANDA, d);
++	tables.directives.insert(tables.directives.begin() + RCD_CREATE_PROPAGANDA, d);
+ 
+ 	d.iCostToImprove = gRebelCommandSettings.iEliteMilitiaCosts;
+ 	toFloatVec(gRebelCommandSettings.iEliteMilitiaPerDay, d.fValue1);
+ 	d.fValue2.clear();
+-	info.directives.insert(info.directives.begin() + RCD_ELITE_MILITIA, d);
++	tables.directives.insert(tables.directives.begin() + RCD_ELITE_MILITIA, d);
+ 
+ 	d.iCostToImprove = gRebelCommandSettings.iHvtStrikesCosts;
+ 	toFloatVec(gRebelCommandSettings.iHvtStrikesChance, d.fValue1);
+ 	d.fValue2.clear();
+-	info.directives.insert(info.directives.begin() + RCD_HVT_STRIKES, d);
++	tables.directives.insert(tables.directives.begin() + RCD_HVT_STRIKES, d);
+ 
+ 	d.iCostToImprove = gRebelCommandSettings.iSpottersCosts;
+ 	toFloatVec(gRebelCommandSettings.iSpottersModifier, d.fValue1);
+ 	d.fValue2.clear();
+-	info.directives.insert(info.directives.begin() + RCD_SPOTTERS, d);
++	tables.directives.insert(tables.directives.begin() + RCD_SPOTTERS, d);
+ 
+ 	d.iCostToImprove = gRebelCommandSettings.iRaidMinesCosts;
+ 	d.fValue1 = gRebelCommandSettings.fRaidMinesPercentage;
+ 	d.fValue2.clear();
+-	info.directives.insert(info.directives.begin() + RCD_RAID_MINES, d);
++	tables.directives.insert(tables.directives.begin() + RCD_RAID_MINES, d);
+ 
+ 	d.iCostToImprove = gRebelCommandSettings.iCreateTurncoatsCosts;
+ 	toFloatVec(gRebelCommandSettings.iCreateTurncoatsPerDay, d.fValue1);
+ 	d.fValue2.clear();
+-	info.directives.insert(info.directives.begin() + RCD_CREATE_TURNCOATS, d);
++	tables.directives.insert(tables.directives.begin() + RCD_CREATE_TURNCOATS, d);
+ 
+ 	d.iCostToImprove = gRebelCommandSettings.iDraftCosts;
+ 	toFloatVec(gRebelCommandSettings.iDraftPerDayModifier, d.fValue1);
+ 	toFloatVec(gRebelCommandSettings.iDraftLoyaltyLossPerDay, d.fValue2);
+-	info.directives.insert(info.directives.begin() + RCD_DRAFT, d);
++	tables.directives.insert(tables.directives.begin() + RCD_DRAFT, d);
+ 
+ 	// init admin actions
+ 	AdminAction aa;
+-	info.adminActions.clear();
++	tables.adminActions.clear();
+ 
+ 	aa.fValue1 = static_cast<FLOAT>(gRebelCommandSettings.iSupplyLineMaxLoyaltyIncrease);
+ 	aa.fValue2 = 0.f;
+ 	aa.fValue3 = 0.f;
+-	info.adminActions.insert(info.adminActions.begin() + RCAA_SUPPLY_LINE, aa);
++	tables.adminActions.insert(tables.adminActions.begin() + RCAA_SUPPLY_LINE, aa);
+ 
+ 	aa.fValue1 = static_cast<FLOAT>(gRebelCommandSettings.iRebelRadioDailyLoyaltyGain);
+ 	aa.fValue2 = 0.f;
+ 	aa.fValue3 = 0.f;
+-	info.adminActions.insert(info.adminActions.begin() + RCAA_REBEL_RADIO, aa);
++	tables.adminActions.insert(tables.adminActions.begin() + RCAA_REBEL_RADIO, aa);
+ 
+ 	aa.fValue1 = static_cast<FLOAT>(gRebelCommandSettings.iSafehouseMinimumSoldiers);
+ 	aa.fValue2 = static_cast<FLOAT>(gRebelCommandSettings.iSafehouseBonusSoldiers);
+ 	aa.fValue3 = 0.f;
+-	info.adminActions.insert(info.adminActions.begin() + RCAA_SAFEHOUSES, aa);
++	tables.adminActions.insert(tables.adminActions.begin() + RCAA_SAFEHOUSES, aa);
+ 
+ 	aa.fValue1 = static_cast<FLOAT>(gRebelCommandSettings.iSupplyDisruptionEnemyStatLoss);
+ 	aa.fValue2 = 0.f;
+ 	aa.fValue3 = 0.f;
+-	info.adminActions.insert(info.adminActions.begin() + RCAA_SUPPLY_DISRUPTION, aa);
++	tables.adminActions.insert(tables.adminActions.begin() + RCAA_SUPPLY_DISRUPTION, aa);
+ 
+ 	aa.fValue1 = 0.f;
+ 	aa.fValue2 = 0.f;
+ 	aa.fValue3 = 0.f;
+-	info.adminActions.insert(info.adminActions.begin() + RCAA_SCOUTS, aa);
++	tables.adminActions.insert(tables.adminActions.begin() + RCAA_SCOUTS, aa);
+ 
+ 	aa.fValue1 = static_cast<FLOAT>(gRebelCommandSettings.iDeadDropsDailyIntel);
+ 	aa.fValue2 = 0.f;
+ 	aa.fValue3 = 0.f;
+-	info.adminActions.insert(info.adminActions.begin() + RCAA_DEAD_DROPS, aa);
++	tables.adminActions.insert(tables.adminActions.begin() + RCAA_DEAD_DROPS, aa);
+ 
+ 	aa.fValue1 = static_cast<FLOAT>(gRebelCommandSettings.iSmugglersDailySupplies);
+ 	aa.fValue2 = 0.f;
+ 	aa.fValue3 = 0.f;
+-	info.adminActions.insert(info.adminActions.begin() + RCAA_SMUGGLERS, aa);
++	tables.adminActions.insert(tables.adminActions.begin() + RCAA_SMUGGLERS, aa);
+ 
+ 	aa.fValue1 = static_cast<FLOAT>(gRebelCommandSettings.iWarehousesDailyMilitiaGuns);
+ 	aa.fValue2 = static_cast<FLOAT>(gRebelCommandSettings.iWarehousesDailyMilitiaArmour);
+ 	aa.fValue3 = static_cast<FLOAT>(gRebelCommandSettings.iWarehousesDailyMilitiaMisc);
+-	info.adminActions.insert(info.adminActions.begin() + RCAA_WAREHOUSES, aa);
++	tables.adminActions.insert(tables.adminActions.begin() + RCAA_WAREHOUSES, aa);
+ 
+ 	aa.fValue1 = static_cast<FLOAT>(gRebelCommandSettings.iTaxesDailyIncome);
+ 	aa.fValue2 = static_cast<FLOAT>(gRebelCommandSettings.iTaxesDailyLoyaltyLoss);
+ 	aa.fValue3 = 0.f;
+-	info.adminActions.insert(info.adminActions.begin() + RCAA_TAXES, aa);
++	tables.adminActions.insert(tables.adminActions.begin() + RCAA_TAXES, aa);
+ 
+ 	aa.fValue1 = static_cast<FLOAT>(gRebelCommandSettings.iAssistCiviliansDailyVolunteers);
+ 	aa.fValue2 = 0.f;
+ 	aa.fValue3 = 0.f;
+-	info.adminActions.insert(info.adminActions.begin() + RCAA_ASSIST_CIVILIANS, aa);
++	tables.adminActions.insert(tables.adminActions.begin() + RCAA_ASSIST_CIVILIANS, aa);
+ 
+ 	aa.fValue1 = static_cast<FLOAT>(gRebelCommandSettings.iMercSupportBonus);
+ 	aa.fValue2 = 0.f;
+ 	aa.fValue3 = 0.f;
+-	info.adminActions.insert(info.adminActions.begin() + RCAA_MERC_SUPPORT, aa);
++	tables.adminActions.insert(tables.adminActions.begin() + RCAA_MERC_SUPPORT, aa);
+ 
+ 	aa.fValue1 = static_cast<FLOAT>(gRebelCommandSettings.iMiningPolicyBonus);
+ 	aa.fValue2 = 0.f;
+ 	aa.fValue3 = 0.f;
+-	info.adminActions.insert(info.adminActions.begin() + RCAA_MINING_POLICY, aa);
++	tables.adminActions.insert(tables.adminActions.begin() + RCAA_MINING_POLICY, aa);
+ 
+ 	aa.fValue1 = static_cast<FLOAT>(gRebelCommandSettings.uPathfindersSpeedBonus);
+ 	aa.fValue2 = 0.f;
+ 	aa.fValue3 = 0.f;
+-	info.adminActions.insert(info.adminActions.begin() + RCAA_PATHFINDERS, aa);
++	tables.adminActions.insert(tables.adminActions.begin() + RCAA_PATHFINDERS, aa);
+ 
+ 	aa.fValue1 = static_cast<FLOAT>(gRebelCommandSettings.uHarriersSpeedPenalty);
+ 	aa.fValue2 = 0.f;
+ 	aa.fValue3 = 0.f;
+-	info.adminActions.insert(info.adminActions.begin() + RCAA_HARRIERS, aa);
++	tables.adminActions.insert(tables.adminActions.begin() + RCAA_HARRIERS, aa);
+ 
+ 	aa.fValue1 = static_cast<FLOAT>(gRebelCommandSettings.iFortificationsBonus);
+ 	aa.fValue2 = 0.f;
+ 	aa.fValue3 = 0.f;
+-	info.adminActions.insert(info.adminActions.begin() + RCAA_FORTIFICATIONS, aa);
++	tables.adminActions.insert(tables.adminActions.begin() + RCAA_FORTIFICATIONS, aa);
+ 
+ 	// rftr todo: this should really be a map... but as long as we insert mission info in the same order as the enum then we're good
+-	MissionHelpers::missionInfo.clear();
++	missions.clear();
+ 	// example format
+ 	// {
+ 	//		{ new skill traits to check },
+@@ -4341,7 +4431,7 @@
+ 	//		{ value to place in extra bits, used to determine what bonus is applied. }
+ 	// }
+ 	//RCAM_DEEP_DEPLOYMENT
+-	MissionHelpers::missionInfo.push_back(
++	missions.push_back(
+ 	{
+ 		{COVERT_NT,														SCOUTING_NT,													STEALTHY_NT,													SURVIVAL_NT},
+ 		{-1,															-1,																STEALTHY_OT,													CAMOUFLAGED_OT},
+@@ -4351,7 +4441,7 @@
+ 		{MissionHelpers::DEEP_DEPLOYMENT_RANGE_BONUS_COVERT,			MissionHelpers::DEEP_DEPLOYMENT_RANGE_BONUS_SCOUTING,			MissionHelpers::DEEP_DEPLOYMENT_RANGE_BONUS_STEALTHY,			MissionHelpers::DEEP_DEPLOYMENT_RANGE_BONUS_SURVIVAL}
+ 	});
+ 	//RCAM_DISRUPT_ASD
+-	MissionHelpers::missionInfo.push_back(
++	missions.push_back(
+ 	{
+ 		{COVERT_NT,															TECHNICIAN_NT,															DEMOLITIONS_NT,															NIGHT_OPS_NT},
+ 		{-1,																-1,																		-1,																		NIGHTOPS_OT},
+@@ -4361,7 +4451,7 @@
+ 		{0,																	MissionHelpers::DISRUPT_ASD_STEAL_FUEL,									MissionHelpers::DISRUPT_ASD_DESTROY_RESERVES,							0}
+ 	});
+ 	//RCAM_FORGE_TRANSPORT_ORDERS
+-	MissionHelpers::missionInfo.push_back(
++	missions.push_back(
+ 	{
+ 		{COVERT_NT },
+ 		{-1},
+@@ -4371,7 +4461,7 @@
+ 		{0}
+ 	});
+ 	//RCAM_GET_ENEMY_MOVEMENT_TARGETS
+-	MissionHelpers::missionInfo.push_back(
++	missions.push_back(
+ 	{
+ 		{COVERT_NT, RADIO_OPERATOR_NT},
+ 		{-1, -1},
+@@ -4381,9 +4471,9 @@
+ 		{0, 0}
+ 	});
+ 	//RCAM_IMPROVE_LOCAL_SHOPS
+-	MissionHelpers::missionInfo.push_back({ }); // no entries necessary - no modifiers
++	missions.push_back({ }); // no entries necessary - no modifiers
+ 	//RCAM_REDUCE_STRATEGIC_DECISION_SPEED
+-	MissionHelpers::missionInfo.push_back(
++	missions.push_back(
+ 	{
+ 		{COVERT_NT,																	SQUADLEADER_NT,																SNITCH_NT},
+ 		{-1,																		-1,																			-1},
+@@ -4393,7 +4483,7 @@
+ 		{MissionHelpers::REDUCE_STRATEGIC_DECISION_SPEED_MODIFIER_COVERT,			MissionHelpers::REDUCE_STRATEGIC_DECISION_SPEED_MODIFIER_DEPUTY,			MissionHelpers::REDUCE_STRATEGIC_DECISION_SPEED_MODIFIER_SNITCH}
+ 	});
+ 	//RCAM_REDUCE_UNALERTED_ENEMY_VISION
+-	MissionHelpers::missionInfo.push_back(
++	missions.push_back(
+ 	{
+ 		{COVERT_NT,																	RADIO_OPERATOR_NT,														STEALTHY_NT},
+ 		{-1,																		-1,																		STEALTHY_OT},
+@@ -4403,7 +4493,7 @@
+ 		{MissionHelpers::REDUCE_UNALERTED_ENEMY_VISION_MODIFIER_COVERT,				MissionHelpers::REDUCE_UNALERTED_ENEMY_VISION_MODIFIER_RADIO,			MissionHelpers::REDUCE_UNALERTED_ENEMY_VISION_MODIFIER_STEALTHY}
+ 	});
+ 	//RCAM_SABOTAGE_INFANTRY_EQUIPMENT
+-	MissionHelpers::missionInfo.push_back({
++	missions.push_back({
+ 		{AUTO_WEAPONS_NT,																COVERT_NT,																DEMOLITIONS_NT,																	GUNSLINGER_NT,																RANGER_NT,																SNIPER_NT },
+ 		{AUTO_WEAPS_OT,																	-1,																		-1,																				-1,																			-1,																		PROF_SNIPER_OT },
+ 		{gRebelCommandSettings.iSabotageInfantryEquipmentDuration_Bonus_Auto_Weapons,	gRebelCommandSettings.iSabotageInfantryEquipmentDuration_Bonus_Covert,	gRebelCommandSettings.iSabotageInfantryEquipmentDuration_Bonus_Demolitions,		gRebelCommandSettings.iSabotageInfantryEquipmentDuration_Bonus_Gunslinger,	gRebelCommandSettings.iSabotageInfantryEquipmentDuration_Bonus_Ranger,	gRebelCommandSettings.iSabotageInfantryEquipmentDuration_Bonus_Sniper},
+@@ -4412,7 +4502,7 @@
+ 		{MissionHelpers::SABOTAGE_ENEMY_INFANTRY_EQUIPMENT_MODIFIER_AUTO_WEAPONS,		MissionHelpers::SABOTAGE_ENEMY_INFANTRY_EQUIPMENT_MODIFIER_COVERT,		MissionHelpers::SABOTAGE_ENEMY_INFANTRY_EQUIPMENT_MODIFIER_DEMOLITIONS,			MissionHelpers::SABOTAGE_ENEMY_INFANTRY_EQUIPMENT_MODIFIER_GUNSLINGER,		MissionHelpers::SABOTAGE_ENEMY_INFANTRY_EQUIPMENT_MODIFIER_RANGER,		MissionHelpers::SABOTAGE_ENEMY_INFANTRY_EQUIPMENT_MODIFIER_SNIPER}
+ 	});
+ 	//RCAM_SABOTAGE_MECHANICAL_UNITS
+-	MissionHelpers::missionInfo.push_back(
++	missions.push_back(
+ 	{
+ 		{COVERT_NT,																DEMOLITIONS_NT,																HEAVY_WEAPONS_NT},
+ 		{-1,																	-1,																			HEAVY_WEAPS_OT},
+@@ -4422,9 +4512,9 @@
+ 		{MissionHelpers::SABOTAGE_MECHANICAL_UNITS_COVERT,						MissionHelpers::SABOTAGE_MECHANICAL_UNITS_DEMOLITIONS,						MissionHelpers::SABOTAGE_MECHANICAL_UNITS_HEAVY_WEAPONS}
+ 	});
+ 	//RCAM_SEND_SUPPLIES_TO_TOWN
+-	MissionHelpers::missionInfo.push_back({ }); // no entries necessary - no modifiers
++	missions.push_back({ }); // no entries necessary - no modifiers
+ 	//RCAM_SOLDIER_BOUNTIES_KINGPIN
+-	MissionHelpers::missionInfo.push_back(
++	missions.push_back(
+ 	{
+ 		{COVERT_NT,																SQUADLEADER_NT,																	SNITCH_NT,																DEMOLITIONS_NT},
+ 		{-1,																	-1,																				-1,																		-1},
+@@ -4434,7 +4524,7 @@
+ 		{0,																		MissionHelpers::SOLDIER_BOUNTIES_KINGPIN_OFFICER_PAYOUTS,						0,																		MissionHelpers::SOLDIER_BOUNTIES_KINGPIN_VEHICLE_PAYOUTS}
+ 	});
+ 	//RCAM_TRAIN_MILITIA_ANYWHERE
+-	MissionHelpers::missionInfo.push_back(
++	missions.push_back(
+ 	{
+ 		{COVERT_NT,															SURVIVAL_NT,															TEACHING_NT},
+ 		{-1,																CAMOUFLAGED_OT,															TEACHING_OT},
+@@ -4445,11 +4535,10 @@
+ 	});
+ 
+ 	// cache item IDs
+-	ItemIdCache::Clear();
+ 	// (Item[i].usItemClass & IC_AMMO) && (Magazine[ Item[i].ubClassIndex ].ubMagType == AMMO_BOX or AMMO_CRATE?)
+ 	for (UINT16 i = 0; i < MAXITEMS; ++i)
+ 	{
+-		if (ItemIsGascan(i)) ItemIdCache::gasCans.push_back(i);
++		if (ItemIsGascan(i)) cans.push_back(i);
+ 	}
+ }
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1655,6 +1655,7 @@
+ add_test(NAME save.history_span_matrix COMMAND p710_native_email_save_tests --history-span)
+ add_test(NAME save.division_span_matrix COMMAND p710_native_email_save_tests --division-span)
+ add_test(NAME save.militia_span_matrix COMMAND p710_native_email_save_tests --militia-span)
++add_test(NAME save.rebel_span_matrix COMMAND p710_native_email_save_tests --rebel-span)
+ add_test(NAME save.mail_matrix COMMAND p710_native_email_save_tests --mail)
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_email_save_tests p710_rust_save_header)
+@@ -1672,6 +1673,8 @@
+   add_test(NAME save.division_span_dispatch COMMAND p710_native_email_save_tests --division-span-dispatch)
+   target_link_options(p710_native_email_save_tests PRIVATE "LINKER:--wrap=ja2_save_militia_span_187")
+   add_test(NAME save.militia_span_dispatch COMMAND p710_native_email_save_tests --militia-span-dispatch)
++  target_link_options(p710_native_email_save_tests PRIVATE "LINKER:--wrap=ja2_save_rebel_span_187")
++  add_test(NAME save.rebel_span_dispatch COMMAND p710_native_email_save_tests --rebel-span-dispatch)
+   add_test(NAME save.mail_dispatch COMMAND p710_native_email_save_tests --mail-dispatch)
+ endif()
+ add_test(NAME saves.original_soldier_native_layout COMMAND p710_native_soldier_save_tests)
+diff --git a/tests/native-core/native_email_save_tests.cpp b/tests/native-core/native_email_save_tests.cpp
+--- a/tests/native-core/native_email_save_tests.cpp
++++ b/tests/native-core/native_email_save_tests.cpp
+@@ -1225,6 +1225,209 @@
+ }
+ }
+ 
++#include "Rebel Command.h"
++namespace {
++Bytes writeRebel(bool disabled = false) {
++    using namespace RebelCommand;
++    static_assert(sizeof(SaveInfo) == 1996);
++    auto& data = rebelCommandSaveInfo;
++    std::fill_n(reinterpret_cast<UINT8*>(&data), sizeof(data), UINT8(0));
++    if (disabled) {
++        data.availableMissions[0] = data.availableMissions[1] = RCAM_NONE;
++    } else {
++        data.regions[1].adminStatus = RAS_ACTIVE;
++        data.regions[1].actions[5] = RCAA_FORTIFICATIONS;
++        data.regions[1].actionLevels[5] = 2;
++        data.regions[1].SetInactive(5);
++        data.regions[1].ubMaxLoyalty = 90;
++        for (int i = 0; i < RCD_NUM_DIRECTIVES; ++i)
++            data.directives[i].id = static_cast<RebelCommandDirectives>(i);
++        data.iSupplies = 1200;
++        data.iActiveDirective = RCD_TRAIN_MILITIA;
++        data.iSelectedDirective = RCD_SPOTTERS;
++        data.availableMissions[0] = RCAM_SABOTAGE_INFANTRY_EQUIPMENT;
++        data.availableMissions[1] = RCAM_NONE;
++        data.cachedBountyPayout = 423;
++    }
++    char name[] = "rebel";
++    auto f = FileOpen(name, FILE_ACCESS_WRITE | FILE_CREATE_ALWAYS, FALSE);
++    check(f && RebelCommand::Save(f), "rebel writer");
++    FileClose(f);
++    f = FileOpen(name, FILE_ACCESS_READ | FILE_OPEN_EXISTING, FALSE);
++    check(f && FileGetSize(f) == sizeof(data), "rebel size");
++    Bytes b(sizeof(data));
++    UINT32 n = 0;
++    check(FileRead(f, b.data(), b.size(), &n) && n == b.size(), "rebel readback");
++    FileClose(f);
++    check(!std::memcmp(b.data(), &data, b.size()), "rebel copy");
++    if (disabled) {
++        Bytes expected(1996, 0);
++        expected[1974] = expected[1975] = 255;
++        check(b == expected, "disabled rebel");
++    } else check(b[69] == 130 &&
++          get32(b, 1960) == 1200 && b[1974] == 7 && b[1975] == 255, "rebel fields");
++    return b;
++}
++}
++extern size_t NativeTestRebelSpan187(const CHAR8*, size_t);
++namespace {
++#ifdef P710_RUST_SAVE
++const UINT8* rebelData;
++size_t rebelLength, rebelExpected, rebelCalls;
++unsigned rebelFault;
++extern "C" decltype(ja2_save_rebel_span_187) __real_ja2_save_rebel_span_187;
++extern "C" size_t __wrap_ja2_save_rebel_span_187(Ja2SaveBytes input, Ja2RebelBounds wire) {
++    ++rebelCalls;
++    check(input.data == rebelData && input.len == rebelLength, "rebel span arguments");
++    const auto bytes = __real_ja2_save_rebel_span_187(input, wire);
++    check(bytes == rebelExpected, "rebel Rust extent");
++    switch (rebelFault) {
++        case 1: return bytes ? 0 : input.len;
++        case 2: return bytes + 1;
++        case 3: return SIZE_MAX;
++        default: return bytes;
++    }
++}
++#endif
++void rebelRegion(const Bytes& data, size_t limit, size_t expected, bool capture) {
++    check(limit <= data.size(), "rebel input length");
++#ifdef P710_RUST_SAVE
++    rebelData = data.data();
++    rebelLength = limit;
++    rebelExpected = expected;
++    rebelCalls = 0;
++#endif
++    const auto bytes = NativeTestRebelSpan187(reinterpret_cast<const CHAR8*>(data.data()), limit);
++    check(bytes == expected, "rebel span extent");
++#ifdef P710_RUST_SAVE
++    check(rebelCalls == 1, "one rebel span call");
++#endif
++    if (capture) {
++        record32(static_cast<UINT32>(limit));
++        record32(static_cast<UINT32>(bytes));
++    }
++}
++void rebelLoad(Bytes& b, size_t n, size_t end) {
++    auto& target = RebelCommand::rebelCommandSaveInfo;
++    target.iSupplies = 12345678;
++    Bytes previous(sizeof(target));
++    std::memcpy(previous.data(), &target, sizeof(target));
++    BufferBounds view(b, static_cast<INT32>(n));
++    auto* cursor = gpLoadBufferStart;
++    const bool returned = RebelCommand::Load(&cursor);
++    check(returned == bool(end) && bool(gfBufferLoadFailed) != returned, "rebel status");
++    check(cursor == gpLoadBufferStart + (n >= sizeof(target) ? sizeof(target) : 0), "rebel cursor");
++    if (!returned) {
++        check(!std::memcmp(previous.data(), &target, sizeof(target)), "rebel previous data");
++        return;
++    }
++    Bytes expected(b.begin(), b.begin() + end);
++    if (expected[1974] == expected[1975]) expected[1974] = expected[1975] = 255;
++    check(end == sizeof(target) && !std::memcmp(expected.data(), &target, end), "rebel state");
++}
++void rebelSpans(const Bytes& original, unsigned fault) {
++#ifdef P710_RUST_SAVE
++    rebelFault = fault;
++#else
++    (void)fault;
++#endif
++    NUM_TOWNS = 50;
++    gGameExternalOptions.fRebelCommandEnabled = FALSE;
++    Bytes b = original;
++    b.resize(2112, 0x7f);
++    auto test = [&](size_t n, bool valid, bool capture = false) {
++        const size_t end = valid ? 1996 : 0;
++        rebelRegion(b, n, end, capture);
++        if (!fault && !recording) rebelLoad(b, n, end);
++    };
++    for (size_t n = 0; n <= 1997; ++n) test(n, n >= 1996, true);
++    test(b.size(), true, true);
++    for (UINT8 lhs : {255, 0, 1, 7, 11}) {
++        for (UINT8 rhs : {255, 0, 1, 7, 11}) {
++            b[1974] = lhs;
++            b[1975] = rhs;
++            test(1996, true, true);
++        }
++    }
++    b = original;
++    auto field = [&](size_t at, UINT8 value, bool valid) {
++        const auto saved = b[at];
++        b[at] = value;
++        test(1996, valid);
++        b[at] = saved;
++    };
++    for (size_t pos : {36, 1764}) {
++        field(pos, 2, true);
++        field(pos, 3, false);
++        for (size_t entry : {4, 24}) {
++            put32(b, pos + entry, UINT32_MAX);
++            test(1996, true);
++            put32(b, pos + entry, 15);
++            test(1996, false);
++            put32(b, pos + entry, 14);
++        }
++    }
++    field(0, 255, true);
++    NUM_TOWNS = 49;
++    field(1764, 3, true);
++    NUM_TOWNS = 51;
++    test(1996, false);
++    NUM_TOWNS = 50;
++    for (size_t pos : {1804, 1876, 1968}) field(pos, 10, false);
++    field(1884, 255, true);
++    field(1964, 10, true);
++    put32(b, 1964, UINT32_MAX);
++    field(1968, 10, true);
++    b = original;
++    for (size_t pos : {1800, 1872, 1972}) {
++        field(pos, 127, true);
++        field(pos, 128, false);
++    }
++    for (size_t pos : {1974, 1975}) {
++        field(pos, 12, false);
++        field(pos, 128, false);
++    }
++    b[1974] = b[1975] = 128;
++    test(1996, true);
++    b = writeRebel(true);
++    test(1996, true);
++    gGameExternalOptions.fRebelCommandEnabled = TRUE;
++    auto& settings = gRebelCommandSettings;
++    settings.iGatherSuppliesIncome.resize(256);
++    settings.fSupportMilitiaDiscounts.resize(2);
++    settings.fTrainMilitiaDiscount.resize(3);
++    settings.fCreatePropagandaModifier.resize(4);
++    settings.iEliteMilitiaPerDay.resize(5);
++    settings.iHvtStrikesChance.resize(6);
++    settings.iSpottersModifier.resize(7);
++    settings.fRaidMinesPercentage.resize(8);
++    settings.iCreateTurncoatsPerDay.resize(9);
++    settings.iDraftPerDayModifier.resize(10);
++    settings.iTrainMilitiaSpeedBonus.resize(2);
++    settings.iDraftLoyaltyLossPerDay.resize(3);
++    test(1996, false);
++    b = original;
++    test(1996, true);
++    for (UINT8 i = 0; i < 10; ++i) {
++        const UINT8 count = i == 0 ? 128 : i == 2 ? 2 : i == 9 ? 3 : i + 1;
++        field(1800 + 8 * i, count - 1, true);
++        field(1800 + 8 * i, count, false);
++    }
++    field(1820, 0, false);
++    field(1876, 1, false);
++    b[1820] = 9;
++    b[1876] = 2;
++    field(1816, 2, true);
++    field(1872, 2, false);
++    settings.iDraftPerDayModifier.resize(1);
++    field(1816, 1, false);
++    settings.iDraftLoyaltyLossPerDay.clear();
++    test(1996, false);
++    settings.iDraftLoyaltyLossPerDay.resize(1);
++    test(1996, true);
++}
++}
++
+ int main(int argc, char** argv) {
+     try {
+         static_assert(sizeof(wchar_t) == 4, "exercise native wide-character boundary");
+@@ -1233,6 +1436,22 @@
+         check(InitializeFileManager(nullptr), "original FileMan initialized");
+         guiCurrentSaveGameVersion = SAVE_GAME_VERSION;
+         if (argc != 1) {
++#ifdef P710_RUST_SAVE
++            if (argc == 2 && !std::strcmp(argv[1], "--rebel-span-dispatch")) {
++                const auto data = writeRebel();
++                for (unsigned fault = 1; fault <= 3; ++fault) rebelSpans(data, fault);
++                ShutdownFileManager();
++                std::cout << "PASS: rebel span substitutions and retries\n";
++                return std::cout ? 0 : 1;
++            }
++#endif
++            recording = argc == 2 && !std::strcmp(argv[1], "--rebel-span-record");
++            if (recording || (argc == 2 && !std::strcmp(argv[1], "--rebel-span"))) {
++                rebelSpans(writeRebel(), 0);
++                ShutdownFileManager();
++                if (!recording) std::cout << "PASS: rebel span boundaries before teardown\n";
++                return std::cout ? 0 : 1;
++            }
+ #ifdef P710_RUST_SAVE
+             if (argc == 2 && !std::strcmp(argv[1], "--militia-span-dispatch")) {
+                 const auto data = writeMilitia();

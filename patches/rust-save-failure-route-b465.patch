@@ -1,0 +1,446 @@
+diff --git a/Ja2/SaveLoadScreen.cpp b/Ja2/SaveLoadScreen.cpp
+--- a/Ja2/SaveLoadScreen.cpp
++++ b/Ja2/SaveLoadScreen.cpp
+@@ -2723,19 +2723,50 @@
+ 
+ namespace
+ {
+-bool PreservedLoadCanReturnToGame(const LOAD_SAVED_GAME_ATTEMPT& attempt)
+-{
+-	return attempt.fPreservedCurrentState &&
+-		(guiPreviousOptionScreen == MAP_SCREEN || guiPreviousOptionScreen == GAME_SCREEN);
+-}
+-
+-STR16 SavedGameLoadFailureText(const LOAD_SAVED_GAME_ATTEMPT& attempt,
+-	bool returnToGame, bool forceGeneric)
+-{
+-	if (forceGeneric || (returnToGame && !attempt.fOptionsAvailable))
+-		return zSaveLoadText[SLG_LOAD_GAME_ERROR];
+-
+-	const bool useCandidate = attempt.fPreservedCurrentState && attempt.fOptionsAvailable;
++// A failed open has no header. The legacy workaround then consults the
++// previous version, not a synthetic version inferred from the current slot.
++bool RetrySaveSchedules(const LOAD_SAVED_GAME_ATTEMPT& attempt)
++{
++#ifdef P710_RUST_SAVE
++	const auto retry = ja2_save_retry_schedules(attempt.fHeaderAvailable,
++		attempt.uiSavedGameVersion, guiBrokenSaveGameVersion, gfSchedulesHosed);
++	// A positive result must never add 256 schedules to a modern save.
++	if (retry == 0) return false;
++#endif
++	const auto version = attempt.fHeaderAvailable ? attempt.uiSavedGameVersion : guiBrokenSaveGameVersion;
++	return version < 95 && !gfSchedulesHosed;
++}
++
++enum class LoadMessageSource : UINT32 { Generic, Current, Candidate };
++struct LoadFailureRoute
++{
++	bool resume;
++	LoadMessageSource source;
++};
++
++LoadFailureRoute ChooseFailureRoute(const LOAD_SAVED_GAME_ATTEMPT& attempt, bool forceGeneric)
++{
++	const bool fromGame = guiPreviousOptionScreen == MAP_SCREEN || guiPreviousOptionScreen == GAME_SCREEN;
++	const bool resume = attempt.fPreservedCurrentState && fromGame;
++#ifdef P710_RUST_SAVE
++	const auto route = ja2_save_failure_route(attempt.fPreservedCurrentState,
++		attempt.fOptionsAvailable, fromGame, forceGeneric);
++	// Never direct a player back to a dismantled world or use absent options.
++	if (route.resume == UINT32(resume) && route.source <= 2 &&
++		(!forceGeneric || route.source == 0) &&
++		(route.source != 2 || (attempt.fPreservedCurrentState && attempt.fOptionsAvailable)) &&
++		(!resume || attempt.fOptionsAvailable || route.source == 0))
++		return {route.resume != 0, static_cast<LoadMessageSource>(route.source)};
++#endif
++	if (forceGeneric || (resume && !attempt.fOptionsAvailable)) return {resume, LoadMessageSource::Generic};
++	return {resume, attempt.fPreservedCurrentState && attempt.fOptionsAvailable
++		? LoadMessageSource::Candidate : LoadMessageSource::Current};
++}
++
++STR16 SavedGameLoadFailureText(const LOAD_SAVED_GAME_ATTEMPT& attempt, LoadMessageSource source)
++{
++	if (source == LoadMessageSource::Generic) return zSaveLoadText[SLG_LOAD_GAME_ERROR];
++	const bool useCandidate = source == LoadMessageSource::Candidate;
+ 	const UINT8 inventory = useCandidate ? attempt.ubInventorySystem : gGameOptions.ubInventorySystem;
+ 	const UINT8 squad = useCandidate ? attempt.ubSquadSize : gGameOptions.ubSquadSize;
+ 	const bool lowInventoryResolution = inventory == INVENTORY_NEW &&
+@@ -2755,11 +2786,11 @@
+ void DisplaySavedGameLoadFailure(bool forceGeneric)
+ {
+ 	const LOAD_SAVED_GAME_ATTEMPT attempt = LastLoadAttemptState();
+-	const bool returnToGame = PreservedLoadCanReturnToGame(attempt);
++	const auto route = ChooseFailureRoute(attempt, forceGeneric);
+ 	DoSaveLoadMessageBox(MSG_BOX_BASIC_STYLE,
+-		SavedGameLoadFailureText(attempt, returnToGame, forceGeneric),
++		SavedGameLoadFailureText(attempt, route.source),
+ 		SAVE_LOAD_SCREEN, MSG_BOX_FLAG_OK,
+-		returnToGame ? PreservedGameLoadFailureCallBack : FailedLoadingGameCallBack);
++		route.resume ? PreservedGameLoadFailureCallBack : FailedLoadingGameCallBack);
+ 	NextLoopCheckForEnoughFreeHardDriveSpace();
+ }
+ }
+@@ -2769,9 +2800,7 @@
+ 	if( !LoadSavedGame( VAL_SLOT_START + gbSelectedSaveLocation ) )
+ 	{
+ 		const LOAD_SAVED_GAME_ATTEMPT attempt = LastLoadAttemptState();
+-		const UINT32 failedVersion = attempt.fHeaderAvailable
+-			? attempt.uiSavedGameVersion : guiBrokenSaveGameVersion;
+-		if( failedVersion < 95 && !gfSchedulesHosed )
++		if (RetrySaveSchedules(attempt))
+ 		{ //Hack problem with schedules getting misaligned.
+ 			gfSchedulesHosed = TRUE;
+ 			if( !LoadSavedGame( VAL_SLOT_START + gbSelectedSaveLocation ) )
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -768,6 +768,13 @@
+ target_link_libraries(p710_native_save_input_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ target_link_options(p710_native_save_input_tests PRIVATE
++  "LINKER:--wrap=_Z13LoadSavedGamei"
++  "LINKER:--wrap=_Z20LastLoadAttemptStatev"
++  "LINKER:--wrap=_Z12DoMessageBoxhPwjjPFvhEP7SGPRecth"
++  "LINKER:--wrap=_Z40NextLoopCheckForEnoughFreeHardDriveSpacev"
++  "LINKER:--wrap=_Z19SetPendingNewScreenj"
++)
++target_link_options(p710_native_save_input_tests PRIVATE
+   "LINKER:--wrap=_Z10TrashWorldv"
+   "LINKER:--wrap=_Z11FileGetSizej"
+   "LINKER:--wrap=_Z23UsingNewInventorySystemv"
+@@ -799,6 +806,7 @@
+ add_test(NAME save.input_commit COMMAND p710_native_save_input_tests --commit)
+ add_test(NAME save.input_semantic COMMAND p710_native_save_input_tests --semantic)
+ add_test(NAME save.input_option_commit COMMAND p710_native_save_input_tests --option-commit)
++add_test(NAME save.input_route COMMAND p710_native_save_input_tests --route)
+ add_test(NAME save.input_completion COMMAND p710_native_save_input_tests --completion)
+ add_test(NAME save.input_load_slot COMMAND p710_native_save_input_tests --load-slot)
+ add_test(NAME save.input_option_source COMMAND p710_native_save_input_tests --option-source)
+@@ -822,6 +830,8 @@
+     "LINKER:--wrap=ja2_save_input_length"
+     "LINKER:--wrap=ja2_save_read"
+     "LINKER:--wrap=ja2_save_tactical_teams"
++    "LINKER:--wrap=ja2_save_retry_schedules"
++    "LINKER:--wrap=ja2_save_failure_route"
+     "LINKER:--wrap=ja2_save_completion"
+     "LINKER:--wrap=ja2_save_load_slot"
+     "LINKER:--wrap=ja2_save_option_source"
+@@ -833,6 +843,7 @@
+   add_test(NAME save.input_dispatch COMMAND p710_native_save_input_tests --dispatch)
+   add_test(NAME save.input_effects COMMAND p710_native_save_input_tests --effects)
+   add_test(NAME save.input_semantic_effects COMMAND p710_native_save_input_tests --semantic-effects)
++  add_test(NAME save.input_route_effects COMMAND p710_native_save_input_tests --route-effects)
+   add_test(NAME save.input_completion_effects COMMAND p710_native_save_input_tests --completion-effects)
+   add_test(NAME save.input_load_slot_effects COMMAND p710_native_save_input_tests --load-slot-effects)
+   add_test(NAME save.input_source_effect COMMAND p710_native_save_input_tests --source-effect)
+diff --git a/tests/native-core/native_save_input_tests.cpp b/tests/native-core/native_save_input_tests.cpp
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -24,6 +24,175 @@
+ #include <cstdlib>
+ #include <cstdio>
+ #include <cstring>
++
++#include "screenids.h"
++extern INT32 gbSelectedSaveLocation;
++extern UINT16 VAL_SLOT_START;
++extern UINT32 guiBrokenSaveGameVersion, guiPreviousOptionScreen;
++extern BOOLEAN gfSchedulesHosed, gfStartedFadingOut, fFirstTimeInGameScreen;
++void PreservedGameLoadFailureCallBack(UINT8);
++void FailedLoadingGameCallBack(UINT8);
++namespace {
++struct StopAtMap {};
++struct FailureProbe {
++    bool active, secondSucceeds, profile;
++    LOAD_SAVED_GAME_ATTEMPT first, second;
++    unsigned loads, snapshots, dialogs, disk, profiles, callback, text, flags, success;
++} failure;
++void requireRoute(bool ok) {
++    if (!ok) throw std::runtime_error("unexpected load failure route");
++}
++}
++extern "C" BOOLEAN __real__Z13LoadSavedGamei(int);
++extern "C" BOOLEAN __wrap__Z13LoadSavedGamei(int id) {
++    if (!failure.active) return __real__Z13LoadSavedGamei(id);
++    requireRoute(id == 28 && failure.loads < 2 && !failure.dialogs);
++    if (failure.loads) requireRoute(gfSchedulesHosed == TRUE);
++    failure.flags |= unsigned(gfSchedulesHosed) << (8 * failure.loads++);
++    return failure.loads == 2 && failure.secondSucceeds;
++}
++extern "C" LOAD_SAVED_GAME_ATTEMPT __real__Z20LastLoadAttemptStatev();
++extern "C" LOAD_SAVED_GAME_ATTEMPT __wrap__Z20LastLoadAttemptStatev() {
++    if (!failure.active) return __real__Z20LastLoadAttemptStatev();
++    requireRoute(failure.loads && !failure.dialogs);
++    ++failure.snapshots;
++    return failure.loads == 1 ? failure.first : failure.second;
++}
++extern "C" INT32 __real__Z12DoMessageBoxhPwjjPFvhEP7SGPRecth(UINT8, STR16, UINT32, UINT32, MSGBOX_CALLBACK, SGPRect*, UINT8);
++extern "C" INT32 __wrap__Z12DoMessageBoxhPwjjPFvhEP7SGPRecth(
++    UINT8 style, STR16 text, UINT32 screen, UINT32 flags, MSGBOX_CALLBACK cb, SGPRect* rect, UINT8 extra) {
++    if (!failure.active) return __real__Z12DoMessageBoxhPwjjPFvhEP7SGPRecth(style,text,screen,flags,cb,rect,extra);
++    requireRoute(!failure.dialogs++ && !failure.disk && rect && style == MSG_BOX_BASIC_STYLE &&
++                 screen == SAVE_LOAD_SCREEN && flags == UINT8(MSG_BOX_FLAG_OK | MSG_BOX_FLAG_USE_CENTERING_RECT));
++    failure.flags |= unsigned(gfSchedulesHosed) << 16;
++    failure.callback = cb == PreservedGameLoadFailureCallBack ? 1 : cb == FailedLoadingGameCallBack ? 2 : 0;
++    failure.text = text == zSaveLoadText[SLG_LOAD_GAME_ERROR] ? 1 : text == zSaveLoadText[SLG_INV_RES_ERROR] ? 2 :
++                   text == zSaveLoadText[SLG_INV_CUSTUM_ERROR] ? 3 : text == zSaveLoadText[SLG_SQUAD_SIZE_RES_ERROR] ? 4 : 0;
++    requireRoute(failure.callback && failure.text);
++    return 17;
++}
++extern "C" void __real__Z40NextLoopCheckForEnoughFreeHardDriveSpacev();
++extern "C" void __wrap__Z40NextLoopCheckForEnoughFreeHardDriveSpacev() {
++    if (!failure.active) return __real__Z40NextLoopCheckForEnoughFreeHardDriveSpacev();
++    requireRoute(failure.dialogs == 1 && !failure.disk++);
++    failure.flags |= unsigned(gfSchedulesHosed) << 24;
++}
++extern "C" void __real__Z19SetPendingNewScreenj(UINT32);
++extern "C" void __wrap__Z19SetPendingNewScreenj(UINT32 screen) {
++    if (!failure.active) return __real__Z19SetPendingNewScreenj(screen);
++    requireRoute(screen == MAP_SCREEN && !gfSchedulesHosed && !failure.dialogs);
++    ++failure.success;
++    throw StopAtMap{}; // Observe the actual transition, not the unrelated UI teardown.
++}
++#ifdef P710_RUST_SAVE
++namespace {
++unsigned routeFault, retryCalls, routeCalls;
++}
++extern "C" decltype(ja2_save_retry_schedules) __real_ja2_save_retry_schedules;
++extern "C" decltype(ja2_save_failure_route) __real_ja2_save_failure_route;
++extern "C" decltype(ja2_save_retry_schedules) __wrap_ja2_save_retry_schedules;
++extern "C" decltype(ja2_save_failure_route) __wrap_ja2_save_failure_route;
++extern "C" uint32_t __wrap_ja2_save_retry_schedules(uint8_t head, uint32_t version, uint32_t previous, uint8_t busy) {
++    const auto rc = __real_ja2_save_retry_schedules(head, version, previous, busy);
++    if (!failure.active) return rc;
++    requireRoute(failure.loads == 1 && !failure.dialogs && !retryCalls++ && !routeCalls &&
++                 head == failure.first.fHeaderAvailable && version == failure.first.uiSavedGameVersion &&
++                 previous == guiBrokenSaveGameVersion && busy == gfSchedulesHosed &&
++                 rc == UINT32(!busy && (head ? version : previous) < 95));
++    if (routeFault == 1) return 0;
++    if (routeFault == 2) return UINT32_MAX;
++    if (routeFault == 8 || routeFault == 9 || routeFault == 10) return 1;
++    return rc;
++}
++extern "C" Ja2SaveFailureRoute __wrap_ja2_save_failure_route(uint8_t kept, uint8_t options, uint8_t game, uint8_t force) {
++    const auto rc = __real_ja2_save_failure_route(kept, options, game, force);
++    if (!failure.active) return rc;
++    const auto state = failure.loads == 1 ? failure.first : failure.second;
++    const bool fromGame = guiPreviousOptionScreen == GAME_SCREEN || guiPreviousOptionScreen == MAP_SCREEN;
++    const bool resume = kept && game;
++    const unsigned source = force || (resume && !options) ? 0u : kept && options ? 2u : 1u;
++    requireRoute(retryCalls == 1 && !routeCalls++ && !failure.dialogs && !failure.profiles &&
++                 kept == state.fPreservedCurrentState && options == state.fOptionsAvailable &&
++                 game == fromGame && force == (failure.loads == 2) && rc.resume == resume && rc.source == source);
++    if (routeFault == 3) return {1, 1};
++    if (routeFault == 4) return {1, 0};
++    if (routeFault == 5) return {1, UINT32_MAX};
++    if (routeFault == 6) return {1, 2};
++    if (routeFault == 7) return {1, 1};
++    return rc;
++}
++static int routeEffects();
++#endif
++
++static int routeMatrix(bool record) {
++    unsigned rows = 0;
++    STR16 texts[SLG_SQUAD_SIZE_RES_ERROR + 1]{};
++    CHAR16 labels[4][2] = {{'a'}, {'b'}, {'c'}, {'d'}};
++    texts[SLG_LOAD_GAME_ERROR] = labels[0];
++    texts[SLG_INV_RES_ERROR] = labels[1];
++    texts[SLG_INV_CUSTUM_ERROR] = labels[2];
++    texts[SLG_SQUAD_SIZE_RES_ERROR] = labels[3];
++    const auto original = zSaveLoadText;
++    zSaveLoadText = texts;
++    VAL_SLOT_START = 19;
++    gbSelectedSaveLocation = 9;
++    guiScreenToGotoAfterLoadingSavedGame = MAP_SCREEN;
++    for (UINT32 version : {0u, 94u, 95u, 187u, 0x1005eu, UINT32_MAX})
++    for (UINT32 fallback : {0u, 94u, 95u, UINT32_MAX})
++    for (UINT32 screen : {UINT32(MAP_SCREEN), UINT32(GAME_SCREEN), UINT32(MAINMENU_SCREEN), UINT32_MAX})
++    for (unsigned bits = 0; bits < 128; ++bits)
++    for (int res : {-1, 0, 1, 2, 4}) {
++        const BOOLEAN head = (bits & 1) ? 255 : 0, busy = (bits & 2) ? 2 : 0;
++        const BOOLEAN kept = (bits & 4) ? 7 : 0, options = (bits & 8) ? 3 : 0;
++        failure = {};
++        failure.active = true;
++        failure.profile = bits & 16;
++        failure.secondSucceeds = bits & 32;
++        const bool flip = bits & 64;
++        failure.first = {kept, head, options, UINT8(flip), UINT8(flip ? 6 : 10), version, 0};
++        failure.second = {BOOLEAN(!kept), TRUE, TRUE, UINT8(!flip), 8, 120, 0};
++        guiPreviousOptionScreen = screen;
++        gGameOptions.ubInventorySystem = !flip;
++        gGameOptions.ubSquadSize = flip ? 8 : 6;
++        iResolution = res;
++        guiBrokenSaveGameVersion = fallback;
++        gfSchedulesHosed = busy;
++        gfStartedFadingOut = TRUE;
++        fFirstTimeInGameScreen = FALSE;
++#ifdef P710_RUST_SAVE
++        retryCalls = routeCalls = 0;
++#endif
++        try { DoneFadeOutForSaveLoadScreen(); } catch (StopAtMap&) {}
++        failure.active = false;
++        const bool retry = !busy && (head ? version : fallback) < 95;
++        const bool success = retry && failure.secondSucceeds;
++        const bool resume = (retry ? !kept : !!kept) && (screen == MAP_SCREEN || screen == GAME_SCREEN);
++        const bool classify = !retry && (!resume || options);
++        const bool candidate = kept && options;
++        const bool niv = candidate ? flip : !flip;
++        const bool low = niv && res >= 0 && res < 2;
++        const bool squad = candidate ? !flip && res < 4 : flip && res < 2;
++        const unsigned expected = success ? 0 : !classify ? 1 : low ? 2 :
++                                  niv && !failure.profile ? 3 : squad ? 4 : 1;
++        requireRoute(failure.success == success && failure.loads == 1u + retry &&
++                     failure.dialogs == !success && failure.disk == !success &&
++                     failure.snapshots == (success ? 1u : 2u) && gfSchedulesHosed == busy &&
++                     failure.flags == (retry ? (success ? 0x100u : 0x1010100u) : busy * 0x1010001u) &&
++                     failure.callback == (success ? 0u : resume ? 1u : 2u) && failure.text == expected &&
++                     failure.profiles == (classify && niv && !low) &&
++                     (success || (fFirstTimeInGameScreen && !gfStartedFadingOut)));
++#ifdef P710_RUST_SAVE
++        requireRoute(retryCalls == 1 && routeCalls == !success);
++#endif
++        const UINT32 row[] = {version, fallback, screen, bits, UINT32(res), failure.flags,
++            failure.loads, failure.success, failure.profiles, failure.callback, failure.text, gfSchedulesHosed};
++        if (record && std::fwrite(row, sizeof row, 1, stdout) != 1) return 1;
++        ++rows;
++    }
++    zSaveLoadText = original;
++    if (!record) std::printf("input: %u retry and failure routes\n", rows);
++    return std::ferror(stdout) ? 1 : 0;
++}
+ 
+ extern UINT32 guiLastSaveGameNum;
+ extern UINT32 NativeTestSaveOptionSource(UINT32, UINT8, UINT8, GAME_OPTIONS&);
+@@ -1013,6 +1182,11 @@
+     return __real__Z23UsingNewInventorySystemv();
+ }
+ extern "C" BOOLEAN __wrap__Z14IsNIVModeValidb(bool checkResolution) {
++    if (failure.active) {
++        requireRoute(!checkResolution && !failure.dialogs);
++        ++failure.profiles;
++        return failure.profile;
++    }
+     if (!p.active) return __real__Z14IsNIVModeValidb(checkResolution);
+     if (optionCommit) {
+         check(!shortOptions && optionVersion >= 102 && !checkResolution && gameStatePreserved());
+@@ -1468,7 +1642,57 @@
+     return std::ferror(stdout) ? 1 : 0;
+ }
+ 
++#ifdef P710_RUST_SAVE
++static int routeEffects() {
++    STR16 texts[SLG_SQUAD_SIZE_RES_ERROR + 1]{};
++    CHAR16 labels[4][2] = {{'a'}, {'b'}, {'c'}, {'d'}};
++    texts[SLG_LOAD_GAME_ERROR] = labels[0];
++    texts[SLG_INV_RES_ERROR] = labels[1];
++    texts[SLG_INV_CUSTUM_ERROR] = labels[2];
++    texts[SLG_SQUAD_SIZE_RES_ERROR] = labels[3];
++    const auto original = zSaveLoadText;
++    zSaveLoadText = texts;
++    VAL_SLOT_START = 19;
++    gbSelectedSaveLocation = 9;
++    guiPreviousOptionScreen = MAP_SCREEN;
++    gGameOptions.ubInventorySystem = 0;
++    gGameOptions.ubSquadSize = 10;
++    iResolution = 2;
++    for (unsigned fault : {1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 0u}) {
++        routeFault = fault;
++        guiBrokenSaveGameVersion = fault == 10 ? 95u : 0u;
++        gfSchedulesHosed = fault == 8 ? 2 : 0;
++        retryCalls = routeCalls = 0;
++        failure = {};
++        failure.active = true;
++        failure.first = {BOOLEAN(fault != 4), TRUE, BOOLEAN(fault != 6), 1, 6,
++                         fault == 1 || fault == 2 || fault == 7 || fault == 8 ? 94u : 95u, 0};
++        // Force a retry at the cutoff with and without a header.
++        if (fault == 10) failure.first = {TRUE, FALSE, FALSE, 0, 0, 0, 0};
++        failure.second = {TRUE, TRUE, TRUE, 1, 6, 95, 0};
++        DoneFadeOutForSaveLoadScreen();
++        failure.active = false;
++        const bool retried = fault == 2 || fault == 7;
++        const unsigned expected = retried || fault == 6 || fault == 10 ? 1u : fault == 3 || fault == 4 ? 4u : 3u;
++        requireRoute(retryCalls == 1 && routeCalls == 1 && failure.loads == 1u + retried &&
++                     failure.callback == (fault == 4 ? 2u : 1u) && failure.text == expected &&
++                     failure.profiles == (expected == 3) && failure.disk == 1 && gfSchedulesHosed == (fault == 8 ? 2 : 0));
++    }
++    zSaveLoadText = original;
++    std::puts("input: ten substituted retry and dialog decisions; clean follow-up");
++    return 0;
++}
++#endif
++
+ int main(int argc, char** argv) {
++#ifdef P710_RUST_SAVE
++    if (argc == 2 && !std::strcmp(argv[1], "--route-effects")) {
++        try { return routeEffects(); }
++        catch (const std::runtime_error& error) { std::fprintf(stderr, "%s\n", error.what()); return 1; }
++    }
++#endif
++    if (argc == 2 && !std::strcmp(argv[1], "--route")) return routeMatrix(false);
++    if (argc == 2 && !std::strcmp(argv[1], "--failure-route-record")) return routeMatrix(true);
+     if (argc == 2 && !std::strcmp(argv[1], "--completion")) return completionMatrix(false);
+     if (argc == 2 && !std::strcmp(argv[1], "--completion-record")) return completionMatrix(true);
+ #ifdef P710_RUST_SAVE
+diff --git a/tests/native-core/check_save_load_preflight_guards.py b/tests/native-core/check_save_load_preflight_guards.py
+--- a/tests/native-core/check_save_load_preflight_guards.py
++++ b/tests/native-core/check_save_load_preflight_guards.py
+@@ -36,6 +36,8 @@
+         "void PreservedGameLoadFailureCallBack( UINT8 bExitValue )",
+         "#ifdef _WIN32",
+     )
++    retry = function_body(source, "bool RetrySaveSchedules", "enum class LoadMessageSource")
++    route = function_body(source, "LoadFailureRoute ChooseFailureRoute", "STR16 SavedGameLoadFailureText")
+     failure_text = function_body(
+         source,
+         "STR16 SavedGameLoadFailureText",
+@@ -102,10 +104,10 @@
+         ),
+         (
+             "preserved-state failure selects its callback only for a running game",
+-            "attempt.fPreservedCurrentState" in source
+-            and "guiPreviousOptionScreen == MAP_SCREEN" in source
+-            and "guiPreviousOptionScreen == GAME_SCREEN" in source
+-            and "PreservedGameLoadFailureCallBack" in display_failure,
++            "attempt.fPreservedCurrentState && fromGame" in route
++            and "guiPreviousOptionScreen == MAP_SCREEN || guiPreviousOptionScreen == GAME_SCREEN" in route
++            and "route.resume == UINT32(resume)" in route
++            and "route.resume ? PreservedGameLoadFailureCallBack : FailedLoadingGameCallBack" in display_failure,
+         ),
+         (
+             "preserved-state callback returns to the previous game without restart",
+@@ -119,13 +121,18 @@
+         (
+             "retry uses the version from the current attempted header",
+             "LastLoadAttemptState()" in fade_out
+-            and "attempt.fHeaderAvailable" in fade_out
+-            and "attempt.uiSavedGameVersion" in fade_out
+-            and "failedVersion < 95" in fade_out,
++            and "if (RetrySaveSchedules(attempt))" in fade_out
++            and "ja2_save_retry_schedules(attempt.fHeaderAvailable," in retry
++            and "attempt.uiSavedGameVersion, guiBrokenSaveGameVersion, gfSchedulesHosed" in retry
++            and "attempt.fHeaderAvailable ? attempt.uiSavedGameVersion : guiBrokenSaveGameVersion" in retry
++            and "version < 95 && !gfSchedulesHosed" in retry,
+         ),
+         (
+             "preserved failures classify the candidate save options",
+-            "attempt.fOptionsAvailable" in failure_text
++            "attempt.fPreservedCurrentState && attempt.fOptionsAvailable" in route
++            and "ChooseFailureRoute(attempt, forceGeneric)" in display_failure
++            and "SavedGameLoadFailureText(attempt, route.source)" in display_failure
++            and "source == LoadMessageSource::Candidate" in failure_text
+             and "attempt.ubInventorySystem" in failure_text
+             and "attempt.ubSquadSize" in failure_text
+             and "ClassifySavedGameLoadFailureMessage" in failure_text,
+@@ -138,7 +145,10 @@
+         ),
+         (
+             "a failed compatibility retry reports a generic error",
+-            "DisplaySavedGameLoadFailure(true)" in fade_out,
++            "DisplaySavedGameLoadFailure(true)" in fade_out
++            and "!forceGeneric || route.source == 0" in route
++            and "if (forceGeneric || (resume && !attempt.fOptionsAvailable))" in route
++            and "source == LoadMessageSource::Generic) return zSaveLoadText[SLG_LOAD_GAME_ERROR]" in failure_text,
+         ),
+     ]
+ 

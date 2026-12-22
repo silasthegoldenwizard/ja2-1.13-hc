@@ -74,9 +74,23 @@ pub extern "C" fn ja2_save_sector_visit(previous: u8) -> Ja2SectorVisit {
     }
 }
 
+#[no_mangle]
+pub extern "C" fn ja2_save_sector_file(flags: u32, first: u32) -> u32 {
+    sector::next_file(flags, first).unwrap_or(10)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn map_file_cursor_and_end_sentinel() {
+        let next: extern "C" fn(u32, u32) -> u32 = ja2_save_sector_file;
+        assert_eq!(next(0x8010_0000, 0), 3);
+        assert_eq!(next(0x8010_0000, 4), 8);
+        assert_eq!(next(0x8010_0000, 9), 10);
+        assert_eq!(next(u32::MAX, 256), 10);
+    }
 
     #[test]
     fn count_bytes_and_index_sentinel() {

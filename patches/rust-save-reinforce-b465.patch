@@ -1,0 +1,374 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -6910,6 +6910,7 @@
+ #include "SaveWorldRestore.inc"
+ #include "SavePilotRepairs.inc"
+ #include "SaveResume.inc"
++#include "SaveReinforcements.inc"
+ 
+ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ {
+@@ -7856,42 +7857,8 @@
+ 
+ 	ResumeLoadedGame();
+ 
+-	if(gGameExternalOptions.fEnableInventoryPoolQ)//dnl ch51 081009
+-		if(!LoadInventoryPoolQ(ubSavedGameID))
+-			return(FALSE);
+-	//dnl ch68 100913 // basic guess when reinforcement should arrive after load game as reinforcement globals are not saved
+-	if(guiReinforceTurn)
+-		guiReinforceTurn = guiTurnCnt + gGameExternalOptions.sMinDelayEnemyReinforcements/2 + Random(gGameExternalOptions.sRndDelayEnemyReinforcements+1);
+-	if(guiMilitiaReinforceTurn)
+-		guiMilitiaReinforceTurn = guiTurnCnt + gGameExternalOptions.sMinDelayMilitiaReinforcements/2 + Random(gGameExternalOptions.sRndDelayMilitiaReinforcements+1);
+-
+-	//now change the savegame format so that temp files are saved and loaded correctly
+-	guiCurrentSaveGameVersion = SAVE_GAME_VERSION;
+-
+-	// player team character fixes
+-	SOLDIERTYPE	*pTeamSoldier;
+-	for (SoldierID bLoop = gTacticalStatus.Team[gbPlayerNum].bFirstID; bLoop <= gTacticalStatus.Team[gbPlayerNum].bLastID; ++bLoop)
+-	{
+-		pTeamSoldier = bLoop;
+-
+-		// silversurfer: added additional check to only remove the flags when there is no boxing activity going on at the moment.
+-		// WANNE: This should fix the bug if any merc are still under PC control. This could happen after boxing in SAN MONA.
+-		if ( gTacticalStatus.bBoxingState == NOT_BOXING )
+-		{
+-			if (pTeamSoldier->flags.uiStatusFlags & SOLDIER_PCUNDERAICONTROL)
+-				pTeamSoldier->flags.uiStatusFlags &= (~SOLDIER_PCUNDERAICONTROL);
+-
+-			pTeamSoldier->DeleteBoxingFlag();
+-		}
+-
+-		// silversurfer: check for covert flags that shouldn't be active on a robot/vehicle and when playing with old traits
+-		if ( (pTeamSoldier->flags.uiStatusFlags & (SOLDIER_ROBOT | SOLDIER_VEHICLE) && pTeamSoldier->usSoldierFlagMask & (SOLDIER_COVERT_CIV | SOLDIER_COVERT_SOLDIER | SOLDIER_COVERT_NPC_SPECIAL))
+-			|| (!gGameOptions.fNewTraitSystem && pTeamSoldier->usSoldierFlagMask & (SOLDIER_COVERT_CIV | SOLDIER_COVERT_SOLDIER | SOLDIER_COVERT_NPC_SPECIAL)) )
+-			pTeamSoldier->LooseDisguise( );
+-	}
+-
+-	// Reinforcement parameter is not stored in the savegame so we have to reset it here.
+-	gGameExternalOptions.gfAllowReinforcements = zDiffSetting[gGameOptions.ubDifficultyLevel].bAllowReinforcements;
++	UINT8 reinforcementFallbacks;
++	if (!RestoreReinforcementsAndTeam(ubSavedGameID, reinforcementFallbacks)) return FALSE;
+ 
+ #if LOADSAVEGAME_LOGTIME
+ 	TimingLog("Update functions", 9);
+diff --git a/Ja2/SaveReinforcements.inc b/Ja2/SaveReinforcements.inc
+new file mode 100644
+--- /dev/null
++++ b/Ja2/SaveReinforcements.inc
+@@ -0,0 +1,79 @@
++// A late pool rejection leaves the earlier load effects intact. In particular,
++// don't schedule reinforcements, update the version or touch the team on failure.
++static BOOLEAN RestoreReinforcementsAndTeam(int slot, UINT8& fallbacks)
++{
++	fallbacks = 0;
++#ifdef P710_RUST_SAVE
++	auto select = [&](UINT8 bit, auto proposed, auto expected) {
++		if (proposed == expected) return proposed;
++		fallbacks |= bit;
++		return static_cast<decltype(proposed)>(expected);
++	};
++#endif
++	const BOOLEAN enabled = gGameExternalOptions.fEnableInventoryPoolQ;
++	UINT8 action = enabled ? 1 : 0;
++#ifdef P710_RUST_SAVE
++	action = select(1, ja2_save_inventory_load(enabled, FALSE, FALSE), action);
++#endif
++	if (action == 1)
++	{
++		const BOOLEAN result = LoadInventoryPoolQ(slot);
++		action = result ? 0 : 2;
++#ifdef P710_RUST_SAVE
++		action = select(2, ja2_save_inventory_load(enabled, TRUE, result), action);
++#endif
++		if (action == 2) return FALSE;
++	}
++
++	auto schedule = [&](UINT32& marker, const UINT16& minimum, const UINT16& spread) {
++		const UINT16 range = marker ? spread : 0;
++		UINT32 limit = marker ? UINT32(range) + 1 : 0;
++#ifdef P710_RUST_SAVE
++		limit = select(4, ja2_save_reinforcement_bound(marker, range), limit);
++#endif
++		if (!limit) return;
++		const UINT32 turn = guiTurnCnt;
++		const UINT16 delay = minimum;
++		const UINT32 draw = Random(limit);
++		UINT32 arrival = turn + delay / 2 + draw;
++#ifdef P710_RUST_SAVE
++		arrival = select(8, ja2_save_reinforcement_turn(turn, delay, draw), arrival);
++#endif
++		marker = arrival;
++	};
++	schedule(guiReinforceTurn, gGameExternalOptions.sMinDelayEnemyReinforcements,
++	         gGameExternalOptions.sRndDelayEnemyReinforcements);
++	schedule(guiMilitiaReinforceTurn, gGameExternalOptions.sMinDelayMilitiaReinforcements,
++	         gGameExternalOptions.sRndDelayMilitiaReinforcements);
++	guiCurrentSaveGameVersion = SAVE_GAME_VERSION;
++
++	for (SoldierID id = gTacticalStatus.Team[gbPlayerNum].bFirstID; id <= gTacticalStatus.Team[gbPlayerNum].bLastID; ++id)
++	{
++		SOLDIERTYPE* soldier = id;
++		const INT8 boxing = gTacticalStatus.bBoxingState;
++		const UINT32 before = boxing == NOT_BOXING ? soldier->flags.uiStatusFlags : 0;
++		std::uint64_t control = boxing == NOT_BOXING
++			? (std::uint64_t{1} << 32) | (before & ~SOLDIER_PCUNDERAICONTROL) : 0;
++#ifdef P710_RUST_SAVE
++		control = select(16, ja2_save_player_control(boxing, before), control);
++#endif
++		if (control)
++		{
++			if (before & SOLDIER_PCUNDERAICONTROL) soldier->flags.uiStatusFlags = static_cast<UINT32>(control);
++			soldier->DeleteBoxingFlag();
++		}
++
++		const UINT32 status = soldier->flags.uiStatusFlags;
++		const bool machine = (status & (SOLDIER_ROBOT | SOLDIER_VEHICLE)) != 0;
++		const BOOLEAN traits = gGameOptions.fNewTraitSystem;
++		const UINT32 flags = machine || !traits ? soldier->usSoldierFlagMask : 0;
++		bool drop = (machine || !traits) &&
++			(flags & (SOLDIER_COVERT_CIV | SOLDIER_COVERT_SOLDIER | SOLDIER_COVERT_NPC_SPECIAL));
++#ifdef P710_RUST_SAVE
++		drop = select(32, ja2_save_drop_disguise(status, flags, traits), drop);
++#endif
++		if (drop) soldier->LooseDisguise();
++	}
++	gGameExternalOptions.gfAllowReinforcements = zDiffSetting[gGameOptions.ubDifficultyLevel].bAllowReinforcements;
++	return TRUE;
++}
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -783,6 +783,23 @@
+   target_compile_definitions(p710_native_resume_modes_tests PRIVATE P710_RUST_SAVE)
+   target_link_options(p710_native_resume_modes_tests PRIVATE "LINKER:--wrap=ja2_save_resume_plan")
+   add_test(NAME save.resume_modes_dispatch COMMAND p710_native_resume_modes_tests --resume-modes-dispatch)
++endif()
++
++add_executable(p710_native_reinforce_save_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_reinforce_save_tests.cpp")
++target_link_libraries(p710_native_reinforce_save_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++add_test(NAME save.reinforce_matrix COMMAND p710_native_reinforce_save_tests --reinforce)
++if(P710_RUST_SAVE)
++  add_dependencies(p710_native_reinforce_save_tests p710_rust_save_header)
++  target_compile_definitions(p710_native_reinforce_save_tests PRIVATE P710_RUST_SAVE)
++  target_link_options(p710_native_reinforce_save_tests PRIVATE
++    "LINKER:--wrap=ja2_save_inventory_load"
++    "LINKER:--wrap=ja2_save_reinforcement_bound"
++    "LINKER:--wrap=ja2_save_reinforcement_turn"
++    "LINKER:--wrap=ja2_save_player_control"
++    "LINKER:--wrap=ja2_save_drop_disguise")
++  add_test(NAME save.reinforce_dispatch COMMAND p710_native_reinforce_save_tests --reinforce-dispatch)
+ endif()
+ 
+ add_executable(p710_native_final_save_tests
+diff --git a/tests/native-core/native_reinforce_save_tests.cpp b/tests/native-core/native_reinforce_save_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_reinforce_save_tests.cpp
+@@ -0,0 +1,202 @@
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <cstdint>
++#include <vector>
++namespace {
++using UINT8=std::uint8_t;
++using INT8=std::int8_t;
++using BOOLEAN=UINT8;
++using UINT16=std::uint16_t;
++using UINT32=std::uint32_t;
++using Words=std::vector<UINT32>;
++constexpr BOOLEAN TRUE=1,FALSE=0;
++constexpr UINT32 SAVE_GAME_VERSION=187;
++constexpr INT8 NOT_BOXING=0;
++constexpr UINT32 SOLDIER_PCUNDERAICONTROL=32,SOLDIER_BOXER=0x100000,SOLDIER_VEHICLE=32768,SOLDIER_ROBOT=4096;
++constexpr UINT32 SOLDIER_COVERT_CIV=4,SOLDIER_COVERT_SOLDIER=8,SOLDIER_COVERT_NPC_SPECIAL=32;
++UINT32 guiTurnCnt,guiReinforceTurn,guiMilitiaReinforceTurn,guiCurrentSaveGameVersion;
++struct Options {
++    BOOLEAN fEnableInventoryPoolQ,gfAllowReinforcements;
++    UINT16 sMinDelayEnemyReinforcements,sRndDelayEnemyReinforcements;
++    UINT16 sMinDelayMilitiaReinforcements,sRndDelayMilitiaReinforcements;
++} gGameExternalOptions;
++struct Game { BOOLEAN fNewTraitSystem;UINT8 ubDifficultyLevel; } gGameOptions;
++struct Setting { BOOLEAN bAllowReinforcements; } zDiffSetting[]={{0},{1},{2},{255}};
++struct SOLDIERTYPE {
++    struct Flags{UINT32 uiStatusFlags;} flags;
++    UINT32 usSoldierFlagMask;
++    void DeleteBoxingFlag();
++    void LooseDisguise();
++} soldiers[6];
++struct SoldierID {
++    UINT16 i;
++    operator UINT16()const{return i;}
++    operator SOLDIERTYPE*()const{return &soldiers[i];}
++    bool operator<=(SoldierID rhs)const{return i<=rhs.i;}
++    SoldierID& operator++(){++i;return *this;}
++};
++constexpr int gbPlayerNum=1;
++struct Status {struct TeamRange{SoldierID bFirstID,bLastID;} Team[2];INT8 bBoxingState;} gTacticalStatus;
++Words data;
++bool record;
++Words trace;
++unsigned cases,at,visits,draws;
++UINT32 choice;
++BOOLEAN reader;
++void check(bool good,const char* why){
++    if(good)return;
++    std::fprintf(stderr,"FAIL: reinforce case %u: %s\n",cases,why);std::exit(1);
++}
++void visit(UINT32 id,UINT32 value,UINT32 extra=0){
++    data.insert(data.end(),{id,value,extra,guiCurrentSaveGameVersion,guiTurnCnt,guiReinforceTurn,guiMilitiaReinforceTurn,
++        gGameOptions.fNewTraitSystem,gGameOptions.ubDifficultyLevel,gGameExternalOptions.gfAllowReinforcements});
++    if(id==0 || ++visits!=at)return;
++    if(id==1){guiTurnCnt^=0x80000007;guiReinforceTurn^=1;}
++    if(id==1 || (id==2 && !draws && guiReinforceTurn)){
++        guiMilitiaReinforceTurn^=1;
++        gGameExternalOptions.sRndDelayMilitiaReinforcements^=65535;
++    }
++    if(id==3)soldiers[value].usSoldierFlagMask^=44;
++    if(id>=3){
++        gTacticalStatus.bBoxingState=!gTacticalStatus.bBoxingState;
++        gTacticalStatus.Team[1].bLastID.i=4;
++    }
++    gGameOptions.fNewTraitSystem=!gGameOptions.fNewTraitSystem;
++    gGameOptions.ubDifficultyLevel^=3;
++}
++BOOLEAN LoadInventoryPoolQ(UINT8 slot){visit(1,slot,reader);return reader;}
++UINT32 Random(UINT32 limit){
++    check(limit && draws<2,"draw limit");
++    const auto value=(draws?~choice:choice)%limit;
++    visit(2,limit,value);++draws;return value;
++}
++void SOLDIERTYPE::DeleteBoxingFlag(){
++    visit(3,UINT32(this-soldiers),flags.uiStatusFlags);flags.uiStatusFlags&=~SOLDIER_BOXER;
++}
++void SOLDIERTYPE::LooseDisguise(){
++    visit(4,UINT32(this-soldiers),usSoldierFlagMask);usSoldierFlagMask&=~UINT32{44};
++}
++}
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++namespace {
++unsigned substitute,brokenMask,observedBits,loads,bounds,arrivals,controls,disguises;
++UINT8 rejected;
++template<class T> T propose(UINT8 bit,T word,std::uint64_t expected){
++    check(word==expected,"Rust decision");
++    if(!substitute || !(bit & brokenMask))return word;
++    observedBits|=bit;
++    rejected|=bit;
++    if(substitute==1)return word^1u;
++    if(substitute==2)return word^T(-1);
++    return word^(std::uint64_t{1}<<(sizeof(T)*8-1));
++}
++}
++extern "C" UINT8 __real_ja2_save_inventory_load(UINT8,UINT8,UINT8);
++extern "C" UINT8 __wrap_ja2_save_inventory_load(UINT8 enabled,UINT8 completed,UINT8 result){
++    check(!bounds && completed==loads++ && enabled==gGameExternalOptions.fEnableInventoryPoolQ,"pool order");
++    check(completed?(enabled && result==reader && visits==1):(!result && !visits),"pool completion");
++    return propose(completed?2:1,__real_ja2_save_inventory_load(enabled,completed,result),
++                   !enabled?0:!completed?1:result?0:2);
++}
++extern "C" UINT32 __real_ja2_save_reinforcement_bound(UINT32,UINT16);
++extern "C" UINT32 __wrap_ja2_save_reinforcement_bound(UINT32 pending,UINT16 spread){
++    check(bounds<2 && guiCurrentSaveGameVersion==49 && arrivals==draws,"bound order");
++    check(pending==(bounds?guiMilitiaReinforceTurn:guiReinforceTurn),"pending marker");
++    const auto& o=gGameExternalOptions;
++    check(spread==(pending?(bounds?o.sRndDelayMilitiaReinforcements:o.sRndDelayEnemyReinforcements):0),"spread");
++    ++bounds;
++    return propose(4,__real_ja2_save_reinforcement_bound(pending,spread),pending?spread+1:0);
++}
++extern "C" UINT32 __real_ja2_save_reinforcement_turn(UINT32,UINT16,UINT32);
++extern "C" UINT32 __wrap_ja2_save_reinforcement_turn(UINT32 turn,UINT16 delay,UINT32 draw){
++    const auto& o=gGameExternalOptions;
++    check(turn==guiTurnCnt && ++arrivals==draws && draws && data.size()>=10 && draw==data[data.size()-8],"draw");
++    check(delay==(bounds==1?o.sMinDelayEnemyReinforcements:o.sMinDelayMilitiaReinforcements),"minimum");
++    return propose(8,__real_ja2_save_reinforcement_turn(turn,delay,draw),turn+(delay>>1)+draw);
++}
++extern "C" std::uint64_t __real_ja2_save_player_control(INT8,UINT32);
++extern "C" std::uint64_t __wrap_ja2_save_player_control(INT8 box,UINT32 status){
++    check(bounds==2 && arrivals==draws && guiCurrentSaveGameVersion==187 && controls==disguises && controls<4,"control order");
++    ++controls;check(box==gTacticalStatus.bBoxingState && status==(box?0:soldiers[controls].flags.uiStatusFlags),"control");
++    return propose(16,__real_ja2_save_player_control(box,status),box?0:0x100000000ULL+(status&0xffffffdf));
++}
++extern "C" UINT8 __real_ja2_save_drop_disguise(UINT32,UINT32,UINT8);
++extern "C" UINT8 __wrap_ja2_save_drop_disguise(UINT32 status,UINT32 flags,UINT8 traits){
++    check(++disguises==controls && controls<=4,"disguise order");
++    check(status==soldiers[controls].flags.uiStatusFlags && flags==((status&0x9000) || !traits?soldiers[controls].usSoldierFlagMask:0) && traits==gGameOptions.fNewTraitSystem,"disguise");
++    return propose(32,__real_ja2_save_drop_disguise(status,flags,traits),
++                   (flags&44) && (!traits || (status&0x9000)));
++}
++#endif
++namespace {
++#include "SaveReinforcements.inc"
++BOOLEAN isolated(int slot){
++#ifdef P710_RUST_SAVE
++    rejected=loads=bounds=arrivals=controls=disguises=0;
++#endif
++    UINT8 mask=255;
++    const auto rc=RestoreReinforcementsAndTeam(slot,mask);
++#ifdef P710_RUST_SAVE
++    check(loads==(gGameExternalOptions.fEnableInventoryPoolQ?2u:1u),"pool count");
++    check(bounds==(rc?2u:0u) && arrivals==draws,"reinforcement count");
++    check(controls==disguises && controls==(rc?gTacticalStatus.Team[1].bLastID.i:0u),"team count");
++    check(mask==rejected,"selected adapter branches");
++#else
++    check(!mask,"native");
++#endif
++    return rc;
++}
++void run(UINT32 controls,UINT32 turn,UINT32 enemy,UINT32 militia,UINT32 status,UINT32 mask,UINT32 seed,unsigned change){
++    ++cases;data.clear();visits=draws=0;at=change;choice=seed;reader=UINT8(controls>>8);
++    guiCurrentSaveGameVersion=49;guiTurnCnt=turn;guiReinforceTurn=(controls>>16)&1;guiMilitiaReinforceTurn=(controls>>17)&1;
++    gGameExternalOptions={UINT8(controls),99,UINT16(enemy),UINT16(enemy>>16),UINT16(militia),UINT16(militia>>16)};
++    gGameOptions={UINT8(controls>>24),UINT8((controls>>18)&3)};
++    gTacticalStatus.Team[0]={{0},{5}};gTacticalStatus.Team[1]={{1},{UINT16((controls>>20)&3)}};
++    gTacticalStatus.bBoxingState=INT8((controls>>22)&3);
++    if(change==UINT32_MAX){
++        guiReinforceTurn=0x10000;guiMilitiaReinforceTurn=0x80000000;
++        gTacticalStatus.bBoxingState=-1;
++    }
++    for(unsigned i=0;i<6;i++)soldiers[i]={{status^(i==2?0x101020u:i==3?0x8000u:0u)},mask^(i==3?44u:0u)};
++    const int slot=int(seed&0x7fffffff);
++    const BOOLEAN rc=isolated(slot);
++    check(rc==(!UINT8(controls) || reader!=0),"pool result");
++    visit(0,rc,draws);
++    for(const auto& man:soldiers)data.insert(data.end(),{man.flags.uiStatusFlags,man.usSoldierFlagMask});
++    if(!record)trace.insert(trace.end(),data.begin(),data.end());
++    if(record && !data.empty())check(std::fwrite(data.data(),4,data.size(),stdout)==data.size(),"write");
++}
++void matrix(){
++    trace.clear();cases=0;
++    for(unsigned low:{0u,1u,2u,255u})for(unsigned ok:{0u,1u,255u})for(unsigned bits=0;bits<64;bits++){
++        run(low|(ok<<8)|(bits<<16),UINT32_MAX,0xffffffff,0x00010007,0x100020,44,0x107,0);
++        if(low && !ok)run(low|0x00330300,5,0,0,0x8000,4,0,0);
++    }
++    for(unsigned change=0;change<=11;change++)for(unsigned box:{0u,1u})for(unsigned trait:{0u,2u})
++        for(unsigned flag:{0u,32u,0x100000u,0x8000u,0x1000u,UINT32_MAX})for(unsigned mask:{0u,4u,8u,32u,UINT32_MAX})
++            run(0x003b01ff|(box<<22)|(trait<<24),0xfffffffa,0x80000007,0xffff0002,flag,mask,0xfffffffe,change);
++    run(0x00300102,0x10000,0xffffffff,0x01000001,0x101020,32,0xffff,UINT32_MAX);
++}
++}
++int main(int argc,char** argv){
++#ifdef P710_RUST_SAVE
++    if(argc==2 && !std::strcmp(argv[1],"--reinforce-dispatch")){
++        matrix();const auto reference=trace;
++        for(brokenMask=1;brokenMask<=63;++brokenMask){
++            for(unsigned bad=1;bad<=3;bad++){
++                observedBits=0;substitute=bad;matrix();check(trace==reference,"substitution trace");
++                check(observedBits==brokenMask,"missing substitution");
++                substitute=0;matrix();check(trace==reference,"follow-up trace");
++            }
++        }
++        std::puts("PASS: reinforce substitutions and clean follow-ups");
++        return 0;
++    }
++#endif
++    record=argc==2 && !std::strcmp(argv[1],"--reinforce-record");
++    if(!record && (argc!=2 || std::strcmp(argv[1],"--reinforce")))return 2;
++    matrix();if(!record)std::printf("PASS: %u reinforce sequences\n",cases);
++    return std::ferror(stdout);
++}

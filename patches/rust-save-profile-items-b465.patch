@@ -1,0 +1,379 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -2059,6 +2059,76 @@
+ 	return TRUE;
+ }
+ 
++// Never grow the three initialized lists from a short inventory. Within
++// those slots preserve defined column values and subsequent suffix reads.
++static bool ReadProfileInventory(CHAR8*& cursor, MERCPROFILESTRUCT& profile)
++{
++	static_assert(sizeof(int) == 4);
++	int count = 0;
++	UINT8 sizeBytes[4];
++	if (LoadDataFromBuffer(sizeBytes, cursor, sizeof(sizeBytes), "MERCPROFILESTRUCT invsize"))
++	{
++		const auto remaining = static_cast<UINT32>(giLoadBufferSize - (cursor - gpLoadBufferStart));
++#ifdef P710_RUST_SAVE
++		Ja2SaveItemCount wire{};
++		memcpy(wire.bytes, sizeBytes, sizeof(sizeBytes));
++		count = ja2_save_profile_items(wire, remaining);
++		if (count < 0 || static_cast<UINT32>(count) > remaining / 12 || memcmp(&count, sizeBytes, sizeof(count)))
++#endif
++		{
++			memcpy(&count, sizeBytes, sizeof(count));
++			const auto size = static_cast<UINT32>(count);
++			const bool needsGrowth = size > profile.inv.size() || size > profile.bInvStatus.size() ||
++			                         size > profile.bInvNumber.size();
++			if (count < 0 || (size > remaining / 12 && (remaining < 12 || needsGrowth)))
++			{
++				gfBufferLoadFailed = TRUE;
++				return false;
++			}
++		}
++	}
++	// On a missing count, preserve the zero-length lists and suffix reads.
++	try
++	{
++		profile.inv.reserve(count);
++		profile.bInvStatus.reserve(count);
++		profile.bInvNumber.reserve(count);
++	}
++	catch (const std::bad_alloc&)
++	{
++		gfBufferLoadFailed = TRUE;
++		return false;
++	}
++	profile.inv.resize(count);
++	profile.bInvStatus.resize(count);
++	profile.bInvNumber.resize(count);
++	// A failed read leaves the previous word of that column unchanged.
++	int row[3]{};
++	for (int i = 0; i < count; ++i)
++	{
++		LoadDataFromBuffer(&row[0], cursor, sizeof(int), "MERCPROFILESTRUCT::item");
++		LoadDataFromBuffer(&row[1], cursor, sizeof(int), "MERCPROFILESTRUCT::status");
++		LoadDataFromBuffer(&row[2], cursor, sizeof(int), "MERCPROFILESTRUCT::number");
++#ifdef P710_RUST_SAVE
++		Ja2SaveItemBytes wire{};
++		memcpy(wire.bytes, row, sizeof(row));
++		const auto decoded = ja2_save_profile_item(wire);
++		static_assert(sizeof(decoded) == sizeof(row));
++		if (memcmp(&decoded, row, sizeof(row)) == 0)
++		{
++			profile.inv[i] = decoded.item;
++			profile.bInvStatus[i] = decoded.status;
++			profile.bInvNumber[i] = decoded.number;
++			continue;
++		}
++#endif
++		profile.inv[i] = row[0];
++		profile.bInvStatus[i] = row[1];
++		profile.bInvNumber[i] = row[2];
++	}
++	return true;
++}
++
+ BOOLEAN MERCPROFILESTRUCT::Load(CHAR8 **ppBuffer, bool forceLoadOldVersion, bool forceLoadOldEncryption, bool wasSavedWithEncryption)
+ {
+ 	UINT32	uiNumBytesRead;
+@@ -2308,23 +2378,7 @@
+ 			return(FALSE);
+ 		}
+ 
+-		int size = 0;
+-		LoadDataFromBuffer(&size, *ppBuffer, sizeof(int), "MERCPROFILESTRUCT invsize");
+-
+-		inv.resize(size);
+-		bInvStatus.resize(size);
+-		bInvNumber.resize(size);
+-		int item;
+-		int status;
+-		int number;
+-		for ( int x = 0; x < size; ++x ) {
+-			LoadDataFromBuffer(&item, *ppBuffer, sizeof(int), "MERCPROFILESTRUCT::item");
+-			LoadDataFromBuffer(&status, *ppBuffer, sizeof(int), "MERCPROFILESTRUCT::status");
+-			LoadDataFromBuffer(&number, *ppBuffer, sizeof(int), "MERCPROFILESTRUCT::number");
+-			inv[x] = item;
+-			bInvStatus[x] = status;
+-			bInvNumber[x] = number;
+-		}
++		if (!ReadProfileInventory(*ppBuffer, *this)) return FALSE;
+ 		// SANDRO - read records
+ 		if ( guiCurrentSaveGameVersion >= STOMP12_SAVEGAME_DATATYPE_CHANGE )
+ 		{
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1034,6 +1034,8 @@
+ endforeach()
+ add_test(NAME save.embedded_matrix COMMAND p710_native_save_header_tests --embedded)
+ add_test(NAME save.soldiers_matrix COMMAND p710_native_save_header_tests --soldiers)
++add_test(NAME save.profile_items_matrix COMMAND p710_native_save_header_tests --profile-items)
++add_test(NAME save.profile_items_short COMMAND p710_native_save_header_tests --profile-items-short)
+ add_test(NAME save.profiles_matrix COMMAND p710_native_save_header_tests --profiles)
+ add_test(NAME save.header_route_matrix COMMAND p710_native_save_header_tests --header-route)
+ add_test(NAME save.quick_load_matrix COMMAND p710_native_save_header_tests --quick-load)
+@@ -1057,7 +1059,7 @@
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_save_header_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_save_header_tests PRIVATE P710_RUST_SAVE)
+-  foreach(symbol IN ITEMS embedded_step soldier_slot soldier_keys profile_count profile_action header_route quick_load slot hint navigate shortcut turn layout select filename header version field read elements
++  foreach(symbol IN ITEMS embedded_step soldier_slot soldier_keys profile_items profile_item profile_count profile_action header_route quick_load slot hint navigate shortcut turn layout select filename header version field read elements
+       history_encode history_decode finance_encode finance_decode
+       history_page finance_page ledger_count ledger_last
+       finance_scan finance_sum finance_debits posting cash_pack cash_unpack
+@@ -1066,6 +1068,7 @@
+   endforeach()
+   add_test(NAME save.embedded_dispatch COMMAND p710_native_save_header_tests --embedded-dispatch)
+   add_test(NAME save.soldiers_dispatch COMMAND p710_native_save_header_tests --soldiers-dispatch)
++  add_test(NAME save.profile_items_dispatch COMMAND p710_native_save_header_tests --profile-items-dispatch)
+   add_test(NAME save.profiles_dispatch COMMAND p710_native_save_header_tests --profiles-dispatch)
+   add_test(NAME save.header_route_dispatch COMMAND p710_native_save_header_tests --header-route-dispatch)
+   add_test(NAME save.quick_load_dispatch COMMAND p710_native_save_header_tests --quick-load-dispatch)
+diff --git a/tests/native-core/native_save_header_tests.cpp b/tests/native-core/native_save_header_tests.cpp
+--- a/tests/native-core/native_save_header_tests.cpp
++++ b/tests/native-core/native_save_header_tests.cpp
+@@ -1074,6 +1074,213 @@
+ }
+ #endif
+ 
++namespace profile_items {
++static_assert(sizeof(int) == 4 && sizeof(UINT32) == 4);
++int sample(unsigned i, unsigned column) {
++    constexpr int values[] = {0, 1, -1, 0x12345678, -32769, 65536, INT32_MAX, INT32_MIN, 255, -256, 317};
++    return values[(3 * i + column) % 11];
++}
++ProfileBytes writeItems(unsigned count, unsigned& offset) {
++    auto& p = gMercProfiles[0];
++    p.initialize();
++    p.bLifeMax = 73;
++    p.inv.resize(count);
++    p.bInvStatus.resize(count);
++    p.bInvNumber.resize(count);
++    for (unsigned i = 0; i < count; ++i) {
++        p.inv[i] = sample(i, 0);
++        p.bInvStatus[i] = sample(i, 1);
++        p.bInvNumber[i] = sample(i, 2);
++    }
++    offset = reinterpret_cast<const char*>(&p.endOfPOD) - reinterpret_cast<const char*>(&p);
++    char path[] = "saves/items";
++    auto file = FileOpen(path, FILE_ACCESS_WRITE | FILE_CREATE_ALWAYS, FALSE);
++    check(file != 0, "open item output");
++    const bool saved = p.Save(file);
++    const UINT32 length = FileGetPos(file);
++    FileClose(file);
++    check(saved && length > offset + 4 + 12 * count, "profile item output");
++    file = FileOpen(path, FILE_ACCESS_READ | FILE_OPEN_EXISTING, FALSE);
++    check(file != 0, "open item input");
++    ProfileBytes data(length);
++    UINT32 read = 0;
++    const bool ok = FileRead(file, data.data(), length, &read);
++    FileClose(file);
++    check(ok && read == length, "read item input");
++    auto value = [&](unsigned at) {
++        int word;
++        std::memcpy(&word, data.data() + offset + at * 4, sizeof(word));
++        return word;
++    };
++    check(value(0) == int(count), "profile item count");
++    for (unsigned i = 0; i < count; ++i)
++        for (unsigned j = 0; j < 3; ++j)
++            check(value(1 + i * 3 + j) == sample(i, j), "profile item wire order");
++    return data;
++}
++void loadItems(const ProfileBytes& source, unsigned offset, unsigned count, unsigned mode) {
++    auto& p = gMercProfiles[1];
++    p.initialize();
++    p.inv.assign(3, 566);
++    p.bInvStatus.assign(3, 43);
++    p.bInvNumber.assign(3, 7);
++    ProfileBytes data(3, 42);
++    data.insert(data.end(), source.begin(), source.end());
++    if (mode == 1) data.pop_back();
++    if (mode == 2 || mode == 3) data.at(3 + offset + (mode == 2 ? 4 : 8)) ^= 1;
++    if (mode == 4) data.at(3 + offset + 12 * count) ^= 1;
++    const auto length = data.size() - 3;
++    data.insert(data.end(), 5, 85);
++    const auto unchanged = data;
++    guiCurrentSaveGameVersion = SAVE_GAME_VERSION;
++    gpLoadBufferStart = data.data();
++    giLoadBufferSize = static_cast<INT32>(3 + length + (mode == 1 ? 0 : 5));
++    gfBufferLoadFailed = FALSE;
++    CHAR8* cursor = data.data() + 3;
++    const auto rc = p.Load(&cursor, false, false, true);
++    const auto used = cursor - gpLoadBufferStart - 3;
++    record32(count); record32(mode); record32(offset); record32(length);
++    record32(rc); record32(gfBufferLoadFailed); record64(used);
++    check(bool(rc) == (mode == 0 || mode == 3) && bool(gfBufferLoadFailed) == (mode == 1), "profile item outcome");
++    check(cursor == data.data() + 3 + length && data == unchanged, "profile item cursor and source");
++    gpLoadBufferStart = nullptr;
++    giLoadBufferSize = 0;
++    gfBufferLoadFailed = FALSE;
++    check(p.inv.size() == count && p.bInvStatus.size() == count && p.bInvNumber.size() == count, "profile item lengths");
++    for (unsigned i = 0; i < count; ++i) {
++        check(p.inv[i] == (sample(i, 0) ^ (mode == 2 && !i)) &&
++              p.bInvStatus[i] == (sample(i, 1) ^ (mode == 3 && !i)) &&
++              p.bInvNumber[i] == (sample(i, 2) ^ (mode == 4 && i + 1 == count)), "profile item values");
++        record32(p.inv[i]); record32(p.bInvStatus[i]); record32(p.bInvNumber[i]);
++    }
++}
++}
++void itemProfileMatrix() {
++    unsigned cases = 0;
++    using namespace profile_items;
++    for (unsigned n : {0u, 1u, 2u, 19u, 256u, 257u, 65537u}) {
++        unsigned offset = 0;
++        const auto data = writeItems(n, offset);
++        for (unsigned mode = 1; mode <= (n && n < 65536 ? 4u : 1u); ++mode) {
++            loadItems(data, offset, n, mode);
++            loadItems(data, offset, n, 0);
++            cases += 2;
++        }
++    }
++    check(cases == 44, "profile inventory matrix size");
++}
++
++constexpr bool originalReader = false;
++void profilePrefixMatrix() {
++    using namespace profile_items;
++    unsigned offset = 0;
++    constexpr int n = 4;
++    const auto full = writeItems(n, offset);
++    unsigned attempts = 0;
++    auto attempt = [&](int count, unsigned bytes) {
++        ProfileBytes data(full.begin(), full.begin() + offset + bytes);
++        if (bytes >= 4) std::memcpy(data.data() + offset, &count, sizeof(count));
++        const auto copy = data;
++        auto& p = gMercProfiles[1];
++        p.initialize();
++        p.inv.assign(3, 566);
++        p.bInvStatus.assign(3, 43);
++        p.bInvNumber.assign(3, 7);
++        p.ubSnitchExposedCooldown = 0;
++        guiCurrentSaveGameVersion = SAVE_GAME_VERSION;
++        gpLoadBufferStart = data.data();
++        giLoadBufferSize = static_cast<INT32>(data.size());
++        gfBufferLoadFailed = FALSE;
++        CHAR8* cursor = data.data();
++        const auto rc = p.Load(&cursor, false, false, true);
++        ++attempts;
++        check(!rc && gfBufferLoadFailed && data == copy, "short inventory outcome");
++        const auto used = cursor - data.data() - offset;
++        const bool noCount = bytes < 4;
++        const bool early = !noCount && !originalReader && (bytes < 16 || count < 0 || count > NUM_INV_SLOTS);
++        check(used == (early ? 4 : bytes), "short inventory cursor");
++        const unsigned size = noCount ? 0u : early ? unsigned(NUM_INV_SLOTS) : unsigned(count);
++        check(p.inv.size() == size && p.bInvStatus.size() == size && p.bInvNumber.size() == size, "short inventory lengths");
++        for (unsigned i = 0; i < size; ++i) {
++            auto value = [&](unsigned column) {
++                if (early) return 0;
++                const unsigned words = (bytes - 4) / 4;
++                return sample(std::min(i, (words - column - 1) / 3), column);
++            };
++            check(p.inv[i] == value(0) && p.bInvStatus[i] == value(1) && p.bInvNumber[i] == value(2), "short inventory values");
++        }
++        // After the failed 4-byte word the suffix still tries a 2-byte
++        // background and a 1-byte cooldown, in order, at the same cursor.
++        unsigned tail = early ? 0u : bytes % 4;
++        auto byte = [&](unsigned at) { return static_cast<UINT8>(copy.at(offset + bytes - tail + at)); };
++        const unsigned background = tail < 2 ? 0 : unsigned(byte(0)) + 256u * byte(1);
++        const unsigned cooldown = tail % 2 ? byte(tail - 1) : 0;
++        check(p.usBackground == background && p.ubSnitchExposedCooldown == cooldown, "short inventory suffix");
++        if (originalReader) std::fprintf(stderr, "prefix %d %u %td %u %u %u\n", count, bytes, used, size,
++                                    unsigned(p.usBackground), unsigned(p.ubSnitchExposedCooldown));
++        gpLoadBufferStart = nullptr;
++        giLoadBufferSize = 0;
++        gfBufferLoadFailed = FALSE;
++        loadItems(full, offset, n, 0);
++    };
++    for (unsigned i = 0; i < 4; ++i) attempt(n, i);
++    // Never use the original reader when even the first triplet is incomplete.
++    for (unsigned i = originalReader ? 16u : 4u; i < 4 + 12 * n; ++i) attempt(n, i);
++    attempt(NUM_INV_SLOTS, 19);
++    attempt(NUM_INV_SLOTS + 1, 19);
++    if (!originalReader) for (int count : {-1, INT32_MIN, INT32_MAX, 357913942, 65540}) attempt(count, 52);
++    check(attempts == (originalReader ? 42u : 59u), "short inventory count");
++}
++
++#ifdef P710_RUST_SAVE
++struct ProfileItemProbe {
++    unsigned replace, count, rows;
++    bool active;
++} itemProbe;
++extern "C" INT32 __real_ja2_save_profile_items(Ja2SaveItemCount, UINT32);
++extern "C" INT32 __wrap_ja2_save_profile_items(Ja2SaveItemCount wire, UINT32 left) {
++    const auto result = __real_ja2_save_profile_items(wire, left);
++    if (!itemProbe.active) return result;
++    int count;
++    std::memcpy(&count, wire.bytes, sizeof(count));
++    check(!itemProbe.count++ && !itemProbe.rows && count == 19 && result == count, "profile count ABI");
++    check(left == UINT32(giLoadBufferSize) - 3 - SIZEOF_MERCPROFILESTRUCT_POD - 4, "profile count remainder");
++    switch (itemProbe.replace) {
++    case 1: return -1;
++    case 2: return 18;
++    case 3: return INT32_MAX;
++    default: return result;
++    }
++}
++extern "C" Ja2SaveProfileItem __real_ja2_save_profile_item(Ja2SaveItemBytes);
++extern "C" Ja2SaveProfileItem __wrap_ja2_save_profile_item(Ja2SaveItemBytes wire) {
++    auto result = __real_ja2_save_profile_item(wire);
++    if (!itemProbe.active) return result;
++    const unsigned i = itemProbe.rows++;
++    check(itemProbe.count == 1 && i < 19 && result.item == profile_items::sample(i, 0) &&
++          result.status == profile_items::sample(i, 1) && result.number == profile_items::sample(i, 2), "profile row ABI");
++    check(!std::memcmp(&result, wire.bytes, sizeof(result)), "profile row bytes");
++    if (i == 7) {
++        if (itemProbe.replace == 4) result.item ^= INT32_MIN;
++        if (itemProbe.replace == 5) result.status ^= 1;
++        if (itemProbe.replace == 6) result.number ^= 65536;
++    }
++    return result;
++}
++void profileItemDispatch() {
++    unsigned offset = 0;
++    const auto data = profile_items::writeItems(19, offset);
++    for (unsigned fault = 1; fault <= 6; ++fault) {
++        for (auto substitute : {fault, 0u}) {
++            itemProbe = {substitute, 0, 0, true};
++            profile_items::loadItems(data, offset, 19, 0);
++            check(itemProbe.count == 1 && itemProbe.rows == 19, "profile inventory dispatch");
++        }
++    }
++    itemProbe = {};
++}
++#endif
++
+ struct HeaderRouteProbe {
+     bool active;
+     INT32 reply;
+@@ -3737,6 +3944,27 @@
+             if (!recording) std::cout << "PASS: " << checks << " embedded checks\n";
+             return std::cout ? 0 : 1;
+         }
++#ifdef P710_RUST_SAVE
++        if (argc == 2 && !std::strcmp(argv[1], "--profile-items-dispatch")) {
++            profileItemDispatch();
++            cleanup();
++            std::cout << "PASS: profile inventory substitutions and clean follow-ups\n";
++            return 0;
++        }
++#endif
++        if (argc == 2 && !std::strcmp(argv[1], "--profile-items-short")) {
++            profilePrefixMatrix();
++            cleanup();
++            std::cout << "PASS: " << (originalReader ? 42 : 59) << " short profile inventories and clean follow-ups\n";
++            return 0;
++        }
++        recording = argc == 2 && !std::strcmp(argv[1], "--profile-items-record");
++        if (recording || (argc == 2 && !std::strcmp(argv[1], "--profile-items"))) {
++            itemProfileMatrix();
++            cleanup();
++            if (!recording) std::cout << "PASS: 44 profile inventory sequences\n";
++            return std::cout ? 0 : 1;
++        }
+         if (argc != 1) {
+ #ifdef P710_RUST_SAVE
+             if (argc == 2 && !std::strcmp(argv[1], "--hints-dispatch")) {

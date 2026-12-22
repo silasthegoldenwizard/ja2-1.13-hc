@@ -1,0 +1,324 @@
+diff --git a/Ja2/SaveLoadScreen.cpp b/Ja2/SaveLoadScreen.cpp
+--- a/Ja2/SaveLoadScreen.cpp
++++ b/Ja2/SaveLoadScreen.cpp
+@@ -2501,12 +2501,21 @@
+ 
+ void SetSelection( UINT8 ubNewSelection )
+ {
++#if defined(P710_RUST_SAVE) && !defined(_WIN32)
++	// Saving never consults occupancy until the description field is opened.
++	const auto action = ja2_save_select(gbSelectedSaveLocation, ubNewSelection, gfSaveGame,
++		gfSaveGame ? FALSE : gbSaveGameArray[VAL_SLOT_START + ubNewSelection]);
++	if (action == 0)
++		return;
++	const bool edit = action == 2;
++#else
+ 	//if we are loading and there is no entry, return
+  	if( !gfSaveGame )
+ 	{
+ 		if( !gbSaveGameArray[VAL_SLOT_START + ubNewSelection] )
+ 			return;
+ 	}
++#endif
+ 
+ 	//Reset the selected slot background graphic
+ 	if( gbSelectedSaveLocation != -1 )
+@@ -2520,6 +2529,17 @@
+ 	gfRedrawSaveLoadScreen = TRUE;
+ 	DestroySaveLoadTextInputBoxes();
+ 
++#if defined(P710_RUST_SAVE) && !defined(_WIN32)
++	if (edit)
++	{
++		DestroySaveLoadTextInputBoxes();
++		gbSelectedSaveLocation = ubNewSelection;
++		gzGameDescTextField[0] = '\0';
++		InitSaveLoadScreenTextInputBoxes();
++	}
++
++	EnableButton( guiSlgSaveLoadBtn );
++#else
+ 	//if we are loading,
+ 	if( !gfSaveGame )
+ 	{
+@@ -2548,6 +2568,7 @@
+ 		//Enable the save/load button
+ 		EnableButton( guiSlgSaveLoadBtn );
+ 	}
++#endif
+ 
+ 	//reset selected slot
+ 	gbSelectedSaveLocation = ubNewSelection;
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -731,6 +731,7 @@
+   "LINKER:--wrap=_Z22AddStandardVideoObjectP12VOBJECT_DESCPj")
+ add_test(NAME save.turn_matrix COMMAND p710_native_save_header_tests --turn)
+ add_test(NAME save.layout_matrix COMMAND p710_native_save_header_tests --slot-layout)
++add_test(NAME save.selection_matrix COMMAND p710_native_save_header_tests --slot-selection)
+ add_test(NAME save.header_matrix COMMAND p710_native_save_header_tests --headers)
+ add_test(NAME save.buffer_matrix COMMAND p710_native_save_header_tests --buffers)
+ add_test(NAME save.ledger_matrix COMMAND p710_native_save_header_tests --ledger)
+@@ -741,7 +742,7 @@
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_save_header_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_save_header_tests PRIVATE P710_RUST_SAVE)
+-  foreach(symbol IN ITEMS slot hint navigate shortcut turn layout filename header version field read elements
++  foreach(symbol IN ITEMS slot hint navigate shortcut turn layout select filename header version field read elements
+       history_encode history_decode finance_encode finance_decode
+       history_page finance_page ledger_count ledger_last
+       finance_scan finance_sum finance_debits posting cash_pack cash_unpack
+@@ -753,6 +754,7 @@
+   add_test(NAME save.shortcut_dispatch COMMAND p710_native_save_header_tests --shortcut-dispatch)
+   add_test(NAME save.turn_dispatch COMMAND p710_native_save_header_tests --turn-dispatch)
+   add_test(NAME save.layout_dispatch COMMAND p710_native_save_header_tests --slot-layout-dispatch)
++  add_test(NAME save.selection_dispatch COMMAND p710_native_save_header_tests --slot-selection-dispatch)
+   add_test(NAME save.header_dispatch COMMAND p710_native_save_header_tests --headers-dispatch)
+   add_test(NAME save.buffer_dispatch COMMAND p710_native_save_header_tests --buffers-dispatch)
+   add_test(NAME save.ledger_dispatch COMMAND p710_native_save_header_tests --ledger-dispatch)
+diff --git a/tests/native-core/native_save_header_tests.cpp b/tests/native-core/native_save_header_tests.cpp
+--- a/tests/native-core/native_save_header_tests.cpp
++++ b/tests/native-core/native_save_header_tests.cpp
+@@ -116,6 +116,8 @@
+ extern UINT32 SLG_SAVELOCATION_HEIGHT, SLG_GAP_BETWEEN_LOCATIONS, SLG_DATE_OFFSET_Y;
+ extern UINT32 SLG_SELECTED_SLOT_GRAPHICS_NUMBER;
+ extern INT16 iScreenWidthOffset, iScreenHeightOffset;
++extern void SetSelection(UINT8);
++extern UINT32 guiSlgSaveLoadBtn;
+ extern UINT16 PAGE_SLOT;
+ extern void LoadSaveGameOldOrNew();
+ extern void InitMSysButtons(BOOLEAN);
+@@ -695,6 +697,8 @@
+ 
+ 
+ // Exercise page input through the first attempted redraw. No assets in this fixture.
++bool selectionProbe=false;
++int selectionButton=-2;
+ bool pageProbe=false;
+ #ifdef P710_RUST_SAVE
+ unsigned turnCalls=0;
+@@ -702,6 +706,11 @@
+ unsigned pageTrace=0;
+ extern "C" BOOLEAN __real__Z12EnableButtoni(INT32);
+ extern "C" BOOLEAN __wrap__Z12EnableButtoni(INT32 id) {
++    if (selectionProbe) {
++        check(id==43 && selectionButton==-2,"selection button once");
++        selectionButton=gbSelectedSaveLocation;
++        return TRUE;
++    }
+     if (!pageProbe) return __real__Z12EnableButtoni(id);
+     check(id==guiPrevButton || id==guiNextButton,"enabled page button");
+     pageTrace=10*pageTrace+(id==guiPrevButton ? 1 : 2);
+@@ -910,6 +919,188 @@
+             check(SLG_UNSELECTED_SLOT_GRAPHICS_NUMBER==(modern ? 0u : 2u)+(editLayout==6),"normal applied");
+         }
+     }
++}
++#endif
++
++// Use real VFS headers and read back the active field, not just its backing buffer.
++void selectionHeaders() {
++    gGameExternalOptions.fSaveGameSlot=TRUE;
++    LoadSaveGameOldOrNew();
++    PAGE_SLOT=1;
++    VAL_SLOT_START=19;
++    gfSaveGame=TRUE;
++    gfSaveLoadScreenExit=FALSE;
++    guiSaveLoadExitScreen=SAVE_LOAD_SCREEN;
++    std::fill_n(gbSaveGameArray,NUM_SAVE_GAMES,FALSE);
++    auto first=validHeader(L"First27");
++    auto second=validHeader(L"Other28");
++    writeFixture(27,&first,sizeof(first));
++    writeFixture(28,&second,sizeof(second));
++}
++
++void selectionSwitch(int from, bool reopen) {
++    const int to=from==8 ? 9 : 8;
++    auto description=[](int row) { return row==8 ? L"First27" : L"Other28"; };
++    gbSelectedSaveLocation=from;
++    gzGameDescTextField[0]=0;
++    InitSaveLoadScreenTextInputBoxes();
++    wchar_t text[48]{};
++    check(TextInputMode() && GetActiveFieldID()==1,"header selection setup");
++    Get16BitStringFromField(1,text,48);
++    check(!std::wcscmp(text,description(from)),"original field text");
++    selectionButton=-2;
++    SetSelection(static_cast<UINT8>(to));
++    check(gbSelectedSaveLocation==to && selectionButton==(reopen ? to : from),"switch selection and button");
++    check(bool(gfUserInTextInputMode)==reopen && bool(TextInputMode())==reopen &&
++          GetActiveFieldID()==(reopen ? 1 : -1),"switch active field");
++    check(gbSaveGameArray[27] && gbSaveGameArray[28],"both headers available");
++    if (reopen) {
++        text[0]=0;
++        Get16BitStringFromField(1,text,48);
++        check(!std::wcscmp(text,description(to)),"new field text");
++    }
++    check(!std::wcscmp(gzGameDescTextField,description(reopen ? to : from)),"switch description");
++    for (int v : {from,int(gbSelectedSaveLocation),selectionButton,int(GetActiveFieldID())}) record32(v);
++    for (auto ch : text) {
++        record32(ch);
++        if (!ch) break;
++    }
++    DestroySaveLoadTextInputBoxes();
++}
++
++void selectionMatrix() {
++    check(MSYS_Init(),"selection mouse setup");
++    for (unsigned i=0;i<NUM_SAVE_GAMES;++i) {
++        auto* r=&gSelectedSaveRegion[i];
++        MSYS_DefineRegion(r,0,i,10,i+1,MSYS_PRIORITY_HIGH,MSYS_NO_CURSOR,nullptr,nullptr);
++        MSYS_AddRegion(r);
++    }
++    selectionProbe=true;
++    guiSlgSaveLoadBtn=43;
++    for (unsigned width : {11u,19u}) {
++        gGameExternalOptions.fSaveGameSlot=width==19;
++        LoadSaveGameOldOrNew();
++        for (unsigned start : {0u,11u,19u,228u,236u}) {
++            VAL_SLOT_START=start;
++            PAGE_SLOT=start!=0;
++            for (int previous : {-1,0,8,10,18,254}) {
++                for (int target=0;target<19;++target) {
++                    for (unsigned flags=0;flags<8;++flags) {
++                        const bool saving=flags&1, occupied=flags&2, exiting=flags&4;
++                        const bool accept=saving || occupied;
++                        const bool edit=saving && previous!=target;
++                        const int after=accept ? target : previous;
++                        gfSaveGame=saving ? 255 : 0;
++                        gfSaveLoadScreenExit=exiting;
++                        guiSaveLoadExitScreen=SAVE_LOAD_SCREEN;
++                        gbSelectedSaveLocation=previous;
++                        std::fill_n(gbSaveGameArray,NUM_SAVE_GAMES,occupied ? 0 : 1);
++                        gbSaveGameArray[start+target]=occupied ? 255 : 0;
++                        std::fill_n(gbSaveGameSelectedLocation,NUM_SAVE_GAMES,9);
++                        if (previous>=0) SetRegionFastHelpText(&gSelectedSaveRegion[previous],L"before");
++                        gfRedrawSaveLoadScreen=FALSE;
++                        gzGameDescTextField[0]=L'X';
++                        gzGameDescTextField[1]=0;
++                        selectionButton=-2;
++                        SetSelection(static_cast<UINT8>(target));
++                        check(gbSelectedSaveLocation==after && bool(gfRedrawSaveLoadScreen)==accept,"selection decision");
++                        check(selectionButton==(accept ? (saving ? target : previous) : -2),"selection at button enable");
++                        const bool field=edit && !exiting;
++                        check(bool(gfUserInTextInputMode)==field && bool(TextInputMode())==field &&
++                              GetActiveFieldID()==(field ? 1 : -1),"selection field");
++                        check(gzGameDescTextField[0]==(edit ? 0 : L'X'),"selection description");
++                        check(bool(gbSaveGameArray[start+target])==(occupied && !field),"missing header on edit");
++                        const bool help=previous>=0 && gSelectedSaveRegion[previous].FastHelpText;
++                        check(help==(previous>=0 && !accept),"previous help");
++                        const int normal=width==19 ? 0 : 2;
++                        for (int row=0;row<NUM_SAVE_GAMES;++row) {
++                            const int graphic=!accept ? 9 : row==target ? normal+1 : row==previous ? normal : 9;
++                            if (gbSaveGameSelectedLocation[row]!=graphic) throw std::runtime_error("selection graphic");
++                        }
++                        for (int v : {int(width),int(start),previous,target,int(flags),int(gbSelectedSaveLocation),
++                                      selectionButton,int(gfRedrawSaveLoadScreen),int(GetActiveFieldID()),int(gzGameDescTextField[0]),
++                                      int(gbSaveGameArray[start+target]),int(help),int(gbSaveGameSelectedLocation[target]),
++                                      previous<0 ? -1 : int(gbSaveGameSelectedLocation[previous])}) record32(v);
++                        DestroySaveLoadTextInputBoxes();
++                    }
++                }
++            }
++        }
++    }
++    // A second selection closes the active description. Only a different row opens a new field.
++    VAL_SLOT_START=PAGE_SLOT=0;
++    for (unsigned flags=0;flags<8;++flags) {
++        std::fill_n(gbSaveGameArray,NUM_SAVE_GAMES,FALSE);
++        gfSaveLoadScreenExit=FALSE;
++        gfSaveGame=TRUE;
++        gbSelectedSaveLocation=8;
++        InitSaveLoadScreenTextInputBoxes();
++        check(TextInputMode() && GetActiveFieldID()==1,"active selection setup");
++        gzGameDescTextField[0]=L'Y';
++        const int row=8+(flags&1);
++        gfSaveGame=(flags&2)!=0;
++        gbSaveGameArray[row]=(flags&4)!=0;
++        const bool reject=!gfSaveGame && !gbSaveGameArray[row];
++        const bool edit=gfSaveGame && row!=8;
++        selectionButton=-2;
++        SetSelection(static_cast<UINT8>(row));
++        check(gbSelectedSaveLocation==(reject ? 8 : row),"selection with active field");
++        check(bool(gfUserInTextInputMode)==(reject || edit) && bool(TextInputMode())==(reject || edit) &&
++              GetActiveFieldID()==(reject || edit ? 1 : -1),"field after selection");
++        check(gzGameDescTextField[0]==(edit ? 0 : L'Y'),"active selection text");
++        for (int v : {int(flags),int(gbSelectedSaveLocation),selectionButton,int(GetActiveFieldID()),int(gzGameDescTextField[0])}) record32(v);
++        DestroySaveLoadTextInputBoxes();
++    }
++    selectionHeaders();
++    selectionSwitch(8,true);
++    selectionSwitch(9,true);
++    MSYS_Shutdown();
++}
++
++
++#ifdef P710_RUST_SAVE
++unsigned selectionCalls=0,selectionOverride=3,selectionAction=0;
++extern "C" uint32_t __real_ja2_save_select(int32_t,uint8_t,uint8_t,uint8_t);
++extern "C" uint32_t __wrap_ja2_save_select(int32_t current,uint8_t row,uint8_t saving,uint8_t occupied) {
++    ++selectionCalls;
++    const auto action=__real_ja2_save_select(current,row,saving,occupied);
++    selectionAction=action;
++    return selectionOverride==3 ? action : selectionOverride;
++}
++void selectionDispatch() {
++    selectionProbe=true;
++    guiSlgSaveLoadBtn=43;
++    gfSaveLoadScreenExit=TRUE;
++    VAL_SLOT_START=19;
++    for (unsigned flags=0;flags<8;++flags) {
++        for (unsigned action : {3u,0u,1u,2u}) {
++            selectionOverride=action;
++            const int previous=(flags&1) ? 8 : 9;
++            gbSelectedSaveLocation=previous;
++            gfSaveGame=(flags&2)!=0;
++            gbSaveGameArray[27]=(flags&4)!=0;
++            gzGameDescTextField[0]=L'R';
++            selectionButton=-2;
++            gfRedrawSaveLoadScreen=FALSE;
++            const auto before=selectionCalls;
++            SetSelection(8);
++            const unsigned expected=action!=3 ? action : gfSaveGame ? (previous==8 ? 1 : 2) : (flags&4 ? 1 : 0);
++            check(selectionCalls==before+1,"selection dispatch");
++            check(gbSelectedSaveLocation==(expected ? 8 : previous) && bool(gfRedrawSaveLoadScreen)==bool(expected),
++                  "selection result applied");
++            check(selectionButton==(expected==2 ? 8 : expected ? previous : -2),"button ordering applied");
++            check(gzGameDescTextField[0]==(expected==2 ? 0 : L'R'),"selection edit applied");
++        }
++    }
++    check(MSYS_Init(),"selection dispatch mouse setup");
++    selectionHeaders();
++    for (unsigned action : {3u,1u}) {
++        const auto before=selectionCalls;
++        selectionOverride=action;
++        selectionSwitch(8,action==3);
++        check(selectionCalls==before+1 && selectionAction==2,"edit dispatch before override");
++    }
++    MSYS_Shutdown();
+ }
+ #endif
+ 
+@@ -2542,6 +2733,22 @@
+                     std::cout << "PASS: " << checks << " layout checks digest=0x" << std::hex << digest << "\n";
+                 return std::cout ? 0 : 1;
+             }
++#ifdef P710_RUST_SAVE
++            if (argc == 2 && !std::strcmp(argv[1], "--slot-selection-dispatch")) {
++                selectionDispatch();
++                cleanup();
++                std::cout << "PASS: " << checks << " selection dispatch checks\n";
++                return std::cout ? 0 : 1;
++            }
++#endif
++            recording = argc == 2 && !std::strcmp(argv[1], "--slot-selection-record");
++            if (recording || (argc == 2 && !std::strcmp(argv[1], "--slot-selection"))) {
++                selectionMatrix();
++                cleanup();
++                if (!recording)
++                    std::cout << "PASS: " << checks << " selection checks digest=0x" << std::hex << digest << "\n";
++                return std::cout ? 0 : 1;
++            }
+             recording = argc == 2 && !std::strcmp(argv[1], "--ledger-record");
+             if (recording || (argc == 2 && !std::strcmp(argv[1], "--ledger"))) {
+                 ledgerMatrix();

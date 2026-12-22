@@ -1,0 +1,389 @@
+diff --git a/Strategic/Map Screen Interface.cpp b/Strategic/Map Screen Interface.cpp
+--- a/Strategic/Map Screen Interface.cpp
++++ b/Strategic/Map Screen Interface.cpp
+@@ -60,6 +60,10 @@
+ #include "BufferMan.h"
+ 
+ #include <new>
++#include "MapLBERollback.h"
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++#endif
+ 
+ //forward declarations of common classes to eliminate includes
+ class OBJECTTYPE;
+@@ -7106,113 +7110,111 @@
+ 
+ 
+ 
++namespace {
++enum class LeaveField : UINT8 { Presence = 1, Count, Owner };
++enum class LeaveAction : UINT8 { Reject, Skip, ReadCount, ReadItems, StoreOwner };
++
++LeaveAction DecideLeaveField(LeaveField field, UINT32 value)
++{
++	static_assert(NUM_PROFILES == 255 && NUM_LEAVE_LIST_SLOTS == 260);
++	using Action = LeaveAction;
++	Action native = Action::Reject;
++	switch (field)
++	{
++		case LeaveField::Presence:
++			if (value == FALSE) native = Action::Skip;
++			if (value == TRUE) native = Action::ReadCount;
++			break;
++		case LeaveField::Count:
++			if (value > 0 && value <= 1000) native = Action::ReadItems;
++			break;
++		case LeaveField::Owner:
++			if (value < NUM_PROFILES) native = Action::StoreOwner;
++			break;
++	}
++#ifdef P710_RUST_SAVE
++	const auto result = static_cast<Action>(ja2_save_leave_action(static_cast<UINT8>(field), value));
++	return result == native ? result : native;
++#else
++	return native;
++#endif
++}
++
++struct PendingLeaveList {
++	MERC_LEAVE_ITEM* heads[NUM_LEAVE_LIST_SLOTS] = {};
++	UINT32 owners[NUM_LEAVE_LIST_SLOTS];
++
++	~PendingLeaveList()
++	{
++		for (auto head : heads)
++			while (head)
++			{
++				auto* next = head->pNext;
++				delete head;
++				head = next;
++			}
++	}
++
++	bool read(CHAR8** buffer)
++	{
++		for (auto& head : heads)
++		{
++			BOOLEAN present = FALSE;
++			if (!LoadDataFromBuffer(&present, *buffer, sizeof(present), "Leave List Node Exists")) return false;
++			const auto action = DecideLeaveField(LeaveField::Presence, present);
++			if (action == LeaveAction::Skip) continue;
++			if (action != LeaveAction::ReadCount) return false;
++
++			UINT32 count = 0;
++			if (!LoadDataFromBuffer(&count, *buffer, sizeof(count), "Leave List Item Count") ||
++				DecideLeaveField(LeaveField::Count, count) != LeaveAction::ReadItems) return false;
++			auto** link = &head;
++			for (UINT32 i = 0; i < count; ++i)
++			{
++				// Own the node even if an allocation inside Load throws.
++				*link = new (std::nothrow) MERC_LEAVE_ITEM;
++				if (!*link) return false;
++				(*link)->pNext = nullptr;
++				if (!(*link)->Load(buffer)) return false;
++				link = &(*link)->pNext;
++			}
++		}
++		for (auto& owner : owners)
++			if (!LoadDataFromBuffer(&owner, *buffer, sizeof(owner), "Leave List Owner Profile Id") ||
++				DecideLeaveField(LeaveField::Owner, owner) != LeaveAction::StoreOwner) return false;
++		return true;
++	}
++};
++}
++
+ BOOLEAN LoadLeaveItemList(CHAR8** ppBuffer)
+ {
+-	MERC_LEAVE_ITEM* loadedHeads[NUM_LEAVE_LIST_SLOTS] = {};
+-	UINT32 loadedOwners[NUM_LEAVE_LIST_SLOTS];
+-
+-	for ( INT32 iCounter = 0; iCounter < NUM_LEAVE_LIST_SLOTS; ++iCounter )
+-	{
+-		loadedOwners[iCounter] = NO_PROFILE;
+-	}
+-
+-	auto clearLoaded = [&loadedHeads]()
+-	{
+-		for ( INT32 iCounter = 0; iCounter < NUM_LEAVE_LIST_SLOTS; ++iCounter )
+-		{
+-			MERC_LEAVE_ITEM* pCurrent = loadedHeads[iCounter];
+-			while ( pCurrent != NULL )
+-			{
+-				MERC_LEAVE_ITEM* pNext = pCurrent->pNext;
+-				delete pCurrent;
+-				pCurrent = pNext;
+-			}
+-			loadedHeads[iCounter] = NULL;
+-		}
+-	};
+-
+-	if ( ppBuffer == NULL || *ppBuffer == NULL )
++	if (!ppBuffer || !*ppBuffer || gfBufferLoadFailed) return FALSE;
++
++	// Individual objects append to LBEArray before later slots and owners
++	// have been checked. Keep their registrations only with the whole list.
++	MapLBERollback rollback;
++	PendingLeaveList loaded;
++	try
++	{
++		if (!loaded.read(ppBuffer) || gfBufferLoadFailed) return FALSE;
++	}
++	catch (const std::bad_alloc&)
+ 	{
+ 		return FALSE;
+ 	}
+-
+-	for ( INT32 iCounter = 0; iCounter < NUM_LEAVE_LIST_SLOTS; ++iCounter )
+-	{
+-		BOOLEAN fNodeExists = FALSE;
+-		if ( !LoadDataFromBuffer(&fNodeExists, *ppBuffer, sizeof(BOOLEAN), "Leave List Node Exists") ||
+-			(fNodeExists != FALSE && fNodeExists != TRUE) )
+-		{
+-			clearLoaded();
+-			return FALSE;
+-		}
+-
+-		if ( fNodeExists == FALSE )
+-		{
+-			continue;
+-		}
+-
+-		UINT32 uiCount = 0;
+-		if ( !LoadDataFromBuffer(&uiCount, *ppBuffer, sizeof(UINT32), "Leave List Item Count") ||
+-			uiCount == 0 || uiCount > 1000 )
+-		{
+-			clearLoaded();
+-			return FALSE;
+-		}
+-
+-		MERC_LEAVE_ITEM* pTail = NULL;
+-		for ( UINT32 uiSubItem = 0; uiSubItem < uiCount; ++uiSubItem )
+-		{
+-			MERC_LEAVE_ITEM* pItem = new (std::nothrow) MERC_LEAVE_ITEM;
+-			if ( pItem == NULL )
+-			{
+-				clearLoaded();
+-				return FALSE;
+-			}
+-
+-			pItem->pNext = NULL;
+-			if ( !pItem->Load(ppBuffer) )
+-			{
+-				delete pItem;
+-				clearLoaded();
+-				return FALSE;
+-			}
+-
+-			if ( pTail == NULL )
+-			{
+-				loadedHeads[iCounter] = pItem;
+-			}
+-			else
+-			{
+-				pTail->pNext = pItem;
+-			}
+-			pTail = pItem;
+-		}
+-	}
+-
+-	for ( INT32 iCounter = 0; iCounter < NUM_LEAVE_LIST_SLOTS; ++iCounter )
+-	{
+-		if ( !LoadDataFromBuffer(&loadedOwners[iCounter], *ppBuffer, sizeof(UINT32), "Leave List Owner Profile Id") ||
+-			loadedOwners[iCounter] >= NUM_PROFILES )
+-		{
+-			clearLoaded();
+-			return FALSE;
+-		}
+-	}
+-
+-
+ 
+ 	ShutDownLeaveList();
+ 	InitLeaveList();
+-	for ( INT32 iCounter = 0; iCounter < NUM_LEAVE_LIST_SLOTS; ++iCounter )
+-	{
+-		gpLeaveListHead[iCounter] = loadedHeads[iCounter];
+-		loadedHeads[iCounter] = NULL;
+-		guiLeaveListOwnerProfileId[iCounter] = loadedOwners[iCounter];
+-	}
+-
++	for (INT32 i = 0; i < NUM_LEAVE_LIST_SLOTS; ++i)
++	{
++		gpLeaveListHead[i] = loaded.heads[i];
++		loaded.heads[i] = nullptr;
++		guiLeaveListOwnerProfileId[i] = loaded.owners[i];
++	}
++	rollback.committed = true;
+ 	return TRUE;
+ }
+-
+ 
+ void TurnOnSectorLocator( UINT8 ubProfileID )
+ {
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -396,6 +396,7 @@
+                           "${P710_ENGINE_ROOT}/TacticalAI/NPC.cpp"
+                           "${P710_ENGINE_ROOT}/TileEngine/SmokeEffects.cpp"
+                           "${P710_ENGINE_ROOT}/TileEngine/LightEffects.cpp"
++                          "${P710_ENGINE_ROOT}/Strategic/Map Screen Interface.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Map Screen Interface Map Inventory.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Map Screen Interface Bottom.cpp")
+     set_property(SOURCE "${source}" APPEND PROPERTY COMPILE_DEFINITIONS
+@@ -1823,6 +1824,9 @@
+   add_test(NAME save.patrol_dispatch COMMAND p710_native_militia_movement_save_tests --patrol-dispatch)
+ endif()
+ add_test(NAME saves.original_leave_item_lifecycle COMMAND p710_native_leave_item_save_tests)
++add_test(NAME save.leave_replace_matrix COMMAND p710_native_leave_item_save_tests --leave-replace)
++target_link_options(p710_native_leave_item_save_tests PRIVATE
++  "LINKER:--wrap=_ZnwmRKSt9nothrow_t" "LINKER:--wrap=_ZN15MERC_LEAVE_ITEM4LoadEPPc")
+ add_test(NAME save.delivery_span_matrix COMMAND p710_native_leave_item_save_tests --delivery-span)
+ add_test(NAME save.postal_span_matrix COMMAND p710_native_leave_item_save_tests --postal-span)
+ target_link_options(p710_native_leave_item_save_tests PRIVATE "LINKER:--wrap=_Z9FileWritejPKvjPj")
+@@ -1830,6 +1834,8 @@
+   add_dependencies(p710_native_leave_item_save_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_leave_item_save_tests PRIVATE P710_RUST_SAVE)
+   target_link_options(p710_native_leave_item_save_tests PRIVATE "LINKER:--wrap=ja2_save_delivery_span_187")
++  target_link_options(p710_native_leave_item_save_tests PRIVATE "LINKER:--wrap=ja2_save_leave_action")
++  add_test(NAME save.leave_replace_dispatch COMMAND p710_native_leave_item_save_tests --leave-replace-dispatch)
+   add_test(NAME save.delivery_span_dispatch COMMAND p710_native_leave_item_save_tests --delivery-span-dispatch)
+   target_link_options(p710_native_leave_item_save_tests PRIVATE "LINKER:--wrap=ja2_save_postal_span_187")
+   add_test(NAME save.postal_span_dispatch COMMAND p710_native_leave_item_save_tests --postal-span-dispatch)
+diff --git a/tests/native-core/native_leave_item_save_tests.cpp b/tests/native-core/native_leave_item_save_tests.cpp
+--- a/tests/native-core/native_leave_item_save_tests.cpp
++++ b/tests/native-core/native_leave_item_save_tests.cpp
+@@ -562,8 +562,132 @@
+ }
+ }
+ 
++#include <new>
++extern int gLastLBEUniqueID;
++namespace {
++unsigned failNode, throwAfterLoad;
++#ifdef P710_RUST_SAVE
++unsigned leaveFault, leaveCalls;
++bool observeLeave;
++#endif
++}
++extern "C" void* __real__ZnwmRKSt9nothrow_t(size_t, const std::nothrow_t&) noexcept;
++extern "C" void* __wrap__ZnwmRKSt9nothrow_t(size_t n, const std::nothrow_t& tag) noexcept {
++    if (failNode && n == sizeof(MERC_LEAVE_ITEM) && !--failNode) return nullptr;
++    return __real__ZnwmRKSt9nothrow_t(n, tag);
++}
++extern "C" BOOLEAN __real__ZN15MERC_LEAVE_ITEM4LoadEPPc(MERC_LEAVE_ITEM*, CHAR8**);
++extern "C" BOOLEAN __wrap__ZN15MERC_LEAVE_ITEM4LoadEPPc(MERC_LEAVE_ITEM* item, CHAR8** buffer) {
++    const auto ok = __real__ZN15MERC_LEAVE_ITEM4LoadEPPc(item, buffer);
++    if (ok && throwAfterLoad && !--throwAfterLoad) throw std::bad_alloc();
++    return ok;
++}
++#ifdef P710_RUST_SAVE
++extern "C" decltype(ja2_save_leave_action) __real_ja2_save_leave_action;
++extern "C" UINT8 __wrap_ja2_save_leave_action(UINT8 field, UINT32 value) {
++    const auto actual = __real_ja2_save_leave_action(field, value);
++    if (!observeLeave) return actual;
++    const unsigned expected = field == 1 ? (value <= 1 ? value + 1 : 0) :
++        field == 2 ? (value && value <= 1000 ? 3 : 0) : field == 3 && value < 255 ? 4 : 0;
++    check(field >= 1 && field <= 3 && actual == expected, "leave field decision");
++    ++leaveCalls;
++    switch (leaveFault) {
++        case 1: return actual ? 0 : field == 1 ? 2 : field == 2 ? 3 : 4;
++        case 2: return actual == 1 ? 2 : 1;
++        case 3: return 255;
++        default: return actual;
++    }
++}
++#endif
++namespace {
++void leaveCase(unsigned limit, unsigned change, UINT32 value, UINT32 id = 72) {
++    auto first = deliveryBag(), last = first;
++    put(first, 73, id);
++    put(last, 73, id + 1);
++    auto block = table();
++    occupied(block, 259, last, 1);
++    occupied(block, 0, first, 1);
++    check(block.size() == 1722 && limit <= block.size(), "leave size");
++    publishSentinelState();
++    auto* prior = gpLeaveListHead[0];
++    LBEArray.emplace_back();
++    auto* saved = &LBEArray.back();
++    saved->uniqueID = 19;
++    gLastLBEUniqueID = 20;
++    for (unsigned pass = 0; pass < 2; ++pass) {
++        auto bytes = block;
++        if (!pass) {
++            if (change == 1) bytes[470] = UINT8(value);
++            if (change == 2) put(bytes, 471, value);
++            if (change == 3) put(bytes, 1718, value);
++            if (change == 4) failNode = value;
++            if (change == 5) throwAfterLoad = value;
++            bytes.resize(limit);
++        }
++        size_t used = 0;
++#ifdef P710_RUST_SAVE
++        leaveCalls = 0;
++        observeLeave = true;
++#endif
++        const bool ok = load(bytes, used);
++#ifdef P710_RUST_SAVE
++        observeLeave = false;
++#endif
++        check(!failNode && !throwAfterLoad && !LBEArray.empty() && &LBEArray.front() == saved &&
++              saved->uniqueID == 19, "leave existing bag");
++        if (!ok) {
++            check(!pass && sentinelStateIsPublished() && prior == gpLeaveListHead[0], "leave old list");
++            check(LBEArray.size() == 1 && gLastLBEUniqueID == 20, "leave bag rollback");
++        } else {
++            check(gpLeaveListHead[0] && gpLeaveListHead[259] && !gpLeaveListHead[0]->pNext &&
++                  !gpLeaveListHead[259]->pNext && used == 1722 && !gfBufferLoadFailed, "leave new list");
++            check(LBEArray.size() == 3 && (++LBEArray.begin())->uniqueID == int(id) &&
++                  LBEArray.back().uniqueID == int(id + 1) && gLastLBEUniqueID == int(id + 2), "leave bags");
++            check(guiLeaveListOwnerProfileId[259] == (!pass && change == 3 ? value : NO_PROFILE),
++                  "leave last owner");
++#ifdef P710_RUST_SAVE
++            check(leaveCalls == 522, "leave decision count");
++#endif
++        }
++        if (failures) std::exit(1);
++        if (!pass && record) {
++            const UINT32 fields[] = {UINT32(ok), UINT32(gfBufferLoadFailed), UINT32(used),
++                UINT32(LBEArray.size()), UINT32(gLastLBEUniqueID), guiLeaveListOwnerProfileId[259]};
++            check(std::fwrite(fields, 4, 6, stdout) == 6, "leave record");
++        }
++        if (ok) break;
++    }
++    resetState();
++    LBEArray.clear();
++    gLastLBEUniqueID = 0;
++}
++void leaveMatrix() {
++    setupDeliverySpan();
++    leaveCase(1722, 0, 0);
++    for (unsigned n : {1u, 2u}) leaveCase(1722, 4, n);
++    for (unsigned n = 1; n <= 255; ++n) leaveCase(1722, 1, n);
++    for (UINT32 n : {0u, 1u, 1001u, 65536u, UINT32_MAX}) leaveCase(1722, 2, n);
++    for (unsigned n = 0; n <= 256; ++n) leaveCase(1722, 3, n);
++    for (UINT32 n : {65535u, 65536u, UINT32_MAX}) leaveCase(1722, 3, n);
++    for (unsigned n = 0; n < 1722; ++n) leaveCase(n, 0, 0);
++    if (!record) for (unsigned n : {1u, 2u}) leaveCase(1722, 5, n);
++}
++}
+ int main(int argc, char** argv)
+ {
++    record = argc == 2 && !std::strcmp(argv[1], "--leave-replace-record");
++    if (record || (argc == 2 && !std::strcmp(argv[1], "--leave-replace"))) {
++        leaveMatrix();
++        if (!record) std::puts("PASS: leave list and bag replacements");
++        return failures || std::ferror(stdout) ? 1 : 0;
++    }
++#ifdef P710_RUST_SAVE
++    if (argc == 2 && !std::strcmp(argv[1], "--leave-replace-dispatch")) {
++        for (leaveFault = 1; leaveFault <= 3; ++leaveFault) leaveMatrix();
++        std::puts("PASS: leave field substitutions and retries");
++        return failures ? 1 : 0;
++    }
++#endif
+ #ifdef P710_RUST_SAVE
+     if (argc == 2 && !std::strcmp(argv[1], "--postal-span-dispatch")) {
+         for (postalFault = 1; postalFault <= 3; ++postalFault) { postalMatrix(); postalLifecycle(); }

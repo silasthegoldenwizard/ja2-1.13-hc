@@ -1,0 +1,632 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -6904,6 +6904,7 @@
+ 
+ #include "SaveStrategicSections.inc"
+ #include "SaveDeliverySteps.inc"
++#include "SaveCampaignBlocks.inc"
+ 
+ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ {
+@@ -7834,206 +7835,9 @@
+ #endif
+ 
+ 
+-	if( guiCurrentSaveGameVersion >= 113 )
+-	{
+-		ReportLoadProgress( L"Load New Mercs Profiles...", 1 );
+-
+-		LoadNewMercsFromSavedGame(&fileBuffer);
+-		if ( gfBufferLoadFailed )
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadNewMercsFromSavedGame failed"));
+-			saveInput.FreeBuffer();
+-			return(FALSE);
+-		}
+-		#ifdef JA2BETAVERSION
+-			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Load Mercs Profiles");
+-		#endif
+-	}
+-	
+-	
+-	// Flugente: we don't need this data anymore, but need to account for older save files
+-	if ( guiCurrentSaveGameVersion >= 113 && guiCurrentSaveGameVersion < PROFILETYPE_STORED )
+-	{
+-		ReportLoadProgress( L"Load New System Mercs Profiles...", 1 );
+-
+-		LoadNewSystemMercsFromSaveGame(&fileBuffer);
+-		if ( gfBufferLoadFailed )
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadNewSystemMercsFromSaveGame failed"));
+-			saveInput.FreeBuffer();
+-			return(FALSE);
+-		}
+-		#ifdef JA2BETAVERSION
+-			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Load New System Mercs Profiles");
+-		#endif
+-	}
+-
+-	ReportLoadProgress( L"Final Checks...", 1 );
+-
+-	if( guiCurrentSaveGameVersion >= 114 )
+-	{
+-		ReportLoadProgress( L"Lua Global System...", 1 );	
+-	
+-		LoadLuaGlobalFromSavedGame(&fileBuffer);
+-		if ( gfBufferLoadFailed )
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadLuaGlobalFromSavedGame failed"));
+-			saveInput.FreeBuffer();
+-			return(FALSE);
+-		}
+-		#ifdef JA2BETAVERSION
+-			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Lua Global System");
+-		#endif
+-	}
+-
+-#if LOADSAVEGAME_LOGTIME
+-	TimingLog("LoadLuaGlobalFromLoadGameFile", 6);
+-#endif
+-	
+-	if( guiCurrentSaveGameVersion >= VEHICLES_DATATYPE_CHANGE && guiCurrentSaveGameVersion < NO_VEHICLE_SAVE)
+-	{
+-		ReportLoadProgress( L"Load New Vehicles...", 1 );
+-
+-		if ( !LoadNewVehiclesFromSaveGame(&fileBuffer) || gfBufferLoadFailed )
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadNewVehiclesFromSaveGame failed"));
+-			saveInput.FreeBuffer();
+-			return(FALSE);
+-		}
+-		#ifdef JA2BETAVERSION
+-			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "New Vehicles");
+-		#endif
+-	}
+-
+-
+-	
+-	if( guiCurrentSaveGameVersion >= NEW_SAVE_GAME_GENERAL_SAVE_INFO_DATA)
+-	{
+-		ReportLoadProgress( L"Load Save Data...", 1 );
+-
+-		LoadDataSaveFromSavedGame(&fileBuffer);
+-		if ( gfBufferLoadFailed )
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadDataSaveFromSavedGame failed"));
+-			saveInput.FreeBuffer();
+-			return(FALSE);
+-		}
+-		#ifdef JA2BETAVERSION
+-			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Load Save Data");
+-		#endif
+-	}
+-	
+-	if( guiCurrentSaveGameVersion >= NEW_EMAIL_SAVE_GAME)
+-	{
+-		ReportLoadProgress( L"Load New Email Data...", 1 );
+-
+-		LoadNewEmailDataFromSavedGame(&fileBuffer);
+-		if ( gfBufferLoadFailed )
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadNewEmailDataFromSavedGame failed"));
+-			saveInput.FreeBuffer();
+-			return(FALSE);
+-		}
+-		#ifdef JA2BETAVERSION
+-			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Load New Email Data");
+-		#endif
+-	}
+-
+-	if( guiCurrentSaveGameVersion >= HIDDENTOWN_DATATYPE_CHANGE)
+-	{
+-		ReportLoadProgress( L"Load Hidden Towns...", 1 );
+-
+-		LoadHiddenTownFromSavedGame(&fileBuffer);
+-		if ( gfBufferLoadFailed )
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadHiddenTownFromSavedGame failed"));
+-			saveInput.FreeBuffer();
+-			return(FALSE);
+-		}
+-		#ifdef JA2BETAVERSION
+-			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Load Hidden Towns");
+-		#endif
+-	}
+-
+-	if( guiCurrentSaveGameVersion > ENCYCLOPEDIA_SAVEGAME_CHANGE)
+-	{
+-		ReportLoadProgress( L"Load Briefing Room...", 1 );
+-
+-		LoadBriefingRoomFromSavedGame(&fileBuffer);
+-		if ( gfBufferLoadFailed )
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadBriefingRoomFromSavedGame failed"));
+-			saveInput.FreeBuffer();
+-			return(FALSE);
+-		}
+-		#ifdef JA2BETAVERSION
+-			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Briefing Room");
+-		#endif
+-	}
+-
+-	if ( guiCurrentSaveGameVersion >= ENCYCLOPEDIA_ITEM_VISIBILITY )
+-	{
+-		// no progress bar change, loads these 16k way to fast to even notice
+-		LoadEncyclopediaItemVisibility(&fileBuffer);
+-		if ( gfBufferLoadFailed )
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadEncyclopediaItemVisibility failed"));
+-			saveInput.FreeBuffer();
+-			return(FALSE);
+-		}
+-		#ifdef JA2BETAVERSION
+-			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Encyclopedia item visibility");
+-		#endif
+-	}
+-#ifdef ENCYCLOPEDIA_WORKS
+-	else
+-		EncyclopediaInitItemsVisibility();
+-#endif
+-
+-	if( guiCurrentSaveGameVersion >= CAMPAIGNSTATS )
+-	{
+-		ReportLoadProgress( L"Load Campaign Stats...", 1 );
+-
+-		gCampaignStats.Load(&fileBuffer);
+-		if ( gfBufferLoadFailed )
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("gCampaignStats.Load failed"));
+-			saveInput.FreeBuffer();
+-			return(FALSE);
+-		}
+-		#ifdef JA2BETAVERSION
+-			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Campaign Stats");
+-		#endif
+-
+-		// we also have to load the currently active incident
+-		gCurrentIncident.Load(&fileBuffer);
+-		if ( gfBufferLoadFailed )
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("gCurrentIncident.Load failed"));
+-			saveInput.FreeBuffer();
+-			return(FALSE);
+-		}
+-		#ifdef JA2BETAVERSION
+-			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Current Incident");
+-		#endif
+-	}
+-
+-	if ( guiCurrentSaveGameVersion >= DYNAMIC_DIALOGUE )
+-	{
+-		ReportLoadProgress( L"Load Dynamic Dialogue...", 1 );
+-
+-		LoadDynamicDialogue(&fileBuffer);
+-		if ( gfBufferLoadFailed )
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadDynamicDialogue failed"));
+-			saveInput.FreeBuffer();
+-			return(FALSE);
+-		}
+-		#ifdef JA2BETAVERSION
+-			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Dynamic Dialogue");
+-		#endif
+-	}
+-		
++	UINT16 campaignFallbacks;
++	if (!ReadCampaignBlocks(fileBuffer, saveInput, campaignFallbacks)) return FALSE;
++
+ 	ReportLoadProgress( L"Load PMC data ...", 1 );
+ 
+ 	LoadPMC(&fileBuffer);
+diff --git a/Ja2/SaveCampaignBlocks.inc b/Ja2/SaveCampaignBlocks.inc
+new file mode 100644
+--- /dev/null
++++ b/Ja2/SaveCampaignBlocks.inc
+@@ -0,0 +1,218 @@
++// Decide before each progress callback. The current incident belongs to
++// the statistics block and must not consult the version a second time.
++template<class Input>
++static BOOLEAN ReadCampaignBlocks(CHAR8*& fileBuffer, Input& saveInput, UINT16& fallbacks)
++{
++	enum class Block : UINT8 { Profiles = 1, LegacyTypes, Lua, LegacyVehicles, Data, Email,
++	                           HiddenTowns, Briefing, Visibility, Statistics, Dialogue };
++	fallbacks = 0;
++	auto present = [&]([[maybe_unused]] Block block, UINT32 first, UINT32 last = UINT32_MAX) {
++		const UINT32 version = guiCurrentSaveGameVersion;
++#ifdef P710_RUST_SAVE
++		const auto id = static_cast<UINT8>(block);
++		const auto action = ja2_save_campaign_block(id, version);
++		if (action == 1 && version >= first && version <= last) return true;
++		if (action == 0 && (version < first || version > last)) return false;
++		fallbacks |= 1u << (id - 1);
++#endif
++		return version >= first && version <= last;
++	};
++
++	if (present(Block::Profiles, 113))
++	{
++		ReportLoadProgress( L"Load New Mercs Profiles...", 1 );
++
++		LoadNewMercsFromSavedGame(&fileBuffer);
++		if ( gfBufferLoadFailed )
++		{
++			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadNewMercsFromSavedGame failed"));
++			saveInput.FreeBuffer();
++			return(FALSE);
++		}
++		#ifdef JA2BETAVERSION
++			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Load Mercs Profiles");
++		#endif
++	}
++
++	// Flugente: we don't need this data anymore, but need to account for older save files
++	if (present(Block::LegacyTypes, 113, PROFILETYPE_STORED - 1))
++	{
++		ReportLoadProgress( L"Load New System Mercs Profiles...", 1 );
++
++		LoadNewSystemMercsFromSaveGame(&fileBuffer);
++		if ( gfBufferLoadFailed )
++		{
++			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadNewSystemMercsFromSaveGame failed"));
++			saveInput.FreeBuffer();
++			return(FALSE);
++		}
++		#ifdef JA2BETAVERSION
++			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Load New System Mercs Profiles");
++		#endif
++	}
++
++	ReportLoadProgress( L"Final Checks...", 1 );
++
++	if (present(Block::Lua, 114))
++	{
++		ReportLoadProgress( L"Lua Global System...", 1 );
++
++		LoadLuaGlobalFromSavedGame(&fileBuffer);
++		if ( gfBufferLoadFailed )
++		{
++			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadLuaGlobalFromSavedGame failed"));
++			saveInput.FreeBuffer();
++			return(FALSE);
++		}
++		#ifdef JA2BETAVERSION
++			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Lua Global System");
++		#endif
++	}
++
++#if LOADSAVEGAME_LOGTIME
++	TimingLog("LoadLuaGlobalFromLoadGameFile", 6);
++#endif
++
++	if (present(Block::LegacyVehicles, VEHICLES_DATATYPE_CHANGE, NO_VEHICLE_SAVE - 1))
++	{
++		ReportLoadProgress( L"Load New Vehicles...", 1 );
++
++		if ( !LoadNewVehiclesFromSaveGame(&fileBuffer) || gfBufferLoadFailed )
++		{
++			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadNewVehiclesFromSaveGame failed"));
++			saveInput.FreeBuffer();
++			return(FALSE);
++		}
++		#ifdef JA2BETAVERSION
++			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "New Vehicles");
++		#endif
++	}
++
++	if (present(Block::Data, NEW_SAVE_GAME_GENERAL_SAVE_INFO_DATA))
++	{
++		ReportLoadProgress( L"Load Save Data...", 1 );
++
++		LoadDataSaveFromSavedGame(&fileBuffer);
++		if ( gfBufferLoadFailed )
++		{
++			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadDataSaveFromSavedGame failed"));
++			saveInput.FreeBuffer();
++			return(FALSE);
++		}
++		#ifdef JA2BETAVERSION
++			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Load Save Data");
++		#endif
++	}
++
++	if (present(Block::Email, NEW_EMAIL_SAVE_GAME))
++	{
++		ReportLoadProgress( L"Load New Email Data...", 1 );
++
++		LoadNewEmailDataFromSavedGame(&fileBuffer);
++		if ( gfBufferLoadFailed )
++		{
++			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadNewEmailDataFromSavedGame failed"));
++			saveInput.FreeBuffer();
++			return(FALSE);
++		}
++		#ifdef JA2BETAVERSION
++			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Load New Email Data");
++		#endif
++	}
++
++	if (present(Block::HiddenTowns, HIDDENTOWN_DATATYPE_CHANGE))
++	{
++		ReportLoadProgress( L"Load Hidden Towns...", 1 );
++
++		LoadHiddenTownFromSavedGame(&fileBuffer);
++		if ( gfBufferLoadFailed )
++		{
++			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadHiddenTownFromSavedGame failed"));
++			saveInput.FreeBuffer();
++			return(FALSE);
++		}
++		#ifdef JA2BETAVERSION
++			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Load Hidden Towns");
++		#endif
++	}
++
++	if (present(Block::Briefing, ENCYCLOPEDIA_SAVEGAME_CHANGE + 1))
++	{
++		ReportLoadProgress( L"Load Briefing Room...", 1 );
++
++		LoadBriefingRoomFromSavedGame(&fileBuffer);
++		if ( gfBufferLoadFailed )
++		{
++			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadBriefingRoomFromSavedGame failed"));
++			saveInput.FreeBuffer();
++			return(FALSE);
++		}
++		#ifdef JA2BETAVERSION
++			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Briefing Room");
++		#endif
++	}
++
++	if (present(Block::Visibility, ENCYCLOPEDIA_ITEM_VISIBILITY))
++	{
++		// no progress bar change, loads these 16k way to fast to even notice
++		LoadEncyclopediaItemVisibility(&fileBuffer);
++		if ( gfBufferLoadFailed )
++		{
++			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadEncyclopediaItemVisibility failed"));
++			saveInput.FreeBuffer();
++			return(FALSE);
++		}
++		#ifdef JA2BETAVERSION
++			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Encyclopedia item visibility");
++		#endif
++	}
++#ifdef ENCYCLOPEDIA_WORKS
++	else
++		EncyclopediaInitItemsVisibility();
++#endif
++
++	if (present(Block::Statistics, CAMPAIGNSTATS))
++	{
++		ReportLoadProgress( L"Load Campaign Stats...", 1 );
++
++		gCampaignStats.Load(&fileBuffer);
++		if ( gfBufferLoadFailed )
++		{
++			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("gCampaignStats.Load failed"));
++			saveInput.FreeBuffer();
++			return(FALSE);
++		}
++		#ifdef JA2BETAVERSION
++			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Campaign Stats");
++		#endif
++
++		// we also have to load the currently active incident
++		gCurrentIncident.Load(&fileBuffer);
++		if ( gfBufferLoadFailed )
++		{
++			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("gCurrentIncident.Load failed"));
++			saveInput.FreeBuffer();
++			return(FALSE);
++		}
++		#ifdef JA2BETAVERSION
++			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Current Incident");
++		#endif
++	}
++
++	if (present(Block::Dialogue, DYNAMIC_DIALOGUE))
++	{
++		ReportLoadProgress( L"Load Dynamic Dialogue...", 1 );
++
++		LoadDynamicDialogue(&fileBuffer);
++		if ( gfBufferLoadFailed )
++		{
++			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadDynamicDialogue failed"));
++			saveInput.FreeBuffer();
++			return(FALSE);
++		}
++		#ifdef JA2BETAVERSION
++			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Dynamic Dialogue");
++		#endif
++	}
++	return TRUE;
++}
+diff --git a/tests/native-core/check_save_load_failure_propagation.py b/tests/native-core/check_save_load_failure_propagation.py
+--- a/tests/native-core/check_save_load_failure_propagation.py
++++ b/tests/native-core/check_save_load_failure_propagation.py
+@@ -55,6 +55,7 @@
+     delivery = (root / "Ja2" / "SaveDeliverySteps.inc").read_text(encoding="latin-1")
+     delivery_call = ('if (!ReadDeliverySteps(fileBuffer, saveInput, SaveGameHeader.uiSavedGameVersion, '
+                      'deliveryFallbacks)) return FALSE;')
++    campaign = (root / "Ja2" / "SaveCampaignBlocks.inc").read_text(encoding="latin-1")
+     failures = []
+     for loader in loaders:
+         if loader in ("LoadVehicleMovementInfoFromSavedGame", "NewLoadVehicleMovementInfoFromSavedGame",
+@@ -62,6 +63,12 @@
+             call = (rf'if \( !{loader}\(&fileBuffer\) \|\| gfBufferLoadFailed \)'
+                     r'\s*\{[^{}]*saveInput\.FreeBuffer\(\);\s*return\(FALSE\);')
+             if delivery_call not in body or not re.search(call, delivery):
++                failures.append(loader)
++        elif loader == "LoadNewVehiclesFromSaveGame":
++            call = (rf'if \( !{loader}\(&fileBuffer\) \|\| gfBufferLoadFailed \)'
++                    r'\s*\{[^{}]*saveInput\.FreeBuffer\(\);\s*return\(FALSE\);')
++            if ('if (!ReadCampaignBlocks(fileBuffer, saveInput, campaignFallbacks)) return FALSE;' not in body
++                    or not re.search(call, campaign)):
+                 failures.append(loader)
+         elif loader in checked:
+             call = (rf'if \(!read\(Section::{checked[loader]}, \d+, Action::ReadChecked,\s*'
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -701,6 +701,19 @@
+   target_compile_definitions(p710_native_npc_script_save_tests PRIVATE P710_RUST_SAVE)
+   target_link_options(p710_native_npc_script_save_tests PRIVATE "LINKER:--wrap=ja2_save_expand_npc_script")
+   add_test(NAME save.scripts_dispatch COMMAND p710_native_npc_script_save_tests --scripts-dispatch)
++endif()
++
++add_executable(p710_native_campaign_save_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_campaign_save_tests.cpp")
++target_link_libraries(p710_native_campaign_save_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++add_test(NAME save.campaign_matrix COMMAND p710_native_campaign_save_tests --campaign)
++if(P710_RUST_SAVE)
++  add_dependencies(p710_native_campaign_save_tests p710_rust_save_header)
++  target_compile_definitions(p710_native_campaign_save_tests PRIVATE P710_RUST_SAVE)
++  target_link_options(p710_native_campaign_save_tests PRIVATE
++    "LINKER:--wrap=ja2_save_campaign_block")
++  add_test(NAME save.campaign_dispatch COMMAND p710_native_campaign_save_tests --campaign-dispatch)
+ endif()
+ 
+ add_executable(p710_native_delivery_save_tests
+diff --git a/tests/native-core/native_campaign_save_tests.cpp b/tests/native-core/native_campaign_save_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_campaign_save_tests.cpp
+@@ -0,0 +1,136 @@
++#include "types.h"
++#include "GameVersion.h"
++#include <cstdio>
++#include <cstdlib>
++#include <cwchar>
++#include <cstring>
++#include <vector>
++namespace {
++using Words=std::vector<UINT32>;
++Words actions;
++bool record;
++Words trace;
++unsigned cases,target,mode,changeAt,replacement;
++UINT32 guiCurrentSaveGameVersion;
++BOOLEAN gfBufferLoadFailed;
++struct Cleanup { void FreeBuffer(){actions.push_back(0);} };
++void check(bool valid,const char* why){
++    if(!valid){std::fprintf(stderr,"FAIL: campaign case %u: %s\n",cases,why);std::exit(1);}
++}
++void emit(const Words& data){
++    if(!record)trace.insert(trace.end(),data.begin(),data.end());
++    if(record && !data.empty())check(std::fwrite(data.data(),4,data.size(),stdout)==data.size(),"record");
++}
++BOOLEAN visit(unsigned id,CHAR8** buffer=nullptr){
++    check(!gfBufferLoadFailed,"no reader after failure");
++    unsigned error=id==target?mode:0;
++    actions.insert(actions.end(),{id,guiCurrentSaveGameVersion,error});
++    if(buffer)*buffer+=id;
++    if(id==changeAt)guiCurrentSaveGameVersion=replacement;
++    gfBufferLoadFailed=(error&2)!=0;
++    return !(error&1);
++}
++void ReportLoadProgress(const wchar_t* name,unsigned increment){
++    check(increment==1,"progress");
++    struct Label {unsigned id;const wchar_t* name;};
++    static constexpr Label labels[]={
++        {1,L"Load New Mercs Profiles..."},{3,L"Load New System Mercs Profiles..."},
++        {5,L"Final Checks..."},{6,L"Lua Global System..."},{8,L"Load New Vehicles..."},
++        {10,L"Load Save Data..."},{12,L"Load New Email Data..."},{14,L"Load Hidden Towns..."},
++        {16,L"Load Briefing Room..."},{19,L"Load Campaign Stats..."},{22,L"Load Dynamic Dialogue..."},
++        {24,L"Load PMC data ..."}};
++    for(auto label:labels)if(!std::wcscmp(label.name,name)){visit(label.id);return;}
++    check(false,"unknown progress");
++}
++BOOLEAN LoadNewMercsFromSavedGame(CHAR8** p){return visit(2,p);}
++BOOLEAN LoadNewSystemMercsFromSaveGame(CHAR8** p){return visit(4,p);}
++BOOLEAN LoadLuaGlobalFromSavedGame(CHAR8** p){return visit(7,p);}
++BOOLEAN LoadNewVehiclesFromSaveGame(CHAR8** p){return visit(9,p);}
++BOOLEAN LoadDataSaveFromSavedGame(CHAR8** p){return visit(11,p);}
++BOOLEAN LoadNewEmailDataFromSavedGame(CHAR8** p){return visit(13,p);}
++BOOLEAN LoadHiddenTownFromSavedGame(CHAR8** p){return visit(15,p);}
++BOOLEAN LoadBriefingRoomFromSavedGame(CHAR8** p){return visit(17,p);}
++BOOLEAN LoadEncyclopediaItemVisibility(CHAR8** p){return visit(18,p);}
++struct Record { unsigned id; BOOLEAN Load(CHAR8** p){return visit(id,p);} } gCampaignStats{20},gCurrentIncident{21};
++BOOLEAN LoadDynamicDialogue(CHAR8** p){return visit(23,p);}
++#define DebugMsg(...)
++}
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++namespace {
++unsigned plans,substitute;
++UINT16 rejected;
++}
++extern "C" UINT8 __real_ja2_save_campaign_block(UINT8,UINT32);
++extern "C" UINT8 __wrap_ja2_save_campaign_block(UINT8 id,UINT32 v){
++    ++plans;
++    check(id>=1 && id<=11 && id==plans && v==guiCurrentSaveGameVersion,"step and version");
++    if(id==1)check(actions.empty(),"selection before progress");
++    if(id==3)check(!actions.empty() && actions[actions.size()-3]==5,"final checks before Lua");
++    static constexpr unsigned first[]={113,113,114,124,126,127,128,130,148,150,157};
++    const auto action=__real_ja2_save_campaign_block(id,v);
++    check(action==(v>=first[id-1] && (id!=2 || v<180) && (id!=4 || v<144)),"Rust selection");
++    if(!substitute || (substitute==4 && id%2))return action;
++    const auto proposed=UINT8(substitute==1?255:substitute==2?2:1-action);
++    rejected|=1u<<(id-1);
++    return proposed;
++}
++#endif
++namespace {
++#include "SaveCampaignBlocks.inc"
++BOOLEAN isolated(CHAR8*& fileBuffer){
++    Cleanup saveInput;
++#ifdef P710_RUST_SAVE
++    plans=rejected=0;
++#endif
++    UINT16 fallbacks=65535;
++    const bool ok=ReadCampaignBlocks(fileBuffer, saveInput, fallbacks);
++#ifdef P710_RUST_SAVE
++    static constexpr unsigned blocks[]={0,0,1,0,2,0,0,3,0,4,0,5,0,6,0,7,0,8,9,0,10,10,0,11};
++    check(plans==(ok?11u:blocks[target]),"plan count");
++    check(fallbacks==rejected,"selected adapter branches");
++#else
++    check(!fallbacks,"native selection");
++#endif
++    if(ok)ReportLoadProgress(L"Load PMC data ...",1);
++    return ok;
++}
++#undef DebugMsg
++void run(UINT32 v,unsigned at=0,UINT32 to=0,unsigned fail=0,unsigned error=0){
++    ++cases;actions.clear();target=fail;mode=error;changeAt=at;replacement=to;
++    guiCurrentSaveGameVersion=v;gfBufferLoadFailed=FALSE;
++    CHAR8 bytes[256]{},*cursor=bytes;
++    const bool ok=isolated(cursor);
++    check(!actions.empty() && ok==(actions.size()%3==0) && (ok?actions[actions.size()-3]==24:actions.back()==0),"cleanup");
++    emit({v,at,to,fail,error,ok,UINT32(cursor-bytes),guiCurrentSaveGameVersion,gfBufferLoadFailed,UINT32(actions.size())});
++    emit(actions);
++}
++void matrix(){
++    trace.clear();cases=0;
++    for(UINT32 v=0;v<=187;v++)run(v);
++    run(UINT32_MAX);
++    const UINT32 versions[]={0,112,113,114,123,124,125,126,127,128,129,130,143,144,147,148,149,150,156,157,179,180,187,UINT32_MAX};
++    for(unsigned id=1;id<=23;id++)for(auto to:versions)run(id==8 || id==9?130:179,id,to);
++    for(unsigned id:{2,4,7,9,11,13,15,17,18,20,21,23})for(unsigned error:{1,2,3}){
++        const UINT32 v=id==9?130:179;
++        run(v,0,0,id,error);run(v);
++    }
++}
++}
++int main(int argc,char** argv){
++#ifdef P710_RUST_SAVE
++    if(argc==2 && !std::strcmp(argv[1],"--campaign-dispatch")){
++        matrix();const auto reference=trace;
++        for(unsigned bad=1;bad<=4;bad++){
++            substitute=bad;matrix();check(trace==reference,"substitution trace");
++            substitute=0;matrix();check(trace==reference,"follow-up trace");
++        }
++        std::puts("PASS: campaign substitutions and clean follow-ups");
++        return 0;
++    }
++#endif
++    record=argc==2 && !std::strcmp(argv[1],"--campaign-record");
++    if(!record && (argc!=2 || std::strcmp(argv[1],"--campaign")))return 2;
++    matrix();if(!record)std::printf("PASS: %u campaign sequences\n",cases);
++    return std::ferror(stdout)?1:0;
++}

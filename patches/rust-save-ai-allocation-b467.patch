@@ -1,0 +1,382 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -7166,12 +7166,9 @@
+                       offsetof(GARRISON_GROUP, ubComposition) == 1);
+         INT32 count, patrols;
+         if (!skip(17 + sizeof(STRATEGIC_STATUS)) || !skip(4) || !read(count) ||
+-            !read(patrols) || !skip(132) ||
+-            count < 0 || patrols < 0 || patrols > MAX_PATROL_GROUPS ||
+-            definitions > MAX_ARMY_COMPOSITIONS) return false;
+-        if (count < initial || count == 0) count = initial;
+-        if (count > MAX_GARRISON_GROUPS) count = MAX_GARRISON_GROUPS;
+-        if (count < 1 || !skip(MAX_ARMY_COMPOSITIONS * sizeof(ARMY_COMPOSITION)) ||
++            !read(patrols) || !skip(132)) return false;
++        count = SavedGarrisonCount(count, initial, patrols, definitions);
++        if (!count || !skip(MAX_ARMY_COMPOSITIONS * sizeof(ARMY_COMPOSITION)) ||
+             !skip(MAX_PATROL_GROUPS * sizeof(PATROL_GROUP))) return false;
+         const CHAR8* rows = next;
+         if (!skip(MAX_GARRISON_GROUPS * sizeof(GARRISON_GROUP)) || !skip(patrols + count)) return false;
+@@ -7796,6 +7793,20 @@
+ }
+ }
+ 
++UINT16 SavedGarrisonCount(INT32 saved, INT32 initial, INT32 patrols, UINT8 definitions)
++{
++    UINT16 native = 0;
++    if (saved >= 0 && patrols >= 0 && patrols <= MAX_PATROL_GROUPS && definitions <= MAX_ARMY_COMPOSITIONS) {
++        const INT32 rows = saved < initial ? initial : saved;
++        native = static_cast<UINT16>(rows > MAX_GARRISON_GROUPS ? MAX_GARRISON_GROUPS : rows);
++    }
++#ifdef P710_RUST_SAVE
++    const auto result = ja2_save_garrison_count(saved, initial, patrols, definitions);
++    if (result == native) return result;
++#endif
++    return native;
++}
++
+ UINT16 SavedGarrisonLinks(const UINT8 (&ids)[256], UINT16 count, UINT8 revision, bool repairN7)
+ {
+     static_assert(SEC_C5 == 36 && SEC_N7 == 214 && NO_GARRISON == 255);
+diff --git a/Ja2/SaveStrategicSections.inc b/Ja2/SaveStrategicSections.inc
+--- a/Ja2/SaveStrategicSections.inc
++++ b/Ja2/SaveStrategicSections.inc
+@@ -120,7 +120,7 @@
+ 	          "LoadStrategicStatusFromSaveGameFile failed", "Strategic Status")) return FALSE;
+ 
+ 	ReportLoadProgress( L"Strategic AI...", 1 );
+-	if (!read(Section::Strategy, 31, Action::Read,
++	if (!read(Section::Strategy, 31, Action::ReadChecked,
+ 	          [&] { return LoadStrategicAI(&fileBuffer); },
+ 	          "LoadStrategicAI failed", "Strategic AI")) return FALSE;
+ 
+diff --git a/tests/native-core/native_section_save_tests.cpp b/tests/native-core/native_section_save_tests.cpp
+--- a/tests/native-core/native_section_save_tests.cpp
++++ b/tests/native-core/native_section_save_tests.cpp
+@@ -7,6 +7,7 @@
+ #include <cstring>
+ #include <cwchar>
+ #include <vector>
++extern BOOLEAN LoadStrategicAI(CHAR8**);
+ namespace {
+ using Words=std::vector<UINT32>;
+ Words actions;
+@@ -14,6 +15,8 @@
+ Words trace;
+ unsigned cases,step,target,mode,changeAt,replacement;
+ UINT32 guiCurrentSaveGameVersion;
++unsigned aiReject, aiCalls, aiAllocations, aiCleanups;
++bool insideAI;
+ bool realSchedules;
+ BOOLEAN readScheduleList(CHAR8** ptr);
+ MEANWHILE_DEFINITION gCurrentMeanwhileDef,gMeanwhileDef[NUM_MEANWHILES];
+@@ -41,7 +44,7 @@
+     gfBufferLoadFailed=(error&2)!=0;
+     actions.insert(actions.end(),{2,number,version,error});return !(error&1);
+ }
+-struct Cleanup { void FreeBuffer(){actions.push_back(3);} };
++struct Cleanup { void FreeBuffer(){if(aiReject)++aiCleanups;actions.push_back(3);} };
+ #define DebugMsg(...)
+ auto LoadStrategicTownLoyaltyFromSavedGame=[](CHAR8** p){return visit(1,p,guiCurrentSaveGameVersion);};
+ auto LoadVehicleInformationFromSavedGame=[](CHAR8** p,UINT32 version){return visit(2,p,version);};
+@@ -53,7 +56,15 @@
+ auto LoadExplosionTableFromSavedGame=[](CHAR8** p){return visit(8,p,guiCurrentSaveGameVersion);};
+ auto LoadCreatureDirectives=[](CHAR8** p,UINT32 version){return visit(9,p,version);};
+ auto LoadStrategicStatusFromSaveGame=[](CHAR8** p){return visit(10,p,guiCurrentSaveGameVersion);};
+-auto LoadStrategicAI=[](CHAR8** p){return visit(11,p,guiCurrentSaveGameVersion);};
++auto LoadStrategicAI=[](CHAR8** p){
++    if (!aiReject) return visit(11,p,guiCurrentSaveGameVersion);
++    ++aiCalls;
++    insideAI=true;
++    const auto ok=::LoadStrategicAI(p);
++    insideAI=false;
++    check(!ok && !gfBufferLoadFailed,"real AI failure without buffer error");
++    return ok;
++};
+ auto LoadLightEffectsFromSavedGame=[](CHAR8** p){return visit(12,p,guiCurrentSaveGameVersion);};
+ auto LoadWatchedLocsFromSavedGame=[](CHAR8** p){return visit(13,p,guiCurrentSaveGameVersion);};
+ auto LoadItemCursorFromSavedGame=[](CHAR8** p){return visit(14,p,guiCurrentSaveGameVersion);};
+@@ -73,9 +84,10 @@
+     check(id>=1 && id<=18 && id==plans+1 && id==step && version==guiCurrentSaveGameVersion,"plan after progress");
+     ++plans;
+     static constexpr unsigned first[]={21,22,0,24,24,24,24,25,27,28,31,37,38,39,51,53,58,59};
+-    const bool checked=id==2 || id==3 || id==4 || id==5 || id==8 || id==12 || id==14;
++    const bool checked=id==2 || id==3 || id==4 || id==5 || id==8 || id==11 || id==12 || id==14;
+     const auto action=__real_ja2_save_section_action(id,version);
+     check(action==(version<first[id-1]?(id==17?3:0):id==18?4:checked?2:1),"Rust action");
++    if(substitute==4 && id==11)return 1; // unchecked read is never valid for AI
+     if(substitute==1)return 255;
+     if(substitute==2 && id%2==0)return action==2?1:2;
+     if(substitute==3 && id%2==1)return action==0?1:0;
+@@ -150,6 +162,11 @@
+ }
+ extern "C" void* __real_malloc(size_t);
+ extern "C" void* __wrap_malloc(size_t bytes) {
++    if (insideAI) {
++        constexpr size_t widths[]{20,1,256*14,256};
++        if (aiAllocations>=4 || bytes!=widths[aiAllocations]) std::abort();
++        if (++aiAllocations==aiReject) return nullptr;
++    }
+     if (failAllocation && bytes == sizeof(SCHEDULENODE) && !--failAllocation) return nullptr;
+     return __real_malloc(bytes);
+ }
+@@ -244,6 +261,39 @@
+         for (unsigned size : {0u, 1u, 2u, 64*n - 1, 64*n}) replaceList(n, 0, size);
+ }
+ }
++namespace {
++void aiRejections() {
++    // Readers 1..10 consume 55 test bytes. Give the real reader a complete
++    // revision-29 table: one patrol and 256 addressable garrisons.
++    constexpr unsigned start=55, end=start+144+60*20+50*20+256*14+1+256;
++    std::vector<CHAR8> bytes(end+256,0);
++    const INT32 rows=256, patrols=1;
++    std::memcpy(bytes.data()+start+4,&rows,4);
++    std::memcpy(bytes.data()+start+8,&patrols,4);
++    bytes[start+38]=29;
++    for (UINT32 version : {30u,31u,37u,187u}) {
++        for (unsigned fail=1;fail<=4;++fail) {
++            actions.clear(); step=target=mode=0;
++            guiCurrentSaveGameVersion=187;
++            changeAt=11; replacement=version;
++            aiReject=fail; aiCalls=aiAllocations=aiCleanups=0;
++            gfBufferLoadFailed=FALSE;
++            CHAR8* cursor=gpLoadBufferStart=bytes.data();
++            giLoadBufferSize=bytes.size();
++            const bool ok=isolated(cursor);
++            aiReject=0;
++            if (version<31) {
++                check(ok && !aiCalls && !aiAllocations && !aiCleanups && step==19,"AI skipped before 31");
++            } else {
++                check(!ok && aiCalls==1 && aiAllocations==4 && !gfBufferLoadFailed,"AI allocation rejected");
++                check(cursor==bytes.data()+end && step==11 && aiCleanups==1 && actions.back()==3,
++                      "AI failure released once before lighting");
++            }
++            gpLoadBufferStart=nullptr; giLoadBufferSize=0;
++        }
++    }
++}
++}
+ int main(int argc,char** argv){
+     record = argc == 2 && !std::strcmp(argv[1], "--schedule-replace-record");
+     if (record || (argc == 2 && !std::strcmp(argv[1], "--schedule-replace"))) {
+@@ -260,6 +310,7 @@
+ #endif
+ #ifdef P710_RUST_SAVE
+     if(argc==2 && !std::strcmp(argv[1],"--sections-dispatch")){
++        substitute=4;aiRejections();substitute=0;
+         matrix();bounds();const auto reference=trace;
+         for(unsigned bad=1;bad<=3;bad++){
+             substitute=bad;matrix();bounds();check(trace==reference,"substitution trace");
+@@ -271,6 +322,7 @@
+ #endif
+     record=argc==2 && !std::strcmp(argv[1],"--sections-record");
+     if(!record && (argc!=2 || std::strcmp(argv[1],"--sections")))return 2;
++    if(!record)aiRejections();
+     matrix();bounds();if(!record)std::printf("PASS: %u section sequences\n",cases);
+     return std::ferror(stdout)?1:0;
+ }
+diff --git a/Strategic/Strategic AI.h b/Strategic/Strategic AI.h
+--- a/Strategic/Strategic AI.h
++++ b/Strategic/Strategic AI.h
+@@ -8,6 +8,7 @@
+ void KillStrategicAI();
+ 
+ BOOLEAN SaveStrategicAI( HWFILE hFile );
++UINT16 SavedGarrisonCount(INT32 saved, INT32 initial, INT32 patrols, UINT8 definitions);
+ // Both the 187 preflight and the real reader pass exactly 256 surface-sector IDs.
+ UINT16 SavedGarrisonLinks(const UINT8 (&ids)[256], UINT16 count, UINT8 revision, bool repairN7);
+ BOOLEAN LoadStrategicAI(CHAR8** ppBuffer);
+diff --git a/Strategic/Strategic AI.cpp b/Strategic/Strategic AI.cpp
+--- a/Strategic/Strategic AI.cpp
++++ b/Strategic/Strategic AI.cpp
+@@ -3827,30 +3827,15 @@
+ 		return FALSE;
+ 	}
+ 
+-	if (iPatrolArraySize < 0 || iPatrolArraySize > SAVED_PATROL_GROUPS ||
+-		iGarrisonArraySize < 0 || NUM_ARMY_COMPOSITIONS > SAVED_ARMY_COMPOSITIONS)
++	static_assert(SAVED_GARRISON_GROUPS == MAX_GARRISON_GROUPS &&
++		SAVED_PATROL_GROUPS == MAX_PATROL_GROUPS && SAVED_ARMY_COMPOSITIONS == MAX_ARMY_COMPOSITIONS);
++	iGarrisonArraySize = SavedGarrisonCount(iGarrisonArraySize, iOrigGarrisonArraySize,
++		iPatrolArraySize, NUM_ARMY_COMPOSITIONS);
++	if (!iGarrisonArraySize)
+ 	{
+ 		gfBufferLoadFailed = TRUE;
+ 		DebugMsg(TOPIC_JA2, DBG_LEVEL_3,
+ 			"Save file corrupted: invalid strategic-AI array count");
+-		return FALSE;
+-	}
+-
+-
+-
+-	if (iGarrisonArraySize < iOrigGarrisonArraySize || iGarrisonArraySize < 1)
+-	{
+-		iGarrisonArraySize = iOrigGarrisonArraySize;
+-	}
+-	if (iGarrisonArraySize > SAVED_GARRISON_GROUPS)
+-	{
+-		iGarrisonArraySize = SAVED_GARRISON_GROUPS;
+-	}
+-	if (iGarrisonArraySize < 1)
+-	{
+-		gfBufferLoadFailed = TRUE;
+-		DebugMsg(TOPIC_JA2, DBG_LEVEL_3,
+-			"Save file corrupted: strategic-AI garrison table is empty");
+ 		return FALSE;
+ 	}
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -709,12 +709,16 @@
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ add_test(NAME saves.original_strategic_ai_bounds
+   COMMAND p710_native_strategic_ai_save_tests)
++target_link_options(p710_native_strategic_ai_save_tests PRIVATE "LINKER:--wrap=malloc" "LINKER:--wrap=free")
++add_test(NAME save.ai_allocation_matrix COMMAND p710_native_strategic_ai_save_tests --ai-allocation)
+ add_test(NAME save.garrison_links_matrix COMMAND p710_native_strategic_ai_save_tests --garrison-links)
+ add_test(NAME save.strategic_ai_span_matrix COMMAND p710_native_strategic_ai_save_tests --strategic-ai-span)
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_strategic_ai_save_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_strategic_ai_save_tests PRIVATE P710_RUST_SAVE)
+   target_link_options(p710_native_strategic_ai_save_tests PRIVATE "LINKER:--wrap=ja2_save_garrison_links")
++  target_link_options(p710_native_strategic_ai_save_tests PRIVATE "LINKER:--wrap=ja2_save_garrison_count")
++  add_test(NAME save.ai_allocation_dispatch COMMAND p710_native_strategic_ai_save_tests --ai-allocation-dispatch)
+   add_test(NAME save.garrison_links_dispatch COMMAND p710_native_strategic_ai_save_tests --garrison-links-dispatch)
+   target_link_options(p710_native_strategic_ai_save_tests PRIVATE "LINKER:--wrap=ja2_save_strategic_ai_span_187")
+   add_test(NAME save.strategic_ai_span_dispatch COMMAND p710_native_strategic_ai_save_tests --strategic-ai-span-dispatch)
+diff --git a/tests/native-core/native_strategic_ai_save_tests.cpp b/tests/native-core/native_strategic_ai_save_tests.cpp
+--- a/tests/native-core/native_strategic_ai_save_tests.cpp
++++ b/tests/native-core/native_strategic_ai_save_tests.cpp
+@@ -487,8 +487,130 @@
+ }
+ }
+ 
++#ifdef P710_RUST_SAVE
++namespace {
++unsigned countFault, countCalls;
++INT32 expectedSaved, expectedInitial, expectedPatrols;
++UINT8 expectedDefinitions;
++UINT16 expectedRows;
++bool checkCount;
++}
++extern "C" decltype(ja2_save_garrison_count) __real_ja2_save_garrison_count;
++extern "C" UINT16 __wrap_ja2_save_garrison_count(INT32 saved, INT32 initial, INT32 patrols, UINT8 definitions) {
++    const auto count=__real_ja2_save_garrison_count(saved,initial,patrols,definitions);
++    if (!checkCount) return count;
++    ++countCalls;
++    check(saved==expectedSaved && initial==expectedInitial && patrols==expectedPatrols &&
++          definitions==expectedDefinitions && count==expectedRows,"effective table size");
++    switch (countFault) {
++        case 1:return count?0:1;
++        case 2:return count==256?255:count+1;
++        case 3:return UINT16_MAX;
++        default:return count;
++    }
++}
++#endif
++namespace {
++unsigned reject338, allocations338, released338;
++void* reserved338[4];
++size_t widths338[4];
++}
++extern "C" void* __real_malloc(size_t);
++extern "C" void __real_free(void*);
++extern "C" void* __wrap_malloc(size_t width) {
++    if (!reject338) return __real_malloc(width);
++    if (allocations338 >= 4) std::abort();
++    const auto i=allocations338++;
++    widths338[i]=width;
++    return reserved338[i]=reject338==i+1 ? nullptr : __real_malloc(width);
++}
++extern "C" void __wrap_free(void* p) {
++    if (reject338 && p) {
++        unsigned i=0;
++        while(i<allocations338 && reserved338[i]!=p) ++i;
++        if(i==allocations338) std::abort();
++        reserved338[i]=nullptr;
++        ++released338;
++    }
++    __real_free(p);
++}
++namespace {
++void allocation338(INT32 saved,INT32 initial,INT32 patrols,UINT8 definitions,unsigned fail){
++    auto bytes=strategyFixture(saved,patrols);
++    seedPublishedState();
++    iOrigGarrisonArraySize=initial;NUM_ARMY_COMPOSITIONS=definitions;
++    const auto limit=std::min(256,std::max(initial,saved));
++    const bool valid=saved>=0 && limit>0 && patrols>=0 && patrols<=50 && definitions<=60;
++    for (unsigned i=0;i<256;++i) SectorInfo[i].ubGarrisonID=expectedLinks[i]=NO_GARRISON;
++#ifdef P710_RUST_SAVE
++    expectedCount=limit;expectedRevision=29;expectedRepair=0;expectedSector=256;linkCalls=0;
++#endif
++#ifdef P710_RUST_SAVE
++    countCalls=0; checkCount=true;
++    expectedSaved=saved; expectedInitial=initial; expectedPatrols=patrols;
++    expectedDefinitions=definitions; expectedRows=valid?limit:0;
++    strategyData=bytes.data(); strategyLength=bytes.size(); strategyCalls=0;
++    strategyExpected=valid?deniedStart+patrols+limit:0;
++#endif
++    const auto span=NativeTestStrategicAiSpan187(reinterpret_cast<const CHAR8*>(bytes.data()),bytes.size());
++    check(span==(valid?deniedStart+patrols+limit:0),"preflight table size");
++#ifdef P710_RUST_SAVE
++    check(strategyCalls==1 && countCalls==1,"one header decision in preflight");
++#endif
++    BufferBounds bounds(bytes);auto cursor=gpLoadBufferStart+aiStart;
++    allocations338=released338=0;reject338=fail;
++    const auto ok=LoadStrategicAI(&cursor);
++    reject338=0;
++    check(!ok && bool(gfBufferLoadFailed)!=valid,"strategic AI failure category");
++    checkPublishedStateUnchanged("strategic AI retained");
++    const auto used=UINT32(cursor-gpLoadBufferStart);
++    check(used==(valid?deniedStart+patrols+limit:aiStart+144),"strategic AI failure position");
++    check(allocations338==(valid?(patrols?4u:2u):0u) && allocations338==released338+unsigned(valid),"strategic AI unwind");
++    for(unsigned i=0;i<allocations338;++i) check(!reserved338[i],"live AI allocation");
++    UINT32 slots=0;
++    if(valid){
++        slots=widths338[allocations338-1];
++        check(slots==unsigned(limit) && widths338[allocations338-2]==sizeof(GARRISON_GROUP)*slots,"garrison width");
++        if(patrols) check(widths338[0]==sizeof(PATROL_GROUP)*patrols && widths338[1]==unsigned(patrols),"patrol width");
++    }
++#ifdef P710_RUST_SAVE
++    checkCount=false;
++    check(countCalls==2,"one more header decision in the reader");
++    check(linkCalls==unsigned(valid),"garrison decision before allocation");
++#endif
++    const UINT32 row[]{slots,UINT32(patrols),definitions,fail,used,gfBufferLoadFailed,allocations338,released338};
++    if(strategyRecord) check(std::fwrite(row,4,8,stdout)==8,"allocation record");
++    cleanupAfterFailedLoad();
++}
++}
++namespace {
++void allocationMatrix() {
++    for (INT32 saved:{INT32_MIN,-1,0,1,56,57,255,256,257,INT32_MAX})
++        for (INT32 initial:{-1,0,1,57,256,257})
++            for (INT32 patrols:{-1,0,1,50,51})
++                for (unsigned defs:{0,27,60,61,255})
++                    for (unsigned fail=1;fail<=(patrols?4u:2u);++fail)
++                        allocation338(saved,initial,patrols,defs,fail);
++}
++}
++
+ int main(int argc, char** argv) {
+     try {
++        strategyRecord = argc == 2 && !std::strcmp(argv[1], "--ai-allocation-record");
++        if (strategyRecord || (argc == 2 && !std::strcmp(argv[1], "--ai-allocation"))) {
++            allocationMatrix();
++            if (!strategyRecord) std::puts("PASS: strategic AI allocation boundaries");
++            return std::ferror(stdout) ? 1 : 0;
++        }
++#ifdef P710_RUST_SAVE
++        if (argc == 2 && !std::strcmp(argv[1], "--ai-allocation-dispatch")) {
++            for (countFault=1;countFault<=3;++countFault) allocationMatrix();
++            countFault=0;
++            allocationMatrix();
++            std::puts("PASS: strategic AI size substitutions and retries");
++            return 0;
++        }
++#endif
+         strategyRecord = argc == 2 && !std::strcmp(argv[1], "--garrison-links-record");
+         if (strategyRecord || (argc == 2 && !std::strcmp(argv[1], "--garrison-links"))) {
+             linkMatrix();

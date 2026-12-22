@@ -1,0 +1,221 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -5238,6 +5238,38 @@
+ extern bool alreadySaving = false;
+ extern bool bHideTopMessage;
+ 
++namespace {
++struct SaveCompletion {
++    INT32 highlight;
++    UINT32 message;
++};
++
++SaveCompletion FinishSaveSlot(int id, UINT32 last) {
++    static_assert(SAVE__ASSERTION_FAILURE == 247 && EARLIST_SPECIAL_SAVE == 247);
++    static_assert(SAVE__END_TURN_NUM == 248 && SAVE__END_TURN_NUM_1 == 6 && SAVE__END_TURN_NUM_2 == 7);
++#ifdef P710_RUST_SAVE
++    const auto completion = ja2_save_completion(id, last);
++    // Never introduce an out-of-table selection on account of a bad result.
++    // SaveGame itself historically accepts 255, so keep that literal ID.
++    if (completion.message <= 2 && completion.highlight >= -1 &&
++        (completion.highlight < NUM_SAVE_GAMES || completion.highlight == id))
++        return {completion.highlight, completion.message};
++#endif
++    if (id == SAVE__END_TURN_NUM)
++        return {last == 0 ? SAVE__END_TURN_NUM_1 : SAVE__END_TURN_NUM_2, 0};
++    const auto highlight = id >= 0 && id != EARLIST_SPECIAL_SAVE ? id : -1;
++    return {highlight, id == 0 ? 1u : 2u};
++}
++}
++
++#if defined(P710_NATIVE_HOST)
++INT32 NativeTestSaveCompletion(int id, UINT32 last, UINT32& message) {
++    const auto completion = FinishSaveSlot(id, last);
++    message = completion.message;
++    return completion.highlight;
++}
++#endif
++
+ #ifdef _WIN32
+ BOOLEAN SaveGame( int ubSaveGameID, STR16 pGameDesc )
+ #else
+@@ -6306,46 +6338,16 @@
+ 	//Close the saved game file
+ 	FileClose( hFile );
+ 
+-	// This defines, which savegame is highlighted in the load screen
+-	if (ubSaveGameID == SAVE__END_TURN_NUM)
+-	{
+-		if (guiLastSaveGameNum == 0)
+-			gGameSettings.bLastSavedGameSlot = SAVE__END_TURN_NUM_1;
+-		else
+-			gGameSettings.bLastSavedGameSlot = SAVE__END_TURN_NUM_2;
+-	}
+-	else if ( ubSaveGameID >= 0 && (ubSaveGameID != SAVE__ASSERTION_FAILURE || ubSaveGameID != EARLIST_SPECIAL_SAVE))
+-	{
+-		gGameSettings.bLastSavedGameSlot = ubSaveGameID;
+-	}
+-	else
+-	{
+-		// No selection
+-		gGameSettings.bLastSavedGameSlot = -1;
+-	}
+-
+-	//Save the save game settings
+-	SaveGameSettings();
+-	SaveFeatureFlags();
+-
+-	//
+-	// Display a screen message that the save was succesful
+-	//
+-
+-	//if its the quick save slot
+-	if( ubSaveGameID == 0 )
+-	{
+-		ScreenMsg( FONT_MCOLOR_WHITE, MSG_INTERFACE, pMessageStrings[ MSG_SAVESUCCESS ] );
+-	}
+-//#ifdef JA2BETAVERSION
+-	else if( ubSaveGameID == SAVE__END_TURN_NUM ) //SAVE__END_TURN_NUM_1 || ubSaveGameID == SAVE__END_TURN_NUM_2 )
+-	{
+-//		ScreenMsg( FONT_MCOLOR_WHITE, MSG_INTERFACE, pMessageStrings[ MSG_END_TURN_AUTO_SAVE ] );
+-	}
+-//#endif
+-	else
+-	{
+-		ScreenMsg( FONT_MCOLOR_WHITE, MSG_INTERFACE, pMessageStrings[ MSG_SAVESLOTSUCCESS ] );
++	{
++		const auto completion = FinishSaveSlot(ubSaveGameID, guiLastSaveGameNum);
++		gGameSettings.bLastSavedGameSlot = completion.highlight;
++		SaveGameSettings();
++		SaveFeatureFlags();
++
++		if (completion.message == 1)
++			ScreenMsg( FONT_MCOLOR_WHITE, MSG_INTERFACE, pMessageStrings[ MSG_SAVESUCCESS ] );
++		else if (completion.message == 2)
++			ScreenMsg( FONT_MCOLOR_WHITE, MSG_INTERFACE, pMessageStrings[ MSG_SAVESLOTSUCCESS ] );
+ 	}
+ 
+ 	//restore the music mode
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -799,6 +799,7 @@
+ add_test(NAME save.input_commit COMMAND p710_native_save_input_tests --commit)
+ add_test(NAME save.input_semantic COMMAND p710_native_save_input_tests --semantic)
+ add_test(NAME save.input_option_commit COMMAND p710_native_save_input_tests --option-commit)
++add_test(NAME save.input_completion COMMAND p710_native_save_input_tests --completion)
+ add_test(NAME save.input_load_slot COMMAND p710_native_save_input_tests --load-slot)
+ add_test(NAME save.input_option_source COMMAND p710_native_save_input_tests --option-source)
+ add_test(NAME save.input_fixed_span COMMAND p710_native_save_input_tests --fixed-span)
+@@ -821,6 +822,7 @@
+     "LINKER:--wrap=ja2_save_input_length"
+     "LINKER:--wrap=ja2_save_read"
+     "LINKER:--wrap=ja2_save_tactical_teams"
++    "LINKER:--wrap=ja2_save_completion"
+     "LINKER:--wrap=ja2_save_load_slot"
+     "LINKER:--wrap=ja2_save_option_source"
+     "LINKER:--wrap=ja2_save_fixed_span"
+@@ -831,6 +833,7 @@
+   add_test(NAME save.input_dispatch COMMAND p710_native_save_input_tests --dispatch)
+   add_test(NAME save.input_effects COMMAND p710_native_save_input_tests --effects)
+   add_test(NAME save.input_semantic_effects COMMAND p710_native_save_input_tests --semantic-effects)
++  add_test(NAME save.input_completion_effects COMMAND p710_native_save_input_tests --completion-effects)
+   add_test(NAME save.input_load_slot_effects COMMAND p710_native_save_input_tests --load-slot-effects)
+   add_test(NAME save.input_source_effect COMMAND p710_native_save_input_tests --source-effect)
+   add_test(NAME save.input_fixed_effect COMMAND p710_native_save_input_tests --fixed-effect)
+diff --git a/tests/native-core/native_save_input_tests.cpp b/tests/native-core/native_save_input_tests.cpp
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -21,6 +21,7 @@
+ #include <climits>
+ #include <cstddef>
+ #include <cstdint>
++#include <cstdlib>
+ #include <cstdio>
+ #include <cstring>
+ 
+@@ -1396,7 +1397,83 @@
+     return std::ferror(stdout) ? 1 : 0;
+ }
+ 
++extern INT32 NativeTestSaveCompletion(int, UINT32, UINT32&);
++namespace {
++struct Completion { INT32 highlight; UINT32 message; };
++unsigned completionCalls;
++#ifdef P710_RUST_SAVE
++int completionId;
++UINT32 completionLast;
++#endif
++}
++#ifdef P710_RUST_SAVE
++static unsigned completionFault;
++extern "C" decltype(ja2_save_completion) __real_ja2_save_completion;
++extern "C" decltype(ja2_save_completion) __wrap_ja2_save_completion;
++extern "C" Ja2SaveCompletion __wrap_ja2_save_completion(int32_t id, uint32_t last) {
++    if (completionCalls++ || id != completionId || last != completionLast) std::abort();
++    const auto value = __real_ja2_save_completion(id, last);
++    if (completionFault == 1) return {8, 2};
++    if (completionFault == 2) return {255, 2};
++    if (completionFault == 3) return {-2, 1};
++    if (completionFault == 4) return {6, UINT32_MAX};
++    return value;
++}
++#endif
++static Completion NativeTestSaveCompletion(int id, UINT32 last) {
++    completionCalls = 0;
++#ifdef P710_RUST_SAVE
++    completionId = id;
++    completionLast = last;
++#endif
++    UINT32 message = UINT32_MAX;
++    const auto highlight = NativeTestSaveCompletion(id, last, message);
++#ifdef P710_RUST_SAVE
++    if (completionCalls != 1) throw std::runtime_error("missing save completion");
++#else
++    if (completionCalls) throw std::runtime_error("unexpected save completion");
++#endif
++    return {highlight, message};
++}
++#ifdef P710_RUST_SAVE
++static int completionEffects() {
++    for (unsigned i : {1u, 2u, 3u, 4u, 0u}) {
++        completionFault = i;
++        const auto choice = NativeTestSaveCompletion(0, 7);
++        if (choice.highlight != (i == 1 ? 8 : 0) || choice.message != (i == 1 ? 2u : 1u)) return 1;
++    }
++    std::puts("save: substituted completion used; invalid pairs fall back; quick retry succeeds");
++    return 0;
++}
++#endif
++
++int completionMatrix(bool record) {
++    unsigned rows = 0;
++    auto sample = [&](int id, UINT32 last) {
++        const auto choice = NativeTestSaveCompletion(id, last);
++        const INT32 highlighted = id == 248 ? (last ? 7 : 6) : id < 0 || id == 247 ? -1 : id;
++        const UINT32 message = id == 248 ? 0u : id == 0 ? 1u : 2u;
++        if (choice.highlight != highlighted || choice.message != message)
++            throw std::runtime_error("save completion");
++        const UINT32 row[] = {static_cast<UINT32>(id), last, static_cast<UINT32>(choice.highlight), choice.message};
++        if (record && std::fwrite(row, sizeof row, 1, stdout) != 1)
++            throw std::runtime_error("save completion record");
++        ++rows;
++    };
++    for (UINT32 last : {0u, 1u, 2u, 7u, 255u, 256u, 65536u, 0x80000000u, UINT32_MAX}) {
++        for (int id = -256; id <= 511; ++id) sample(id, last);
++        for (int id : {INT_MIN, -65536, 65536, 65783, 65784, INT_MAX}) sample(id, last);
++    }
++    if (!record) std::printf("save: %u completion highlights and messages\n", rows);
++    return std::ferror(stdout) ? 1 : 0;
++}
++
+ int main(int argc, char** argv) {
++    if (argc == 2 && !std::strcmp(argv[1], "--completion")) return completionMatrix(false);
++    if (argc == 2 && !std::strcmp(argv[1], "--completion-record")) return completionMatrix(true);
++#ifdef P710_RUST_SAVE
++    if (argc == 2 && !std::strcmp(argv[1], "--completion-effects")) return completionEffects();
++#endif
+     if (argc == 2 && !std::strcmp(argv[1], "--option-source")) return optionSourceMatrix(false);
+     if (argc == 2 && !std::strcmp(argv[1], "--option-source-record")) return optionSourceMatrix(true);
+     sourceEffect = argc == 2 && !std::strcmp(argv[1], "--source-effect");

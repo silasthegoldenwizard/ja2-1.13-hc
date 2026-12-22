@@ -30,6 +30,12 @@ pub extern "C" fn ja2_save_schedule_load(count: u8, hosed: u8) -> u32 {
     schedule::load(count, hosed != 0)
 }
 
+/// Next schedule ID (including zero), or UINT16_MAX to keep the current list.
+#[no_mangle]
+pub extern "C" fn ja2_save_schedule_publication(expected: u32, staged: u32) -> u16 {
+    schedule::publication(expected, staged).map_or(u16::MAX, u16::from)
+}
+
 #[no_mangle]
 pub extern "C" fn ja2_save_schedule_count(count: u32) -> u8 {
     schedule::count(count)
@@ -72,6 +78,14 @@ pub extern "C" fn ja2_save_schedule_empty(input: Ja2ScheduleActions) -> i8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn publication_distinguishes_wrap_from_rejection() {
+        assert_eq!(ja2_save_schedule_publication(0, 0), 1);
+        assert_eq!(ja2_save_schedule_publication(255, 255), 0);
+        assert_eq!(ja2_save_schedule_publication(511, 510), u16::MAX);
+        assert_eq!(ja2_save_schedule_publication(511, 511), 0);
+    }
 
     #[test]
     fn flags_and_slot_results() {

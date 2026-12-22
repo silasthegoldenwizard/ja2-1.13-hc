@@ -31,9 +31,37 @@ pub fn visit(previous: u8) -> (u8, bool) {
     (total, total == 4)
 }
 
+/// First remaining map file in save order, not numeric flag order. The
+/// caller supplies fresh flags after each transfer, skipping earlier kinds.
+pub fn next_file(flags: u32, first: u32) -> Option<u32> {
+    if first >= 10 {
+        return None;
+    }
+    let ordered = (flags >> 28) | ((flags >> 20) & 0xf0) | ((flags >> 12) & 0x300);
+    let remaining = ordered & (u32::MAX << first);
+    (remaining != 0).then(|| remaining.trailing_zeros())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn map_files_in_transfer_order() {
+        let bits = [28, 29, 30, 31, 24, 25, 26, 27, 20, 21];
+        for subset in 0..1024 {
+            let mut flags = 0x00cf_ffffu32;
+            for (index, bit) in bits.iter().enumerate() {
+                if subset & (1 << index) != 0 {
+                    flags |= 1 << bit;
+                }
+            }
+            for first in (0..=11).chain([31, 32, 256, u32::MAX]) {
+                let expected = (first..10).find(|i| subset & (1 << i) != 0);
+                assert_eq!(next_file(flags, first), expected);
+            }
+        }
+    }
 
     #[test]
     fn count_uses_little_endian_order() {

@@ -1,0 +1,245 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -7809,7 +7809,53 @@
+ }
+ #endif
+ 
+-static bool ProfilesFit(const CHAR8* start, size_t& remaining, UINT32 version) {
++// Linux 187, measured with the field-by-field reader. No live profile or
++// inventory allocation is needed; keep the later check on the loaded values.
++static bool ProfileMatches187(const CHAR8* start, size_t bytes, UINT32& computed) {
++    static_assert(sizeof(INT8) == 1 && sizeof(UINT32) == 4 && sizeof(int) == 4);
++    if (!start || bytes < 7429) return false;
++    INT32 count;
++    memcpy(&count, start + 924, 4);
++    if (count < 0 || (bytes - 7429) % 12 || (bytes - 7429) / 12 != static_cast<size_t>(count))
++        return false;
++    auto increment = [&](size_t offset) {
++        INT8 value;
++        memcpy(&value, start + offset, 1);
++        return static_cast<UINT32>(value + 1);
++    };
++    UINT32 sum = 1;
++    sum += increment(402); // life
++    sum *= increment(377); // life max
++    sum += increment(463); // agility
++    sum *= increment(403); // dexterity
++    sum += increment(376); // strength
++    sum *= increment(449); // marksmanship
++    sum += increment(341); // medical
++    sum *= increment(469); // mechanical
++    sum += increment(436); // explosive
++    sum *= increment(448); // experience
++    const CHAR8* row = start + 928;
++    for (INT32 i = 0; i < count; ++i, row += 12) {
++        UINT32 item, number;
++        memcpy(&item, row, 4);
++        memcpy(&number, row + 8, 4);
++        sum += item;
++        sum += number;
++    }
++    UINT32 saved;
++    memcpy(&saved, start + 900, 4);
++#ifdef P710_RUST_SAVE
++    const auto result = ja2_save_profile_checksum_187({reinterpret_cast<const UINT8*>(start), bytes});
++    if (result == sum) {
++        computed = static_cast<UINT32>(result);
++        return computed == saved;
++    }
++#endif
++    computed = sum;
++    return computed == saved;
++}
++
++static bool ProfilesFit(const CHAR8* start, size_t& remaining, UINT32 version, bool verify) {
+     // Unknown future layouts stay on the original reader's path.
+     if (version > 187) return true;
+     const size_t prefix = ProfilePrefix(version);
+@@ -7823,6 +7869,10 @@
+         }
+         const auto bytes = ProfileSpan(version, remaining, prefix, count);
+         if (!bytes) return false;
++        if (verify && version == 187) {
++            UINT32 computed;
++            if (!ProfileMatches187(start, bytes, computed)) return false;
++        }
+         start += bytes;
+         remaining -= bytes;
+     }
+@@ -7882,7 +7932,12 @@
+ #if defined(P710_NATIVE_HOST)
+ bool NativeTestProfilesFit(const CHAR8* start, size_t remaining, UINT32 version)
+ {
+-    return ProfilesFit(start, remaining, version);
++    return ProfilesFit(start, remaining, version, false); // extent-only fixtures
++}
++
++bool NativeTestProfileMatches187(const CHAR8* start, size_t bytes, UINT32& computed)
++{
++    return ProfileMatches187(start, bytes, computed);
+ }
+ #endif
+ 
+@@ -8114,9 +8169,9 @@
+ 	}
+ 
+ 	const auto* profiles = gpLoadBufferStart + (static_cast<size_t>(giLoadBufferSize) - remaining);
+-	if (!ProfilesFit(profiles, remaining, SaveGameHeader.uiSavedGameVersion))
+-	{
+-		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Mercenary profiles exceed save buffer before teardown"));
++	if (!ProfilesFit(profiles, remaining, SaveGameHeader.uiSavedGameVersion, true))
++	{
++		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Invalid mercenary profiles before teardown"));
+ 		saveInput.FreeBuffer();
+ 		return FALSE;
+ 	}
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1081,6 +1081,7 @@
+ add_test(NAME save.soldier_paths_matrix COMMAND p710_native_save_header_tests --soldier-paths)
+ add_test(NAME save.profile_items_matrix COMMAND p710_native_save_header_tests --profile-items)
+ add_test(NAME save.profile_items_short COMMAND p710_native_save_header_tests --profile-items-short)
++add_test(NAME save.profile_checksum_matrix COMMAND p710_native_save_header_tests --profile-checksum)
+ add_test(NAME save.profile_bounds COMMAND p710_native_save_header_tests --profile-bounds)
+ add_test(NAME save.opinions_matrix COMMAND p710_native_save_header_tests --opinions)
+ add_test(NAME save.opinions_legacy COMMAND p710_native_save_header_tests --opinions-legacy)
+@@ -1119,6 +1120,8 @@
+   add_test(NAME save.soldier_span_dispatch COMMAND p710_native_save_header_tests --soldier-span-dispatch)
+   add_test(NAME save.soldier_paths_dispatch COMMAND p710_native_save_header_tests --soldier-paths-dispatch)
+   add_test(NAME save.profile_items_dispatch COMMAND p710_native_save_header_tests --profile-items-dispatch)
++  target_link_options(p710_native_save_header_tests PRIVATE "LINKER:--wrap=ja2_save_profile_checksum_187")
++  add_test(NAME save.profile_checksum_dispatch COMMAND p710_native_save_header_tests --profile-checksum-dispatch)
+   add_test(NAME save.profile_bounds_dispatch COMMAND p710_native_save_header_tests --profile-bounds-dispatch)
+   add_test(NAME save.opinions_dispatch COMMAND p710_native_save_header_tests --opinions-dispatch)
+   add_test(NAME save.profiles_dispatch COMMAND p710_native_save_header_tests --profiles-dispatch)
+diff --git a/tests/native-core/native_save_header_tests.cpp b/tests/native-core/native_save_header_tests.cpp
+--- a/tests/native-core/native_save_header_tests.cpp
++++ b/tests/native-core/native_save_header_tests.cpp
+@@ -4328,6 +4328,105 @@
+ }
+ }
+ 
++extern bool NativeTestProfileMatches187(const CHAR8*, size_t, UINT32&);
++namespace profile_checksum {
++#ifdef P710_RUST_SAVE
++const CHAR8* expectedStart;
++size_t expectedBytes;
++UINT32 expectedSum;
++unsigned calls, fault;
++extern "C" decltype(ja2_save_profile_checksum_187) __real_ja2_save_profile_checksum_187;
++extern "C" uint64_t __wrap_ja2_save_profile_checksum_187(Ja2SaveBytes input) {
++    ++calls;
++    check(input.data == reinterpret_cast<const UINT8*>(expectedStart) && input.len == expectedBytes,
++          "profile checksum arguments");
++    const auto result = __real_ja2_save_profile_checksum_187(input);
++    check(result == expectedSum, "Rust profile checksum");
++    switch (fault) {
++        case 1: return result ^ 1;
++        case 2: return result + (uint64_t{1} << 32);
++        case 3: return UINT64_MAX;
++        default: return result;
++    }
++}
++#endif
++
++// Generate the wire data through the real profile fields, independently of
++// the reader offsets. The expected sum comes from the original C++ method.
++void run(bool dispatch) {
++    MERCPROFILESTRUCT p;
++    p.initialize();
++    using Field = INT8 MERCPROFILESTRUCT::*;
++    constexpr Field fields[] = {
++        &MERCPROFILESTRUCT::bLife, &MERCPROFILESTRUCT::bLifeMax,
++        &MERCPROFILESTRUCT::bAgility, &MERCPROFILESTRUCT::bDexterity,
++        &MERCPROFILESTRUCT::bStrength, &MERCPROFILESTRUCT::bMarksmanship,
++        &MERCPROFILESTRUCT::bMedical, &MERCPROFILESTRUCT::bMechanical,
++        &MERCPROFILESTRUCT::bExplosive, &MERCPROFILESTRUCT::bExpLevel
++    };
++    const INT8 stats[] = {50, 91, 72, 83, 65, 58, 16, 24, 49, 6};
++    for (unsigned i = 0; i < 10; ++i) p.*fields[i] = stats[i];
++    const auto offset = [&](auto& value) {
++        return reinterpret_cast<const char*>(&value) - reinterpret_cast<const char*>(&p);
++    };
++    check(offset(p.endOfPOD) == 924, "profile checksum layout");
++    ProfileBytes data;
++    unsigned rows = 0;
++    auto sample = [&](INT32 count, UINT32 difference) {
++        data.assign(1 + 7429 + 12 * count, 0);
++        auto* start = data.data() + 1;
++        for (auto field : fields) start[offset(p.*field)] = p.*field;
++        std::memcpy(start + 924, &count, 4);
++        p.inv.resize(count);
++        p.bInvNumber.resize(count);
++        for (int i = 0; i < count; ++i) {
++            int row[] = {profile_items::sample(i, 0), profile_items::sample(i, 1), profile_items::sample(i, 2)};
++            p.inv[i] = row[0];
++            p.bInvNumber[i] = row[2];
++            std::memcpy(start + 928 + 12 * i, row, 12);
++        }
++        const UINT32 sum = p.GetChecksum();
++        const UINT32 saved = sum ^ difference;
++        std::memcpy(start + offset(p.uiProfileChecksum), &saved, 4);
++        const size_t bytes = data.size() - 1;
++        const auto copy = data;
++        for (unsigned test = 0; test < (dispatch ? 3u : 1u); ++test) {
++#ifdef P710_RUST_SAVE
++            calls = 0;
++            fault = dispatch ? 1 + test : 0;
++            expectedStart = start;
++            expectedBytes = bytes;
++            expectedSum = sum;
++#endif
++            UINT32 actual = ~sum;
++            const bool ok = NativeTestProfileMatches187(start, bytes, actual);
++            check(actual == sum && ok == (difference == 0) && data == copy, "profile checksum result");
++#ifdef P710_RUST_SAVE
++            check(calls == 1, "one profile checksum call");
++#endif
++            record32(actual); record32(ok); record32(bytes);
++        }
++        ++rows;
++    };
++    for (unsigned i = 0; i < 10; ++i) {
++        for (int n = -128; n <= 127; ++n) {
++            p.*fields[i] = static_cast<INT8>(n);
++            sample(0, 0);
++            sample(0, UINT32{1} << ((n + 128) % 32));
++        }
++        p.*fields[i] = stats[i];
++    }
++    for (int count : {0, 1, 2, 19, 55, 257, 65537})
++        for (auto mask : {0xffffffffu, 0x80000000u, 1u, 0u}) sample(count, mask);
++    check(rows == 5148, "profile checksum matrix size");
++    UINT32 untouched = 19;
++    check(!NativeTestProfileMatches187(nullptr, 7429, untouched) &&
++          !NativeTestProfileMatches187(data.data() + 1, data.size() - 2, untouched) &&
++          !NativeTestProfileMatches187(data.data() + 1, 7428, untouched) && untouched == 19,
++          "profile checksum invalid extent");
++}
++}
++
+ int main(int argc, char** argv) {
+     try {
+         Temporary temporary;
+@@ -4346,6 +4445,19 @@
+             return std::cout ? 0 : 1;
+         }
+ #endif
++        recording = argc == 2 && !std::strcmp(argv[1], "--profile-checksum-record");
++#ifdef P710_RUST_SAVE
++        const bool checksumFault = argc == 2 && !std::strcmp(argv[1], "--profile-checksum-dispatch");
++#else
++        constexpr bool checksumFault = false;
++#endif
++        if (recording || checksumFault || (argc == 2 && !std::strcmp(argv[1], "--profile-checksum"))) {
++            profile_checksum::run(checksumFault);
++            cleanup();
++            if (!recording) std::cout << (checksumFault ? "PASS: profile checksum substitutions\n"
++                                                       : "PASS: profile checksums before teardown\n");
++            return std::cout ? 0 : 1;
++        }
+         recording = argc == 2 && !std::strcmp(argv[1], "--profiles-record");
+         if (recording || (argc == 2 && !std::strcmp(argv[1], "--profiles"))) {
+             profileMatrix();

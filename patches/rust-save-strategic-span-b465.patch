@@ -1,0 +1,269 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -6968,6 +6968,47 @@
+         return skip(3103) && read(nodes) && nodes <= left / sizeof(PathSt) &&
+             skip(nodes * sizeof(PathSt)) && read(keys) && (!keys || skip(NUM_KEYS * sizeof(KEY_ON_RING)));
+     }
++    bool groupWord(UINT32& value) {
++        return read(value) && value <= 255;
++    }
++    bool strategic() {
++        static_assert(MAP_WORLD_X * MAP_WORLD_Y == 324 && sizeof(StrategicMapElement) == 48 &&
++            sizeof(SECTORINFO) == 160 && sizeof(BOOLEAN) == 1 && sizeof(UNDERGROUND_SECTORINFO) == 104);
++        static_assert(NUMBER_OF_SQUADS == 40 && NUMBER_OF_SOLDIERS_PER_SQUAD == 10 && TOTAL_SOLDIERS == 1284);
++        static_assert(OUR_TEAM == 0 && MAXTEAMS == 11 && sizeof(GROUP) == 104 &&
++            offsetof(GROUP, usGroupTeam) == 1 && sizeof(GROUP::usGroupTeam) == 1 &&
++            offsetof(GROUP, ubGroupSize) == 6 && sizeof(GROUP::ubGroupSize) == 2 &&
++            sizeof(ENEMYGROUP) == 46 && sizeof(WAYPOINT) == 16);
++        // Include the reserved SAM area skipped between SectorInfo and fFoundOrta.
++        UINT32 sectors;
++        if (!skip(324 * sizeof(StrategicMapElement) + 256 * sizeof(SECTORINFO) + 324 + sizeof(BOOLEAN)) ||
++            !read(sectors) || sectors > left / sizeof(UNDERGROUND_SECTORINFO) ||
++            !skip(sectors * sizeof(UNDERGROUND_SECTORINFO))) return false;
++        for (int i = 0; i < NUMBER_OF_SQUADS * NUMBER_OF_SOLDIERS_PER_SQUAD; ++i) {
++            INT16 id;
++            if (!read(id) || id < -1 || id >= TOTAL_SOLDIERS || !skip(5 * sizeof(INT16))) return false;
++        }
++        UINT32 groups;
++        if (!skip(NUMBER_OF_SQUADS) || !groupWord(groups)) return false;
++        for (UINT32 i = 0; i < groups; ++i) {
++            // Only inspect team and size. Do not copy or follow saved pointers.
++            if (left < sizeof(GROUP)) return false;
++            const auto team = static_cast<UINT8>(next[offsetof(GROUP, usGroupTeam)]);
++            UINT16 members;
++            memcpy(&members, next + offsetof(GROUP, ubGroupSize), sizeof(members));
++            if (team >= MAXTEAMS || !skip(sizeof(GROUP))) return false;
++            if (team != OUR_TEAM) {
++                if (!skip(sizeof(ENEMYGROUP))) return false;
++            } else if (members) {
++                UINT32 count, profile;
++                if (!groupWord(count)) return false;
++                for (UINT32 j = 0; j < count; ++j) if (!groupWord(profile)) return false;
++            }
++            UINT32 points;
++            if (!groupWord(points) || !skip(points * sizeof(WAYPOINT))) return false;
++        }
++        return skip(8 * sizeof(UINT32));
++    }
+     bool filesAndMail() {
+         static_assert(EMAIL_SUBJECT_LENGTH == 128 && BOBBYR_ORDER_CONFIRMED == 320 &&
+             BOBBYR_ORDER_EMAIL_DATA == 187 && sizeof(CHAR16) == 4 &&
+@@ -7003,6 +7044,16 @@
+     }
+ };
+ 
++size_t StrategicSpan187(const CHAR8* start, size_t remaining) {
++    SaveSpan187 cursor{start, remaining};
++    const size_t native = cursor.strategic() ? remaining - cursor.left : 0;
++#ifdef P710_RUST_SAVE
++    const auto bytes = ja2_save_strategic_span_187({reinterpret_cast<const UINT8*>(start), remaining});
++    if (bytes == native) return bytes;
++#endif
++    return native;
++}
++
+ size_t FileMailSpan187(const CHAR8* start, size_t remaining) {
+     SaveSpan187 cursor{start, remaining};
+     const size_t native = cursor.filesAndMail() ? remaining - cursor.left : 0;
+@@ -7036,6 +7087,10 @@
+ }
+ 
+ #if defined(P710_NATIVE_HOST)
++size_t NativeTestStrategicSpan187(const CHAR8* start, size_t remaining) {
++    return StrategicSpan187(start, remaining);
++}
++
+ size_t NativeTestFileMailSpan187(const CHAR8* start, size_t remaining) {
+     return FileMailSpan187(start, remaining);
+ }
+@@ -7354,11 +7409,18 @@
+ 	// (including invalid checksums) still belong to the original loader.
+ 	if (SaveGameHeader.uiSavedGameVersion == 187)
+ 	{
+-		const auto* soldiers = gpLoadBufferStart + (static_cast<size_t>(giLoadBufferSize) - remaining);
+-		const auto bytes = SoldierSpan187(soldiers, remaining);
+-		if (!bytes || !FileMailSpan187(soldiers + bytes, remaining - bytes))
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Invalid soldier, embedded file or mail block before teardown"));
++		const auto* cursor = gpLoadBufferStart + (static_cast<size_t>(giLoadBufferSize) - remaining);
++		auto consume = [&](size_t bytes) {
++			if (!bytes || bytes > remaining) return false;
++			cursor += bytes;
++			remaining -= bytes;
++			return true;
++		};
++		if (!consume(SoldierSpan187(cursor, remaining)) ||
++			!consume(FileMailSpan187(cursor, remaining)) ||
++			!consume(StrategicSpan187(cursor, remaining)))
++		{
++			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Invalid save block between soldiers and movement groups before teardown"));
+ 			saveInput.FreeBuffer();
+ 			return FALSE;
+ 		}
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1697,6 +1697,7 @@
+   add_test(NAME save.sector_dispatch COMMAND p710_native_underground_sector_save_tests --sector-dispatch)
+ endif()
+ add_test(NAME saves.original_strategic_movement_lifecycle COMMAND p710_native_strategic_movement_save_tests)
++add_test(NAME save.strategic_span_matrix COMMAND p710_native_strategic_movement_save_tests --strategic-span)
+ add_test(NAME save.groups_matrix COMMAND p710_native_strategic_movement_save_tests --groups)
+ add_test(NAME save.movement_matrix COMMAND p710_native_strategic_movement_save_tests --movement)
+ target_link_options(p710_native_strategic_movement_save_tests PRIVATE "LINKER:--wrap=_Z9FileWritejPKvjPj")
+@@ -1706,6 +1707,8 @@
+   foreach(symbol IN ITEMS capacity allocate mark)
+     target_link_options(p710_native_strategic_movement_save_tests PRIVATE "LINKER:--wrap=ja2_save_group_${symbol}")
+   endforeach()
++  target_link_options(p710_native_strategic_movement_save_tests PRIVATE "LINKER:--wrap=ja2_save_strategic_span_187")
++  add_test(NAME save.strategic_span_dispatch COMMAND p710_native_strategic_movement_save_tests --strategic-span-dispatch)
+   add_test(NAME save.groups_dispatch COMMAND p710_native_strategic_movement_save_tests --groups-dispatch)
+   foreach(symbol IN ITEMS encode decode layout)
+     target_link_options(p710_native_strategic_movement_save_tests PRIVATE "LINKER:--wrap=ja2_save_movement_${symbol}")
+diff --git a/tests/native-core/native_strategic_movement_save_tests.cpp b/tests/native-core/native_strategic_movement_save_tests.cpp
+--- a/tests/native-core/native_strategic_movement_save_tests.cpp
++++ b/tests/native-core/native_strategic_movement_save_tests.cpp
+@@ -7,6 +7,8 @@
+ #include "Strategic Movement.h"
+ #include "Strategic Pathing.h"
+ #include "strategicmap.h"
++#include "Queen Command.h"
++#include <algorithm>
+ 
+ #include <cstdint>
+ #include <cstring>
+@@ -18,6 +20,7 @@
+ #endif
+ 
+ UINT8 AddGroupToList(GROUP* group);
++extern size_t NativeTestStrategicSpan187(const CHAR8*, size_t);
+ void RemovePGroup(GROUP* group);
+ 
+ extern UINT32 uniqueIDMask[8];
+@@ -272,6 +275,103 @@
+ 
+ namespace {
+ bool groupsRecording = false;
++#ifdef P710_RUST_SAVE
++const UINT8* spanData;
++size_t spanLength, spanExpected, spanCalls;
++unsigned spanFault;
++extern "C" decltype(ja2_save_strategic_span_187) __real_ja2_save_strategic_span_187;
++extern "C" size_t __wrap_ja2_save_strategic_span_187(Ja2SaveBytes input) {
++    const auto bytes = __real_ja2_save_strategic_span_187(input);
++    check(input.data == spanData && input.len == spanLength && bytes == spanExpected,
++          "strategic span arguments and extent");
++    ++spanCalls;
++    switch (spanFault) {
++        case 1: return bytes ? 0 : 61717;
++        case 2: return bytes + 1;
++        case 3: return SIZE_MAX;
++        default: return bytes;
++    }
++}
++#endif
++
++void strategicSpans(unsigned fault) {
++    Bytes source(324 * 48 + 256 * 160, 0);
++    source.insert(source.end(), 324, 0xb7);
++    source.push_back(1);
++    append(source, UINT32(2));
++    append(source, UNDERGROUND_SECTORINFO{});
++    append(source, UNDERGROUND_SECTORINFO{});
++    source.insert(source.end(), 4800, 0xff);
++    source.insert(source.end(), 40, 0);
++    append(source, UINT32(3));
++    auto player = playerList(10);
++    source.insert(source.end(), player.begin() + 4, player.end() - 32);
++    auto empty = enemyGroup(7, 0);
++    empty.usGroupTeam = OUR_TEAM;
++    append(source, empty);
++    append(source, UINT32(0));
++    appendEnemy(source, 11, 2);
++    appendMask(source);
++    const auto full = source.size();
++    check(full == 62335, "strategic reference size");
++    source.push_back(1);
++    const auto published = gpGroupList;
++    auto measure = [&](const Bytes& bytes, size_t limit, size_t expected, unsigned error) {
++        Bytes input(1, 123);
++        input.insert(input.end(), bytes.begin(), bytes.end());
++        check(limit <= bytes.size(), "strategic fixture limit");
++        const auto failed = gfBufferLoadFailed;
++#ifdef P710_RUST_SAVE
++        spanData = input.data() + 1;
++        spanLength = limit;
++        spanExpected = expected;
++        spanCalls = 0;
++        spanFault = error;
++#else
++        (void)error;
++#endif
++        const auto size = NativeTestStrategicSpan187(reinterpret_cast<const CHAR8*>(input.data() + 1), limit);
++#ifdef P710_RUST_SAVE
++        check(spanCalls == 1, "strategic span dispatch");
++        spanData = nullptr;
++#endif
++        check(size == expected && std::equal(bytes.begin(), bytes.end(), input.begin() + 1) &&
++              gpGroupList == published && gfBufferLoadFailed == failed, "read-only strategic extent");
++        if (groupsRecording) {
++            const UINT32 pair[] = {UINT32(limit), UINT32(size)};
++            std::cout.write(reinterpret_cast<const char*>(pair), sizeof(pair));
++        }
++    };
++    measure(Bytes(61717), 61717, 61717, fault);
++    for (size_t end : {15552, 56512, 56836, 56837, 56841, 56945, 57049, 61849, 61889, 61893,
++                       61997, 62001, 62005, 62009, 62113, 62117, 62221, 62267, 62271, 62303, 62335}) {
++        measure(source, end - 1, 0, fault);
++        measure(source, full, full, 0);
++    }
++    measure(source, full + 1, full, fault);
++    for (unsigned at : {56837, 61889, 61997, 62001, 62005, 62113, 62267}) {
++        auto bad = source;
++        const UINT32 overflow = at == 56837 ? UINT32_MAX : 256;
++        std::memcpy(&bad[at], &overflow, sizeof(overflow));
++        measure(bad, full, 0, fault);
++        measure(source, full, full, 0);
++    }
++    for (INT16 id : {-2, -1, 0, 1283, 1284}) {
++        auto row = source;
++        std::memcpy(&row[61837], &id, sizeof(id));
++        measure(row, full, id >= -1 && id <= 1283 ? full : 0, fault);
++        measure(source, full, full, 0);
++    }
++    for (unsigned team : {1, 10, 11, 255}) {
++        auto group = source;
++        group[62118] = team;
++        group[61899] = 0;
++        group[61900] = 1; // Nonzero size even though the low byte is zero.
++        measure(group, full, team <= 10 ? full : 0, fault);
++        measure(source, full, full, 0);
++    }
++}
++
+ std::uint64_t groupsDigest = UINT64_C(14695981039346656037);
+ 
+ void groupsEq(UINT32 actual, UINT32 expected, const char* what)
+@@ -962,6 +1062,21 @@
+             return 0;
+         }
+ #endif
++#ifdef P710_RUST_SAVE
++        if (!std::strcmp(argv[1], "--strategic-span-dispatch")) {
++            for (unsigned fault = 1; fault <= 3; ++fault) strategicSpans(fault);
++            if (failures) return 1;
++            std::cout << "PASS: strategic span substitutions and retries\n";
++            return 0;
++        }
++#endif
++        groupsRecording = !std::strcmp(argv[1], "--strategic-span-record");
++        if (groupsRecording || !std::strcmp(argv[1], "--strategic-span")) {
++            strategicSpans(0);
++            if (failures || !std::cout) return 1;
++            if (!groupsRecording) std::cout << "PASS: strategic boundaries before teardown\n";
++            return 0;
++        }
+         groupsRecording = !std::strcmp(argv[1], "--groups-record");
+         if (groupsRecording || !std::strcmp(argv[1], "--groups")) {
+             groupsMatrix();

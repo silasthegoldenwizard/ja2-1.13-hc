@@ -18,4 +18,4 @@ computer. The crash reporter never uploads them.
 any report text. Never post credentials, profiles, saves or game data.
 Only share a minimal save privately if a maintainer asks and you agree.
 
-[Read a report locally and check the build ID](CRASH-REPORTING-20261216.md#read-a-report-locally)
+[Read a report locally and check the build ID](archive/CRASH-REPORTING-20261216.md#read-a-report-locally)

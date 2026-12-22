@@ -1,0 +1,931 @@
+diff --git a/Strategic/Map Screen Interface Map Inventory.cpp b/Strategic/Map Screen Interface Map Inventory.cpp
+--- a/Strategic/Map Screen Interface Map Inventory.cpp
++++ b/Strategic/Map Screen Interface Map Inventory.cpp
+@@ -6,6 +6,7 @@
+ #include "MapLBERollback.h"
+ #ifdef P710_RUST_SAVE
+ #include "ja2_save.h"
++#include <cstring>
+ #endif
+ 	#include "Render Dirty.h"
+ 	#include "vobject.h"
+@@ -3936,38 +3937,80 @@
+ 		std::vector<WORLDITEM>().swap(pInventoryPoolListQ[i]);
+ }
+ 
++#ifdef P710_RUST_SAVE
++static_assert(INVPOOLLISTNUM == 10 && sizeof(INT32) == 4);
++static_assert(sizeof(Ja2SavePoolPages) == 36 && alignof(Ja2SavePoolPages) == 4);
++static_assert(sizeof(Ja2SavePoolPageBytes) == 36 && alignof(Ja2SavePoolPageBytes) == 1);
++static_assert(sizeof(Ja2SavePoolCount) == 4 && alignof(Ja2SavePoolCount) == 1);
++static_assert(sizeof(Ja2SavePoolReadPlan) == 16 && alignof(Ja2SavePoolReadPlan) == 4);
++static_assert(offsetof(Ja2SavePoolReadPlan, count) == 4 && offsetof(Ja2SavePoolReadPlan, last) == 8
++	&& offsetof(Ja2SavePoolReadPlan, slots) == 12);
++static_assert(sizeof(std::size_t) <= sizeof(std::uint64_t));
++static_assert(static_cast<INT32>(UINT64_C(0x80000000)) == INT32_MIN);
++static_assert(static_cast<INT32>(UINT64_C(0x100000001)) == 1);
++
++static void DecodeInventoryPoolPages(INT32 (&pages)[INVPOOLLISTNUM])
++{
++	Ja2SavePoolPageBytes wire;
++	std::memcpy(wire.bytes, pages + 1, sizeof wire.bytes);
++	const auto values = ja2_save_pool_pages_decode(wire);
++	std::memcpy(pages + 1, values.values, sizeof values.values);
++}
++
++static BOOLEAN WriteInventoryPoolPages(HWFILE file, const INT32 (&pages)[INVPOOLLISTNUM])
++{
++	Ja2SavePoolPages values;
++	std::memcpy(values.values, pages + 1, sizeof values.values);
++	const auto wire = ja2_save_pool_pages_encode(values);
++	UINT32 written;
++	FileWrite(file, wire.bytes, sizeof wire.bytes, &written);
++	return written == sizeof wire.bytes;
++}
++#endif
++
+ static BOOLEAN ReadInventoryPoolQ(HWFILE hFile)
+ {
+ 	UINT32 uiNumBytesRead;
+ 	FileRead(hFile, iCurrentInventoryPoolPageQ+1, (INVPOOLLISTNUM-1)*sizeof(INT32), &uiNumBytesRead);
+ 	if(uiNumBytesRead != (INVPOOLLISTNUM-1)*sizeof(INT32))
+ 		return FALSE;
++#ifdef P710_RUST_SAVE
++	DecodeInventoryPoolPages(iCurrentInventoryPoolPageQ);
++#endif
+ 	FileRead(hFile, iLastInventoryPoolPageQ+1, (INVPOOLLISTNUM-1)*sizeof(INT32), &uiNumBytesRead);
+ 	if(uiNumBytesRead != (INVPOOLLISTNUM-1)*sizeof(INT32))
+ 		return FALSE;
++#ifdef P710_RUST_SAVE
++	DecodeInventoryPoolPages(iLastInventoryPoolPageQ);
++#endif
+ 	for (INT32 i = 1; i < INVPOOLLISTNUM; ++i)
+ 	{
++#ifdef P710_RUST_SAVE
++		Ja2SavePoolCount wire;
++		FileRead(hFile, wire.bytes, sizeof wire.bytes, &uiNumBytesRead);
++		if (uiNumBytesRead != sizeof wire.bytes)
++			return FALSE;
++		const auto plan = ja2_save_pool_read_plan(wire, iLastInventoryPoolPageQ[i], MAP_INVENTORY_POOL_SLOT_COUNT);
++		const INT32 count = plan.count;
++		INT32 slots = count;
++		if (plan.action == 1 && count == 0)
++			continue;
++		if (plan.action == 3)
++		{
++			iLastInventoryPoolPageQ[i] = plan.last;
++			iCurrentInventoryPoolPageQ[i] = 0;
++			slots = plan.slots;
++		}
++		else if (plan.action != 2)
++			return FALSE;
++#else
+ 		INT32 count;
+ 		FileRead(hFile, &count, sizeof count, &uiNumBytesRead);
+ 		if (uiNumBytesRead != sizeof count)
+ 			return FALSE;
+-
+ 		const INT32 capacity = MAP_INVENTORY_POOL_SLOT_COUNT;
+ 		const INT32 last = iLastInventoryPoolPageQ[i];
+ 		INT32 slots = count;
+-#ifdef P710_RUST_SAVE
+-		const auto plan = ja2_save_pool_plan(count, last, capacity);
+-		if (plan.action == 1 && count == 0)
+-			continue;
+-		if (plan.action == 3)
+-		{
+-			iLastInventoryPoolPageQ[i] = plan.last;
+-			iCurrentInventoryPoolPageQ[i] = 0;
+-			slots = plan.slots;
+-		}
+-		else if (plan.action != 2)
+-			return FALSE;
+-#else
+ 		if (!count)
+ 			continue;
+ 		if (capacity <= 0 || last == INT32_MAX || last == -1)
+@@ -4111,16 +4154,27 @@
+ 	hFile = FileOpen(tmpbuf, FILE_ACCESS_WRITE|FILE_OPEN_ALWAYS, FALSE);
+ 	if(hFile == 0)
+ 		goto ERR;
++#ifdef P710_RUST_SAVE
++	if (!WriteInventoryPoolPages(hFile, iCurrentInventoryPoolPageQ) ||
++		!WriteInventoryPoolPages(hFile, iLastInventoryPoolPageQ))
++		goto ERR;
++#else
+ 	FileWrite(hFile, iCurrentInventoryPoolPageQ+1, (INVPOOLLISTNUM-1)*sizeof(INT32), &uiNumBytesWritten);
+ 	if(uiNumBytesWritten != (INVPOOLLISTNUM-1)*sizeof(INT32))
+ 		goto ERR;
+ 	FileWrite(hFile, iLastInventoryPoolPageQ+1, (INVPOOLLISTNUM-1)*sizeof(INT32), &uiNumBytesWritten);
+ 	if(uiNumBytesWritten != (INVPOOLLISTNUM-1)*sizeof(INT32))
+ 		goto ERR;
++#endif
+ 	for(i=1; i<INVPOOLLISTNUM; i++)
+ 	{
++#ifdef P710_RUST_SAVE
++		const auto wire = ja2_save_pool_count_encode(pInventoryPoolListQ[i].size());
++		FileWrite(hFile, wire.bytes, sizeof wire.bytes, &uiNumBytesWritten);
++#else
+ 		j = pInventoryPoolListQ[i].size();
+ 		FileWrite(hFile, &j, sizeof(INT32), &uiNumBytesWritten);
++#endif
+ 		if(uiNumBytesWritten != sizeof(INT32))
+ 			goto ERR;
+ 		for(j=0; j<(INT32)pInventoryPoolListQ[i].size(); j++)
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -695,16 +695,24 @@
+ target_link_libraries(p710_native_inventory_pool_save_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ target_link_options(p710_native_inventory_pool_save_tests PRIVATE
++  "LINKER:--wrap=_Z10FileExistsPKc" "LINKER:--wrap=_Z10FileDeletePKc"
++  "LINKER:--wrap=_Z8FileOpenPcjhS_" "LINKER:--wrap=_Z9FileWritejPKvjPj"
+   "LINKER:--wrap=_Z8FileReadjPvjPj" "LINKER:--wrap=_Z9FileClosej")
+ add_test(NAME save.inventory_pool_matrix COMMAND p710_native_inventory_pool_save_tests)
+ add_test(NAME save.inventory_pool_bounds COMMAND p710_native_inventory_pool_save_tests --bounds)
+ add_test(NAME save.inventory_pool_lbe COMMAND p710_native_inventory_pool_save_tests --lbe)
+ add_test(NAME save.inventory_pool_legacy COMMAND p710_native_inventory_pool_save_tests --legacy)
++add_test(NAME save.inventory_pool_wire COMMAND p710_native_inventory_pool_save_tests --wire)
++add_test(NAME save.inventory_writer COMMAND p710_native_inventory_pool_save_tests --writer)
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_inventory_pool_save_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_inventory_pool_save_tests PRIVATE P710_RUST_SAVE)
+   target_link_options(p710_native_inventory_pool_save_tests PRIVATE
+-    "LINKER:--wrap=ja2_save_inventory_slots" "LINKER:--wrap=ja2_save_pool_plan")
++    "LINKER:--wrap=ja2_save_inventory_slots" "LINKER:--wrap=ja2_save_pool_read_plan"
++    "LINKER:--wrap=ja2_save_pool_pages_encode" "LINKER:--wrap=ja2_save_pool_pages_decode"
++    "LINKER:--wrap=ja2_save_pool_count_encode" "LINKER:--wrap=ja2_save_world_item_encode"
++    "LINKER:--wrap=ja2_save_world_item_decode")
++  add_test(NAME save.inventory_pool_wire_dispatch COMMAND p710_native_inventory_pool_save_tests --wire-dispatch)
+   add_test(NAME save.inventory_pool_dispatch COMMAND p710_native_inventory_pool_save_tests --dispatch)
+ endif()
+ 
+diff --git a/tests/native-core/native_inventory_pool_save_tests.cpp b/tests/native-core/native_inventory_pool_save_tests.cpp
+--- a/tests/native-core/native_inventory_pool_save_tests.cpp
++++ b/tests/native-core/native_inventory_pool_save_tests.cpp
+@@ -27,6 +27,9 @@
+ #include <fstream>
+ #include <memory>
+ #include <limits>
++#include <iterator>
++#include <type_traits>
++#include <string>
+ #include <stdexcept>
+ #include <vector>
+ 
+@@ -50,8 +53,174 @@
+ #endif
+ }
+ 
++namespace {
++struct WireTrace {
++    bool active = false;
++    unsigned requests = 0;
++    unsigned bytes = 0;
++    unsigned length = 0;
++
++    void start(unsigned n) {
++        requests = bytes = 0;
++        length = n;
++        active = true;
++    }
++
++    void add(UINT32 size, const UINT32* actual, BOOLEAN success) {
++        if (!active) return;
++        const unsigned expected = requests < 2 ? 36 : 4;
++        const auto transferred = (std::min)(expected, length - bytes);
++        if (requests >= 11 || !actual || size != expected || *actual != transferred ||
++            bool(success) != (expected == transferred))
++            std::abort();
++        bytes += transferred;
++        ++requests;
++    }
++} wireReads, wireWrites;
++
++#ifdef P710_RUST_SAVE
++struct WireCalls {
++    unsigned encPages = 0, decPages = 0, encCount = 0, plan = 0;
++} wireCalls;
++#endif
++}
++
++extern "C" {
++BOOLEAN __real__Z10FileDeletePKc(const char*);
++BOOLEAN __real__Z10FileExistsPKc(const char*);
++HWFILE __real__Z8FileOpenPcjhS_(char*, UINT32, BOOLEAN, char*);
++void __real__Z9FileClosej(HWFILE);
++BOOLEAN __real__Z9FileWritejPKvjPj(HWFILE, const void*, UINT32, UINT32*);
++}
++
++namespace ipq_probe {
++struct Event { char kind; UINT32 n, done; unsigned result; };
++Event events[4096];
++unsigned used = 0, writes = 0;
++bool enabled = false, fail_delete = false, fail_open = false;
++bool throw_close = false;
++int partial = -1, throw_write = -1;
++HWFILE live = 0;
++char name[1024]{};
++struct WriteFault {};
++struct CloseFault {};
++unsigned cleaned = 0;
++unsigned statCount = 0;
++
++void add(char k, UINT32 n = 0, UINT32 done = 0, unsigned r = 0) {
++    if (used == sizeof events / sizeof *events) throw std::runtime_error("Zu viele Aufrufe");
++    events[used++] = {k, n, done, r};
++}
++
++void path_check(const char* p) {
++    if (!p || std::strcmp(p, name)) throw std::runtime_error("Unerwarteter VFS-Pfad");
++}
++
++struct Scope {
++    Scope() {
++        if (enabled || live) throw std::runtime_error("Probe bereits aktiv");
++        used = writes = statCount = cleaned = 0;
++        enabled = true;
++    }
++    ~Scope() {
++        if (live) {
++            try { __real__Z9FileClosej(live); ++cleaned; }
++            catch (...) { std::terminate(); }
++            live = 0;
++        }
++        enabled = false;
++        fail_delete = fail_open = throw_close = false;
++        partial = throw_write = -1;
++    }
++};
++}
++
++extern "C" BOOLEAN __wrap__Z10FileExistsPKc(const char* p) {
++    using namespace ipq_probe;
++    if (enabled) {
++        path_check(p);
++        ++statCount;
++    }
++    return __real__Z10FileExistsPKc(p);
++}
++
++extern "C" BOOLEAN __wrap__Z10FileDeletePKc(const char* p) {
++    using namespace ipq_probe;
++    if (!enabled) return __real__Z10FileDeletePKc(p);
++    path_check(p);
++    BOOLEAN r;
++    if (fail_delete) {
++        const BOOLEAN before = __real__Z10FileExistsPKc(p);
++        r = FALSE;
++        const BOOLEAN after = __real__Z10FileExistsPKc(p);
++        add('D', before, after, r);
++    } else {
++        r = __real__Z10FileDeletePKc(p);
++        add('D', 0, 0, r);
++    }
++    return r;
++}
++
++extern "C" HWFILE __wrap__Z8FileOpenPcjhS_(
++    char* p, UINT32 flags, BOOLEAN del, char* profile) {
++    using namespace ipq_probe;
++    if (!enabled) return __real__Z8FileOpenPcjhS_(p, flags, del, profile);
++    path_check(p);
++    if (live) throw std::runtime_error("Zweiter eigener Handle");
++    HWFILE h = fail_open ? 0 : __real__Z8FileOpenPcjhS_(p, flags, del, profile);
++    live = h;
++    add('O', flags, 0, h);
++    return h;
++}
++
++extern "C" BOOLEAN __wrap__Z9FileWritejPKvjPj(
++    HWFILE h, const void* p, UINT32 n, UINT32* done) {
++    using namespace ipq_probe;
++    if (!enabled) {
++        const auto success = __real__Z9FileWritejPKvjPj(h, p, n, done);
++        wireWrites.add(n, done, success);
++        return success;
++    }
++    if (!h || h != live || !done) throw std::runtime_error("Fremder Schreibhandle");
++    const unsigned index = writes++;
++    if (static_cast<int>(index) == throw_write) {
++        add('X', n);
++        throw WriteFault{};
++    }
++    if (static_cast<int>(index) == partial) {
++        if (!n) throw std::runtime_error("Leerer partieller Schreibaufruf");
++        UINT32 actual = 0;
++        const BOOLEAN r = __real__Z9FileWritejPKvjPj(h, p, n - 1, &actual);
++        *done = actual;
++        add('W', n, actual, 0);
++        if (!r || actual != n - 1)
++            throw std::runtime_error("Partieller Testschreibvorgang fehlgeschlagen");
++        return FALSE;
++    }
++    const BOOLEAN r = __real__Z9FileWritejPKvjPj(h, p, n, done);
++    add('W', n, *done, r);
++    return r;
++}
++
++extern "C" void __wrap__Z9FileClosej(HWFILE h) {
++    using namespace ipq_probe;
++    if (!enabled) {
++        if (h && h == faultFile) ++faultClose;
++        __real__Z9FileClosej(h);
++        if (inject == Fault::CloseError && h && h == faultFile) {
++            inject = Fault::None;
++            throw ReadError{};
++        }
++        return;
++    }
++    if (h && h != live) throw std::runtime_error("Fremder Schließhandle");
++    __real__Z9FileClosej(h);
++    if (h) live = 0;
++    add('C', h);
++    if (throw_close && h) throw CloseFault{};
++}
++
+ extern "C" BOOLEAN __real__Z8FileReadjPvjPj(HWFILE, PTR, UINT32, UINT32*);
+-extern "C" void __real__Z9FileClosej(HWFILE);
+ extern "C" BOOLEAN __wrap__Z8FileReadjPvjPj(HWFILE file, PTR data, UINT32 size, UINT32* actual) {
+     if (size == 18) ++headerReads;
+     const bool nextPool = nextPoolOffset >= 0 && size == sizeof(INT32) && FileGetPos(file) == nextPoolOffset;
+@@ -66,21 +235,28 @@
+         if (fault == Fault::NoMemory) throw std::bad_alloc{};
+         throw ReadError{};
+     }
+-    return __real__Z8FileReadjPvjPj(file, data, size, actual);
+-}
+-
+-extern "C" void __wrap__Z9FileClosej(HWFILE file) {
+-    if (file && file == faultFile) ++faultClose;
+-    __real__Z9FileClosej(file);
+-    if (inject == Fault::CloseError && file && file == faultFile) {
+-        inject = Fault::None;
+-        throw ReadError{};
+-    }
+-}
+-
+-#ifdef P710_RUST_SAVE
++    const auto success = __real__Z8FileReadjPvjPj(file, data, size, actual);
++    wireReads.add(size, actual, success);
++    return success;
++}
++
++#ifdef P710_RUST_SAVE
++namespace {
++unsigned headsWritten;
++unsigned headsRead;
++}
++extern "C" Ja2WorldItemWire __real_ja2_save_world_item_encode(Ja2WorldItemFields);
++extern "C" Ja2WorldItemFields __real_ja2_save_world_item_decode(Ja2WorldItemWire);
++extern "C" Ja2WorldItemWire __wrap_ja2_save_world_item_encode(Ja2WorldItemFields fields) {
++    ++headsWritten;
++    return __real_ja2_save_world_item_encode(fields);
++}
++extern "C" Ja2WorldItemFields __wrap_ja2_save_world_item_decode(Ja2WorldItemWire wire) {
++    ++headsRead;
++    return __real_ja2_save_world_item_decode(wire);
++}
++
+ extern "C" uint16_t __real_ja2_save_inventory_slots(int32_t, uint8_t, uint8_t);
+-extern "C" Ja2SavePoolPlan __real_ja2_save_pool_plan(int32_t, int32_t, int32_t);
+ 
+ extern "C" uint16_t __wrap_ja2_save_inventory_slots(int32_t resolution, uint8_t wide, uint8_t zoom) {
+     ++slotCalls;
+@@ -88,11 +264,71 @@
+     return __real_ja2_save_inventory_slots(resolution, wide, zoom);
+ }
+ 
+-extern "C" Ja2SavePoolPlan __wrap_ja2_save_pool_plan(int32_t count, int32_t last, int32_t capacity) {
+-    const auto plan = __real_ja2_save_pool_plan(count, last, capacity);
+-    if (capacity != MAP_INVENTORY_POOL_SLOT_COUNT || plan.action >= plans.size()) std::abort();
+-    ++plans[plan.action];
+-    return plan;
++extern "C" Ja2SavePoolPageBytes
++__real_ja2_save_pool_pages_encode(Ja2SavePoolPages);
++extern "C" Ja2SavePoolPages
++__real_ja2_save_pool_pages_decode(Ja2SavePoolPageBytes);
++extern "C" Ja2SavePoolCount
++__real_ja2_save_pool_count_encode(uint64_t);
++extern "C" Ja2SavePoolReadPlan
++__real_ja2_save_pool_read_plan(Ja2SavePoolCount, int32_t, int32_t);
++
++extern "C" Ja2SavePoolPageBytes
++__wrap_ja2_save_pool_pages_encode(Ja2SavePoolPages pages)
++{
++    const auto out = __real_ja2_save_pool_pages_encode(pages);
++    for (unsigned i = 0; i != 9; ++i) {
++        const auto u = static_cast<uint32_t>(pages.values[i]);
++        for (unsigned b = 0; b != 4; ++b)
++            if (out.bytes[4*i+b] != static_cast<uint8_t>(u >> (8*b)))
++                std::abort();
++    }
++    ++wireCalls.encPages;
++    return out;
++}
++
++extern "C" Ja2SavePoolPages
++__wrap_ja2_save_pool_pages_decode(Ja2SavePoolPageBytes wire)
++{
++    const auto out = __real_ja2_save_pool_pages_decode(wire);
++    for (unsigned i = 0; i != 9; ++i) {
++        uint32_t u = 0;
++        for (unsigned b = 0; b != 4; ++b)
++            u |= uint32_t(wire.bytes[4*i+b]) << (8*b);
++        const int64_t signedValue = u <= INT32_MAX
++            ? int64_t(u) : int64_t(u) - (int64_t{1} << 32);
++        if (out.values[i] != signedValue) std::abort();
++    }
++    ++wireCalls.decPages;
++    return out;
++}
++
++extern "C" Ja2SavePoolCount
++__wrap_ja2_save_pool_count_encode(uint64_t size)
++{
++    const auto out = __real_ja2_save_pool_count_encode(size);
++    ++wireCalls.encCount;
++    for (unsigned i = 0; i < 4; ++i)
++        if (out.bytes[i] != static_cast<uint8_t>(size >> (8*i)))
++            std::abort();
++    return out;
++}
++
++extern "C" Ja2SavePoolReadPlan
++__wrap_ja2_save_pool_read_plan(
++    Ja2SavePoolCount wire, int32_t last, int32_t capacity)
++{
++    const auto out = __real_ja2_save_pool_read_plan(wire, last, capacity);
++    if (capacity != MAP_INVENTORY_POOL_SLOT_COUNT ||
++        out.action >= plans.size())
++        std::abort();
++    ++plans[out.action];
++    ++wireCalls.plan;
++    int32_t count;
++    std::memcpy(&count, wire.bytes, sizeof count);
++    if (out.count != count || (!count && (out.action != 1 || out.last || out.slots)))
++        std::abort();
++    return out;
+ }
+ #endif
+ 
+@@ -469,6 +705,390 @@
+           gLastLBEUniqueID == 101, "Erfolgreiches Nachladen muss genau eine LBE übernehmen");
+ }
+ 
++void writer(const fs::path& path, bool recordWriter) {
++    using namespace ipq_probe;
++    static_assert(sizeof(INT32) == 4 && INVPOOLLISTNUM == 10);
++
++    CHAR8 raw[1024]{};
++    CreateSavedGameFileNameFromNumber(slot, raw);
++    check(std::strlen(raw) + 5 < sizeof raw, "Slotname");
++    std::strcat(raw, ".IPQ");
++    std::strcpy(name, raw);
++    std::string normalized(raw);
++    std::replace(normalized.begin(), normalized.end(), '\\', '/');
++    check(fs::weakly_canonical(path.parent_path()) ==
++              fs::weakly_canonical(fs::current_path() / "saves") &&
++          fs::absolute(path).lexically_normal() ==
++              fs::absolute(fs::path(normalized)).lexically_normal(),
++          "Nur privater Slotpfad");
++
++    struct Result {
++        BOOLEAN result = FALSE;
++        unsigned exception = 0;
++        std::vector<Event> log;
++    };
++    auto setup = [](bool long_generation) {
++        seed(0, {2, 4, 3}, 0);
++        for (int p = 1; p < INVPOOLLISTNUM; ++p)
++            seed(p, {p, p + 1, 0}, long_generation ? 1 : 2);
++        seed(1, {1, 2, long_generation ? 3 : 1}, long_generation ? 1 : 2);
++        seed(9, {9, 10, long_generation ? 2 : 1}, long_generation ? 1 : 2);
++        static_assert(std::is_standard_layout_v<ObjectData> && sizeof(ObjectData) == 48);
++        static_assert(offsetof(ObjectData, sObjectFlag) == 40);
++        for (const int p : {1, 9}) {
++            for (auto& entry : pInventoryPoolListQ[p]) {
++                if (entry.object.objectStack.size() != 1) throw std::runtime_error("Standardstapel");
++                auto& data = entry.object.objectStack.front().data;
++                data.initialize();
++                data.sObjectFlag = static_cast<UINT64>(p + (long_generation ? 0x20 : 0x10));
++            }
++        }
++        select(modes[0]);
++    };
++    auto guard = [] {
++        check(iCurrentInventoryPoolPageQ[0] == 2 &&
++              iLastInventoryPoolPageQ[0] == 4 &&
++              pInventoryPoolListQ[0].size() == 3, "Pool 0 unverändert");
++        for (int j = 0; j < 3; ++j)
++            check(same(pInventoryPoolListQ[0][j], item(0, 0, j)),
++                  "Pool-0-Eintrag unverändert");
++    };
++    auto run_save = [&](bool lg, int part, int exwrite,
++                        bool del, bool open, bool exclose) {
++        setup(lg);
++        Result r;
++        {
++            Scope scope;
++            partial = part;
++            throw_write = exwrite;
++            fail_delete = del;
++            fail_open = open;
++            throw_close = exclose;
++            try { r.result = SaveInventoryPoolQ(slot); }
++            catch (const WriteFault&) { r.exception = 1; }
++            catch (const CloseFault&) { r.exception = 2; }
++            r.log.assign(events, events + used);
++        }
++        check(statCount == 1, "Genau eine Abfrage des Zielpfads");
++        check(!live && cleaned == unsigned(r.exception == 1), "Nur der eigene Test schließt nach einer Schreibausnahme");
++        guard();
++        return r;
++    };
++    auto bytes = [&] {
++        std::ifstream in(path, std::ios::binary);
++        check(bool(in), "Private Datei lesen");
++        std::vector<unsigned char> b(
++            (std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
++        check(!in.bad(), "Private Datei vollständig lesen");
++        return b;
++    };
++    auto ws = [](const Result& r) {
++        std::vector<Event> v;
++        for (const auto& e : r.log) if (e.kind == 'W') v.push_back(e);
++        return v;
++    };
++    auto sequence = [](const Result& r, bool expect_delete) {
++        check(!r.log.empty(), "Ereignisse vorhanden");
++        std::size_t i = 0;
++        if (expect_delete) {
++            check(r.log[i].kind == 'D', "Entfernen zuerst");
++            ++i;
++        }
++        check(i < r.log.size() && r.log[i].kind == 'O' &&
++              r.log[i].result != 0, "Öffnen");
++        check(r.log[i].n == (FILE_ACCESS_WRITE | FILE_OPEN_ALWAYS), "Modus der Öffnung");
++        const unsigned h = r.log[i++].result;
++        for (; i + 1 < r.log.size(); ++i)
++            check(r.log[i].kind == 'W', "Nur strukturelle Schreibaufrufe");
++        check(i + 1 == r.log.size() && r.log[i].kind == 'C' &&
++              r.log[i].n == h, "Tatsächlicher Schluss desselben Handles");
++    };
++
++    // Initialdatei über das private VFS erzeugen.
++    auto initial = run_save(true, -1, -1, false, false, false);
++    check(!initial.exception && initial.result, "Initialer Save");
++    sequence(initial, false);
++
++    auto long_save = run_save(true, -1, -1, false, false, false);
++    check(!long_save.exception && long_save.result, "Lange Generation");
++    sequence(long_save, true);
++    check(long_save.log[0].result, "Entfernen der Initialdatei");
++    const auto long_bytes = bytes();
++
++    auto short_save = run_save(false, -1, -1, false, false, false);
++    check(!short_save.exception && short_save.result, "Kurze Generation");
++    sequence(short_save, true);
++    check(short_save.log[0].result, "Entfernen der langen Generation");
++    const auto reference = bytes();
++    check(reference.size() == 108 + 2 * 79 && long_bytes.size() == 108 + 5 * 79, "Längen beider Generationen");
++
++    const auto calls = ws(short_save);
++    std::size_t offset = 0, wi = 0;
++    auto take = [&](UINT32 expected) {
++        check(wi < calls.size() && calls[wi].n == expected &&
++              calls[wi].done == expected && calls[wi].result,
++              "Schreibgröße, Bytezähler und Ergebnis");
++        check(offset + expected <= reference.size(), "Schreibbereich");
++        const auto old = offset;
++        offset += expected;
++        ++wi;
++        return old;
++    };
++    auto u32 = [&](std::size_t i) {
++        check(i + 4 <= reference.size(), "Wortgrenze");
++        return std::uint32_t(reference[i]) |
++               (std::uint32_t(reference[i + 1]) << 8) |
++               (std::uint32_t(reference[i + 2]) << 16) |
++               (std::uint32_t(reference[i + 3]) << 24);
++    };
++    auto a = take(36), b = take(36);
++    for (unsigned p = 1; p < 10; ++p) {
++        check(u32(a + 4 * (p - 1)) == p, "Aktuelle Seite");
++        check(u32(b + 4 * (p - 1)) == p + 1, "Letzte Seite");
++    }
++    unsigned world_index = 0, object_index = 0, last_index = 0;
++    for (unsigned p = 1; p < 10; ++p) {
++        const unsigned count = p == 1 || p == 9 ? 1 : 0;
++        auto pos = take(4);
++        check(u32(pos) == count, "Slotzähler");
++        if (!count) continue;
++        world_index = static_cast<unsigned>(wi);
++        pos = take(18);
++        for (auto k : {1u, 2u, 3u, 9u, 15u})
++            check(reference[pos + k] == 0, "Genullte Füllbytes seit Patch 256");
++        check(reference[pos] == 1 && u32(pos + 4) == 6001u + 400u * p &&
++              reference[pos + 8] == 0 && reference[pos + 10] == p && reference[pos + 11] == 0x12 &&
++              reference[pos + 12] == 0 && reference[pos + 13] == 1 && reference[pos + 14] == 0 &&
++              reference[pos + 16] == 4 && reference[pos + 17] == 5,
++              "Alle definierten Felder des Weltkopfs");
++        object_index = static_cast<unsigned>(wi);
++        pos = take(5);
++        check(u32(pos) == 0 && reference[pos + 4] == 0, "Genullter Objektkopf");
++        pos = take(4);
++        check(u32(pos) == 1, "Originaler leerer Standardstapel mit einem Eintrag");
++        pos = take(48);
++        std::array<unsigned char, 48> body{};
++        body[40] = static_cast<unsigned char>(0x10 + p);
++        check(std::equal(body.begin(), body.end(), reference.begin() + pos), "Alle 48 Objektbytes");
++        last_index = static_cast<unsigned>(wi);
++        pos = take(4);
++        check(u32(pos) == 0, "Keine Anhänge");
++    }
++    check(wi == calls.size() && offset == reference.size(), "Dateiende");
++    check(world_index < object_index && object_index < last_index &&
++          last_index + 1 == calls.size(), "Letzter Satz");
++
++    if (recordWriter) {
++        std::printf("IPQ-short %zu:", reference.size());
++        for (const auto value : reference) std::printf("%02x", unsigned(value));
++        std::printf("\n");
++    }
++
++    for (unsigned target = 0; target < calls.size(); ++target) {
++        // Vor jedem Versuch existiert eine private Datei.
++        auto prime = run_save(false, -1, -1, false, false, false);
++        check(!prime.exception && prime.result, "Fehlertest vorbereiten");
++        auto r = run_save(false, int(target), -1, false, false, false);
++        check(!r.exception && !r.result, "Partieller Save meldet Fehler");
++        sequence(r, true);
++        check(r.log[0].result, "Vor partiellem Save entfernt");
++        const auto w = ws(r);
++        check(w.size() == target + 1 && w.back().n == calls[target].n &&
++              w.back().done + 1 == w.back().n && !w.back().result,
++              "Partieller Bytezähler");
++        std::size_t expected = 0;
++        for (unsigned i = 0; i < target; ++i) {
++            check(w[i].n == calls[i].n && w[i].done == w[i].n && w[i].result,
++                  "Vorheriger Schreibaufruf vollständig");
++            expected += w[i].done;
++        }
++        expected += w.back().done;
++        const auto got = bytes();
++        check(got.size() == expected, "Partielle Dateilänge");
++        if (recordWriter) std::printf("short %u %u %u %zu\n", target, w.back().n, w.back().done, got.size());
++        for (std::size_t i = 0; i < got.size(); ++i)
++            check(got[i] == reference[i], "Definiertes Präfix");
++    }
++
++    auto prime = run_save(true, -1, -1, false, false, false);
++    check(!prime.exception && prime.result, "Öffnungsfehler vorbereiten");
++    auto no_open = run_save(false, -1, -1, false, true, false);
++    check(!no_open.exception && !no_open.result && no_open.log.size() == 3 &&
++          no_open.log[0].kind == 'D' && no_open.log[0].result &&
++          no_open.log[1].kind == 'O' && !no_open.log[1].result &&
++          no_open.log[2].kind == 'C' && !no_open.log[2].n &&
++          !fs::exists(path), "Öffnungsfehler und FileClose(0)");
++
++    prime = run_save(true, -1, -1, false, false, false);
++    check(!prime.exception && prime.result, "Entfernungsfehler vorbereiten");
++    const auto previous = bytes();
++    auto unchanged = run_save(false, -1, -1, true, true, false);
++    check(!unchanged.exception && !unchanged.result && unchanged.log.size() == 3 &&
++          unchanged.log[0].kind == 'D' && !unchanged.log[0].result &&
++          unchanged.log[1].kind == 'O' && !unchanged.log[1].result &&
++          unchanged.log[2].kind == 'C' && !unchanged.log[2].n &&
++          bytes() == previous, "Abgelehntes Löschen und Öffnen lässt die vorhandene Datei bestehen");
++    auto no_delete = run_save(false, -1, -1, true, false, false);
++    check(!no_delete.exception && no_delete.log.size() >= 3 &&
++          no_delete.log[0].kind == 'D' && !no_delete.log[0].result &&
++          no_delete.log[0].n && no_delete.log[0].done,
++          "Datei bleibt beim fehlgeschlagenen Entfernen zunächst vorhanden");
++    sequence(no_delete, true);
++    const auto mixed = bytes();
++    check(no_delete.result && mixed.size() == previous.size() && mixed.size() > reference.size(),
++          "Die kurze Generation ersetzt nur das Präfix");
++    for (std::size_t i = 0; i < reference.size(); ++i)
++        check(mixed[i] == reference[i], "Erneuerter Dateianfang");
++    check(std::equal(mixed.begin() + reference.size(), mixed.end(), previous.begin() + reference.size()),
++          "Der komplette Rest stammt aus derselben Datei vor dem Ersatz");
++    setup(true);
++    check(LoadInventoryPoolQ(slot), "Das Original nimmt den gemischten Inhalt an");
++    for (int p = 1; p < INVPOOLLISTNUM; ++p) {
++        const auto& pool = pInventoryPoolListQ[p];
++        if (p == 1 || p == 9) {
++            check(pool.size() == 40 && iCurrentInventoryPoolPageQ[p] == 0 &&
++                  iLastInventoryPoolPageQ[p] == 1 &&
++                  same(pool.front(), item(2, p, 0)), "Die kürzere neue Generation wurde geladen");
++            for (std::size_t i = 1; i < pool.size(); ++i)
++                check(same(pool[i], WORLDITEM{}), "Leere Zusatzplätze trotz alter Enddaten");
++        } else {
++            check(pool.empty() && iCurrentInventoryPoolPageQ[p] == p && iLastInventoryPoolPageQ[p] == p + 1,
++                  "Leere Pools erhalten ihre Seitennummern");
++        }
++    }
++    guard();
++    check(bytes() == mixed, "Laden verändert den Teilersatz nicht");
++    if (recordWriter) {
++        std::printf("old-tail %zu loaded 1\n", mixed.size() - reference.size());
++        std::printf("IPQ-delete-failed result=%u length=%ju\n",
++                    unsigned(no_delete.result),
++                    static_cast<std::uintmax_t>(fs::file_size(path)));
++    }
++
++    prime = run_save(false, -1, -1, false, false, false);
++    check(!prime.exception && prime.result, "Schreibausnahme vorbereiten");
++    auto ex = run_save(false, -1, int(world_index), false, false, false);
++    check(ex.exception == 1 && !ex.log.empty() && ex.log.back().kind == 'X',
++          "Schreibausnahme propagiert; Handle durch Scope geschlossen");
++    std::size_t prefix = 0;
++    for (unsigned i = 0; i < world_index; ++i) prefix += calls[i].n;
++    check(fs::file_size(path) == prefix, "Länge nach Schreibausnahme");
++
++    prime = run_save(false, -1, -1, false, false, false);
++    check(!prime.exception && prime.result, "Schlussausnahme vorbereiten");
++    ex = run_save(false, -1, -1, false, false, true);
++    check(ex.exception == 2, "Schlussausnahme propagiert");
++    sequence(ex, true);
++    check(!live && fs::file_size(path) == reference.size(),
++          "Vor Ausnahme tatsächlich geschlossen");
++    if (recordWriter) std::printf("open-fail 0 write-throw %zu close-throw %zu\n", prefix, reference.size());
++}
++
++void wire(const fs::path& path) {
++    constexpr Pool guard{2, 4, 3};
++    const std::array<INT32, 9> current{{
++        INT32_MIN, INT32_MAX, -1, 0x12345678, 0, 17, -27, 1, -2
++    }};
++    const std::array<INT32, 9> last{{
++        0, -1, 17, INT32_MIN, -2, 0x12345678, INT32_MAX, -27, 1
++    }};
++
++    State saved{}, dirty{}, cleared{};
++    saved[0] = dirty[0] = cleared[0] = guard;
++    for (int p = 1; p != INVPOOLLISTNUM; ++p) {
++        saved[p] = {current[p-1], last[p-1], 0};
++        dirty[p] = {3, 4, 2};
++    }
++
++    std::vector<unsigned char> expected;
++    auto le = [&](INT32 v) {
++        const auto u = static_cast<uint32_t>(v);
++        for (unsigned b = 0; b != 4; ++b)
++            expected.push_back(static_cast<unsigned char>(u >> (8*b)));
++    };
++    for (auto v : current) le(v);
++    for (auto v : last) le(v);
++    for (int p = 1; p != INVPOOLLISTNUM; ++p) le(0);
++    check(expected.size() == 108, "Seitendatei mit 108 Byte");
++
++    select(modes[0]);
++    seed(0, guard, 0);
++    auto inspectPrefix = [&](std::size_t n) {
++        check(fs::file_size(path) == n, "Physische Dateilänge");
++        std::ifstream in(path, std::ios::binary);
++        check(bool(in), "Physische Datei öffnen");
++        std::vector<unsigned char> physical(
++            (std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
++        check(!in.bad() && physical.size() == n &&
++              std::equal(physical.begin(), physical.end(), expected.begin()),
++              "Physisches Präfix und Dateiende");
++    };
++
++    for (std::size_t n = 0; n <= expected.size(); ++n) {
++        for (int p = 1; p != INVPOOLLISTNUM; ++p)
++            seed(p, saved[p], 0);
++
++#ifdef P710_RUST_SAVE
++        const auto beforeSave = wireCalls;
++#endif
++        wireWrites.start(108);
++        const BOOLEAN wrote = SaveInventoryPoolQ(slot);
++        wireWrites.active = false;
++#ifdef P710_RUST_SAVE
++        check(wireCalls.encPages - beforeSave.encPages == 2 &&
++              wireCalls.encCount - beforeSave.encCount == 9 &&
++              wireCalls.decPages == beforeSave.decPages &&
++              wireCalls.plan == beforeSave.plan,
++              "Rust-Schreibexporte pro Feld");
++#endif
++        check(wrote, "Reguläres privates Speichern");
++        check(wireWrites.requests == 11 && wireWrites.bytes == 108, "Elf VFS-Schreibaufträge");
++        verify(saved, saved, 0);
++
++        inspectPrefix(108);
++        fs::resize_file(path, n);
++        inspectPrefix(n);
++
++        for (int p = 1; p != INVPOOLLISTNUM; ++p)
++            seed(p, dirty[p], 8);
++
++#ifdef P710_RUST_SAVE
++        const auto beforeLoad = wireCalls;
++#endif
++        wireReads.start(static_cast<unsigned>(n));
++        const BOOLEAN loaded = LoadInventoryPoolQ(slot);
++        wireReads.active = false;
++
++#ifdef P710_RUST_SAVE
++        const unsigned pages = unsigned(n >= 36) + unsigned(n >= 72);
++#endif
++        const unsigned counts = n >= 72
++            ? unsigned((n - 72) / 4) : 0;
++
++        check(bool(loaded) == (n == expected.size()), "Rückgabe für jedes Präfix");
++        if (loaded) verify(saved, saved, 0);
++        else verify(cleared, cleared, 0);
++
++        const unsigned requests = n < 36 ? 1 : n < 72 ? 2 : 2 + counts + unsigned(n < expected.size());
++        check(wireReads.requests == requests && wireReads.bytes == n, "VFS-Lesefolge bis zum Dateiende");
++#ifdef P710_RUST_SAVE
++        check(wireCalls.decPages - beforeLoad.decPages ==
++                  pages &&
++              wireCalls.plan - beforeLoad.plan ==
++                  counts &&
++              wireCalls.encPages == beforeLoad.encPages &&
++              wireCalls.encCount == beforeLoad.encCount,
++              "Rust-Leseexporte nur nach vollständigem Feld");
++#endif
++    }
++
++#ifdef P710_RUST_SAVE
++    check(wireCalls.encPages == 218 && wireCalls.encCount == 981 &&
++          wireCalls.decPages == 110 && wireCalls.plan == 153,
++          "Gesamtsummen der Metadaten");
++#endif
++}
++
+ void run(const fs::path& path) {
+     constexpr Pool guard{2, 4, 3};
+     State cleared{};
+@@ -525,15 +1145,21 @@
+ int main(int argc, char** argv) {
+     try {
+         recording = argc == 2 && std::strcmp(argv[1], "--inventory-record") == 0;
++        const bool writerRecord = argc == 2 && std::strcmp(argv[1], "--writer-record") == 0;
++        const bool writing = writerRecord || (argc == 2 && std::strcmp(argv[1], "--writer") == 0);
++        const bool metadata = argc == 2 && std::strcmp(argv[1], "--wire") == 0;
+         const bool old = argc == 2 && std::strcmp(argv[1], "--legacy") == 0;
+         const bool lbe = argc == 2 && std::strcmp(argv[1], "--lbe") == 0;
+         const bool limits = argc == 2 && std::strcmp(argv[1], "--bounds") == 0;
+ #ifdef P710_RUST_SAVE
++        const bool wireDispatch = argc == 2 && std::strcmp(argv[1], "--wire-dispatch") == 0;
+         const bool dispatch = argc == 2 && std::strcmp(argv[1], "--dispatch") == 0;
+ #else
+         constexpr bool dispatch = false;
+-#endif
+-        check(argc == 1 || recording || old || limits || lbe || dispatch, "Unerwartete Testoption");
++        constexpr bool wireDispatch = false;
++#endif
++        if (!writing) check(argc == 1 || recording || metadata || wireDispatch || old || limits || lbe || dispatch,
++                            "Unerwartete Testoption");
+         Temporary temporary;
+         fs::current_path(temporary.root);
+         fs::create_directory(temporary.root / "saves");
+@@ -553,11 +1179,42 @@
+             check(save.parent_path() == fs::path("saves") && save.has_extension(),
+                   "Nativer Slot-0-Name liegt im privaten Save-Verzeichnis");
+             const auto path = temporary.root / (save.string() + ".IPQ");
+-            if (old) legacy(path);
++            if (writing) writer(path, writerRecord);
++            else if (metadata || wireDispatch) wire(path);
++            else if (old) legacy(path);
+             else if (limits) bounds(path);
+             else if (lbe) lbeRollback(path);
+             else run(path);
+         }
++        if (writing) {
++#ifdef P710_RUST_SAVE
++            if (slotCalls != 110 || wireCalls.encPages != 103 || wireCalls.encCount != 374 ||
++                wireCalls.decPages != 2 || wireCalls.plan != 9 || headsWritten != 97 || headsRead != 2)
++                throw std::runtime_error("Rust-Aufrufe beim Inventarschreiben");
++#endif
++            std::printf("PASS: Schreibfolge, VFS und Datei (%u Prüfungen)\n", checks);
++            return std::fflush(stdout) == 0 ? 0 : 1;
++        }
++        if (metadata) {
++            std::puts("PASS: 109 inventory lengths, 108 short files");
++            return 0;
++        }
++#ifdef P710_RUST_SAVE
++        if (wireDispatch) {
++            const auto measured = wireCalls;
++            for (const uint64_t size : {UINT64_C(0), UINT64_C(0x7fffffff), UINT64_C(0x80000000),
++                                        UINT64_C(0xffffffff), UINT64_C(0x100000000),
++                                        UINT64_C(0x100000001), UINT64_MAX}) {
++                const auto wire = ja2_save_pool_count_encode(size);
++                const auto expected = static_cast<INT32>(size);
++                check(std::memcmp(wire.bytes, &expected, sizeof expected) == 0, "Alte 32-Bit-Konvertierung");
++            }
++            check(wireCalls.encCount == measured.encCount + 7, "Sieben direkte Breitenprüfungen");
++            std::printf("PASS: pool pages %u/%u, counts %u/%u, 7 size conversions\n", measured.encPages,
++                        measured.decPages, measured.encCount, measured.plan);
++            return 0;
++        }
++#endif
+         if (old) {
+ #ifdef P710_RUST_SAVE
+             check(slotCalls == 5 && plans == std::array<unsigned, 4>{0, 16, 2, 1}, "Version 101 und Rust-Aufrufe");

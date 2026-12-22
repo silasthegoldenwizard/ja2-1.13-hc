@@ -1,0 +1,339 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -6935,17 +6935,18 @@
+         memcpy(&value, next, sizeof(value));
+         return skip(sizeof(value));
+     }
+-    bool object(unsigned depth, bool dealer = false) {
++    enum class ObjectRules { Soldier, Dealer, Physics };
++    bool object(unsigned depth, ObjectRules rules = ObjectRules::Soldier) {
+         UINT16 item;
+         UINT8 number;
+         int count;
+         if (depth > 64 || !read(item) || item >= MAXITEMS || !read(number) ||
+             !skip(2) || !read(count) || count < number || count >= 512 || (!count && item != NONE))
+             return false;
+-        if (dealer && depth == 1 && (!number || item == NONE || item >= gMAXITEMS_READ)) return false;
++        if (rules == ObjectRules::Dealer && depth == 1 && (!number || item == NONE || item >= gMAXITEMS_READ)) return false;
+         for (int i = 0; i < count; ++i) {
+             if (left < sizeof(ObjectData)) return false;
+-            if (dealer) {
++            if (rules != ObjectRules::Soldier) {
+                 // The native loader returns false for invalid references without
+                 // necessarily setting the global buffer failure flag.
+                 UINT16 ammo, bomb;
+@@ -6959,13 +6960,36 @@
+                 static_cast<UINT8>(next[2]) == 255;
+             int attachments;
+             if (!skip(sizeof(ObjectData)) || !read(attachments) || attachments < 0) return false;
+-            for (int a = 0; a < attachments; ++a) if (!object(depth + 1, dealer)) return false;
++            for (int a = 0; a < attachments; ++a) if (!object(depth + 1, rules)) return false;
+             if (bag) {
+                 int id, slots;
+                 if (!skip(12) || !read(id) || id < 0 || id == INT_MAX || !skip(4) ||
+                     !read(slots) || slots < 0 || slots > MAX_ITEMS_IN_LBE) return false;
+-                for (int k = 0; k < slots; ++k) if (!object(depth + 1, dealer)) return false;
++                for (int k = 0; k < slots; ++k) if (!object(depth + 1, rules)) return false;
+             }
++        }
++        return true;
++    }
++    bool flight() {
++        static_assert(sizeof(BULLET) == 672 && offsetof(BULLET, ubFirerID) == 484 &&
++            offsetof(BULLET, ubTargetID) == 486 && offsetof(BULLET, usAmmoType) == 496);
++        static_assert(sizeof(SoldierID) == 2 && TOTAL_SOLDIERS == 1284 && MAXITEMS == 16001 &&
++            NUM_OBJECT_SLOTS == 50 && SIZEOF_REAL_OBJECT_POD == 243);
++        UINT32 shots;
++        if (!read(shots) || shots > 1000) return false; // NUM_BULLET_SLOTS in bullets.cpp
++        for (UINT32 i = 0; i < shots; ++i) {
++            const auto* shot = next;
++            if (!skip(sizeof(BULLET))) return false;
++            UINT16 firer, target, ammo;
++            memcpy(&firer, shot + offsetof(BULLET, ubFirerID), sizeof(firer));
++            memcpy(&target, shot + offsetof(BULLET, ubTargetID), sizeof(target));
++            memcpy(&ammo, shot + offsetof(BULLET, usAmmoType), sizeof(ammo));
++            if (firer > TOTAL_SOLDIERS || target > TOTAL_SOLDIERS || ammo >= MAXITEMS) return false;
++        }
++        UINT32 objects;
++        if (!read(objects) || objects > NUM_OBJECT_SLOTS) return false;
++        for (UINT32 i = 0; i < objects; ++i) {
++            if (!skip(SIZEOF_REAL_OBJECT_POD) || !object(1, ObjectRules::Physics)) return false;
+         }
+         return true;
+     }
+@@ -7018,7 +7042,7 @@
+             if (!read(count) || count < 0 ||
+                 static_cast<size_t>(count) > left / SIZEOF_DEALER_SPECIAL_ITEM_POD) return false;
+             for (int j = 0; j < count; ++j)
+-                if (!skip(SIZEOF_DEALER_SPECIAL_ITEM_POD) || !object(1, true)) return false;
++                if (!skip(SIZEOF_DEALER_SPECIAL_ITEM_POD) || !object(1, ObjectRules::Dealer)) return false;
+         }
+         return true;
+     }
+@@ -7169,6 +7193,28 @@
+     return native;
+ }
+ 
++#ifdef P710_RUST_SAVE
++void SaveItemClasses187(UINT8 (&classes)[MAXITEMS]) {
++    for (size_t i = 0; i < MAXITEMS; ++i) {
++        const auto type = Item[i].usItemClass;
++        classes[i] = (type == IC_LBEGEAR ? 1 : 0) | (type & (IC_GUN | IC_LAUNCHER) ? 2 : 0);
++    }
++}
++#endif
++
++size_t FlightSpan187(const CHAR8* start, size_t remaining) {
++    SaveSpan187 cursor{start, remaining};
++    const size_t native = cursor.flight() ? remaining - cursor.left : 0;
++#ifdef P710_RUST_SAVE
++    UINT8 classes[MAXITEMS];
++    SaveItemClasses187(classes);
++    const auto bytes = ja2_save_flight_span_187(
++        {reinterpret_cast<const UINT8*>(start), remaining}, {classes, sizeof(classes)});
++    if (bytes == native) return bytes;
++#endif
++    return native;
++}
++
+ size_t DealerSpan187(const CHAR8* start, size_t remaining) {
+     static_assert(NUM_ARMS_DEALERS == 80 && sizeof(ARMS_DEALER_STATUS) == 48020 &&
+         SIZEOF_DEALER_SPECIAL_ITEM_POD == 17 && SIZEOF_OBJECTTYPE_POD == 5);
+@@ -7178,10 +7224,7 @@
+     const size_t native = cursor.dealers() ? remaining - cursor.left : 0;
+ #ifdef P710_RUST_SAVE
+     UINT8 classes[MAXITEMS];
+-    for (size_t i = 0; i < MAXITEMS; ++i) {
+-        const auto type = Item[i].usItemClass;
+-        classes[i] = (type == IC_LBEGEAR ? 1 : 0) | (type & (IC_GUN | IC_LAUNCHER) ? 2 : 0);
+-    }
++    SaveItemClasses187(classes);
+     const auto bytes = ja2_save_dealer_span_187(
+         {reinterpret_cast<const UINT8*>(start), remaining}, {classes, sizeof(classes)}, gMAXITEMS_READ);
+     if (bytes == native) return bytes;
+@@ -7256,6 +7299,10 @@
+ }
+ 
+ #if defined(P710_NATIVE_HOST)
++size_t NativeTestFlightSpan187(const CHAR8* start, size_t remaining) {
++    return FlightSpan187(start, remaining);
++}
++
+ size_t NativeTestGeneralSpan187(const CHAR8* start, size_t remaining) {
+     return GeneralSpan187(start, remaining);
+ }
+@@ -7612,9 +7659,10 @@
+ 			!strategyAndMaps() ||
+ 			!consume(DialogueSpan187(cursor, remaining)) ||
+ 			!consume(DealerSpan187(cursor, remaining)) ||
+-			!consume(GeneralSpan187(cursor, remaining)))
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Invalid save block between soldiers and militia paths before teardown"));
++			!consume(GeneralSpan187(cursor, remaining)) ||
++			!consume(FlightSpan187(cursor, remaining)))
++		{
++			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Invalid save block between soldiers and physics objects before teardown"));
+ 			saveInput.FreeBuffer();
+ 			return FALSE;
+ 		}
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -654,6 +654,13 @@
+ target_link_libraries(p710_native_physics_save_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ add_test(NAME saves.original_physics_object_count COMMAND p710_native_physics_save_tests)
++add_test(NAME save.flight_span_matrix COMMAND p710_native_physics_save_tests --flight-span)
++if(P710_RUST_SAVE)
++  add_dependencies(p710_native_physics_save_tests p710_rust_save_header)
++  target_compile_definitions(p710_native_physics_save_tests PRIVATE P710_RUST_SAVE)
++  target_link_options(p710_native_physics_save_tests PRIVATE "LINKER:--wrap=ja2_save_flight_span_187")
++  add_test(NAME save.flight_span_dispatch COMMAND p710_native_physics_save_tests --flight-span-dispatch)
++endif()
+ add_executable(p710_native_bobbyr_mailorder_save_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_bobbyr_mailorder_save_tests.cpp")
+ target_link_libraries(p710_native_bobbyr_mailorder_save_tests PRIVATE
+diff --git a/tests/native-core/native_physics_save_tests.cpp b/tests/native-core/native_physics_save_tests.cpp
+--- a/tests/native-core/native_physics_save_tests.cpp
++++ b/tests/native-core/native_physics_save_tests.cpp
+@@ -1,6 +1,15 @@
+ 
+ 
+ #include "physics.h"
++#include "Bullets.h"
++#include "GameVersion.h"
++#include "Items.h"
++#include "SaveLoadGame.h"
++#include <cstring>
++#include <cstdio>
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++#endif
+ #include "BufferMan.h"
+ 
+ #include <cstdlib>
+@@ -88,8 +97,162 @@
+ }
+ }
+ 
+-int main() {
++extern size_t NativeTestFlightSpan187(const CHAR8*, size_t);
++#ifdef P710_RUST_SAVE
++namespace {
++const UINT8* spanData;
++size_t spanLength, spanExpected, spanCalls;
++unsigned spanFault;
++}
++extern "C" decltype(ja2_save_flight_span_187) __real_ja2_save_flight_span_187;
++extern "C" size_t __wrap_ja2_save_flight_span_187(Ja2SaveBytes input, Ja2SaveBytes flags) {
++    const auto bytes = __real_ja2_save_flight_span_187(input, flags);
++    check(flags.data && flags.len == MAXITEMS, "flight class view");
++    for (unsigned i = 0; i < MAXITEMS; ++i) {
++        const auto type = Item[i].usItemClass;
++        check(flags.data[i] == (unsigned(type == IC_LBEGEAR) + 2 * bool(type & (IC_GUN | IC_LAUNCHER))),
++              "flight item class");
++    }
++    check(input.data == spanData && input.len == spanLength && bytes == spanExpected,
++          "flight span arguments and extent");
++    ++spanCalls;
++    switch (spanFault) {
++        case 1: return bytes ? 0 : 8;
++        case 2: return bytes + 1;
++        case 3: return SIZE_MAX;
++        default: return bytes;
++    }
++}
++#endif
++namespace {
++bool record;
++void checkSpan(const Bytes& data, size_t limit, size_t expected) {
++    check(limit <= data.size(), "flight span input range");
++#ifdef P710_RUST_SAVE
++    spanData = reinterpret_cast<const UINT8*>(data.data());
++    spanLength = limit;
++    spanExpected = expected;
++    spanCalls = 0;
++#endif
++    const auto bytes = NativeTestFlightSpan187(reinterpret_cast<const CHAR8*>(data.data()), limit);
++    check(bytes == expected, "flight span extent");
++#ifdef P710_RUST_SAVE
++    check(spanCalls == 1, "one flight span call");
++    spanData = nullptr;
++#endif
++    if (record) {
++        const UINT32 pair[] = {UINT32(limit), UINT32(bytes)};
++        check(std::fwrite(pair, 4, 2, stdout) == 2, "flight record");
++    }
++}
++}
++namespace {
++template<class T> void put(Bytes& bytes, size_t at, T value) {
++    check(at + sizeof(value) <= bytes.size(), "flight fixture offset");
++    std::memcpy(bytes.data() + at, &value, sizeof(value));
++}
++
++Bytes flightFixture() {
++    // Two bullets, an empty object, then a bag holding a gun with a trigger.
++    Bytes b(2054);
++    put(b, 0, 2u);
++    put(b, 4 + 484, UINT16(1283));
++    put(b, 4 + 486, UINT16(1284));
++    put(b, 676 + 484, UINT16(1284));
++    put(b, 676 + 486, UINT16(1283));
++    put(b, 676 + 496, UINT16(16000));
++    put(b, 1348, 2u);
++    // First object: 1352 + 243 + 9 = 1604. Second prefix ends at 1847.
++    put(b, 1847, UINT16(1));
++    b[1849] = 1;
++    put(b, 1852, 1);
++    b[1858] = 255;
++    put(b, 1908 + 12, 72);
++    put(b, 1908 + 20, 1);
++    put(b, 1932, UINT16(16000));
++    b[1934] = 1;
++    put(b, 1937, 1);
++    put(b, 1941 + 6, UINT16(16000));
++    put(b, 1989, 1);
++    put(b, 1993, UINT16(234));
++    b[1995] = 1;
++    put(b, 1998, 1);
++    put(b, 2002 + 4, UINT16(16000));
++    b[2002 + 10] = 3;
++    return b;
++}
++void flightSpans() {
++    guiCurrentSaveGameVersion = 187;
++    Item[1].usItemClass = IC_LBEGEAR;
++    Item[16000].usItemClass = IC_GUN;
++    gMAXITEMS_READ = 15;
++    const auto full = flightFixture();
++    const auto again = [&] { checkSpan(full, full.size(), full.size()); };
++    again();
++    for (size_t cut = 0; cut < full.size(); ++cut) {
++        checkSpan(full, cut, 0);
++        again();
++    }
++    auto trial = [&](size_t at, auto value, unsigned extent = 0) {
++        auto bytes = full;
++        put(bytes, at, value);
++        checkSpan(bytes, bytes.size(), extent);
++        again();
++    };
++    for (unsigned at : {4, 676}) {
++        for (unsigned field : {484, 486}) {
++            trial(at + field, UINT16(1285));
++            trial(at + field, UINT16(65535));
++        }
++        trial(at + 496, UINT16(16001));
++        trial(at + 496, UINT16(65535));
++    }
++    for (unsigned at : {0, 1348}) trial(at, UINT32(-1));
++    for (unsigned at : {1595, 1847, 1932, 1993, 1947, 2006}) trial(at, UINT16(16001));
++    for (unsigned at : {1600, 1852, 1904, 1928, 1937, 1989, 1998, 2050}) trial(at, INT32(-1));
++    trial(1920, INT32(-1));
++    trial(1920, INT32_MAX);
++    trial(1937, 512);
++    trial(1852, 0);
++    trial(1595, UINT16(1));
++    trial(1348, 0u, 1352);
++    trial(1348, 1u, 1604);
++    trial(1928, 0, 1932);
++    trial(1989, 0, 1993);
++    trial(1858, UINT8(0), 1908);
++    Bytes empty(9);
++    checkSpan(empty, 8, 8);
++    checkSpan(empty, 9, 8);
++    for (unsigned n : {1000, 1001}) {
++        Bytes shots(8 + n * 672);
++        put(shots, 0, n);
++        checkSpan(shots, shots.size(), n == 1000 ? shots.size() : 0);
++        again();
++    }
++    for (unsigned n : {50, 51}) {
++        Bytes objects(8 + n * 252);
++        put(objects, 4, n);
++        checkSpan(objects, objects.size(), n == 50 ? objects.size() : 0);
++        again();
++    }
++}
++}
++
++int main(int argc, char** argv) {
+     try {
++#ifdef P710_RUST_SAVE
++        if (argc == 2 && !std::strcmp(argv[1], "--flight-span-dispatch")) {
++            for (spanFault = 1; spanFault <= 3; ++spanFault) flightSpans();
++            std::puts("PASS: flight span substitutions and retries");
++            return 0;
++        }
++#endif
++        record = argc == 2 && !std::strcmp(argv[1], "--flight-span-record");
++        if (record || (argc == 2 && !std::strcmp(argv[1], "--flight-span"))) {
++            flightSpans();
++            if (!record) std::puts("PASS: flight span boundaries before teardown");
++            return std::ferror(stdout) ? 1 : 0;
++        }
+         rejectOutOfCapacityCount();
+         rejectTruncatedObject();
+         acceptEmptyTable();

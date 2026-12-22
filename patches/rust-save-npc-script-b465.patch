@@ -1,0 +1,270 @@
+diff --git a/TacticalAI/NPC.cpp b/TacticalAI/NPC.cpp
+--- a/TacticalAI/NPC.cpp
++++ b/TacticalAI/NPC.cpp
+@@ -5,6 +5,7 @@
+ 	#include "Soldier Profile.h"
+ 
+ 	#include "NPC.h"
++#include <cstddef>
+ #include <initializer_list>
+ #ifdef P710_RUST_SAVE
+ #include "ja2_save.h"
+@@ -146,6 +147,41 @@
+ // NPC QUOTE LOW LEVEL ROUTINES
+ //
+ 
++namespace {
++// Only for newly allocated script records. Assignment to an existing record
++// deliberately preserves its filler and the two reserved dialogue levels.
++void ExpandNpcScript(NPCQuoteInfo& dest, const _old_NPCQuoteInfo& src)
++{
++#ifdef P710_RUST_SAVE
++	static_assert(sizeof(src) == 32 && offsetof(_old_NPCQuoteInfo, ubUnused) == 28);
++	static_assert(sizeof(dest) == 40 && offsetof(NPCQuoteInfo, sRequiredGridNo) == 28 &&
++	              offsetof(NPCQuoteInfo, usGoToGridNo) == 32 && offsetof(NPCQuoteInfo, usSourceDialogueLevel) == 36);
++	static_assert(OLD_WORLD_MAX == 25600 && NOWHERE == -1 && NOTHING == 0);
++	// The language-specific shift can leave the last four unused bytes unset.
++	Ja2LegacyNpcScript input;
++	memcpy(input.bytes, &src, sizeof(input.bytes));
++	const auto result = ja2_save_expand_npc_script(input);
++	NPCQuoteInfo record;
++	memcpy(&record, result.bytes, sizeof(record));
++	const INT16 requirement = src.sRequiredItem;
++	if (record.fFlags == src.fFlags &&
++	    record.sRequiredItem == (requirement < 0 ? NOTHING : requirement) &&
++	    record.sRequiredGridNo == (requirement < 0 ? -INT32(requirement) : NOWHERE) &&
++	    record.usGoToGridNo == (src.usGoToGridno < OLD_WORLD_MAX ? src.usGoToGridno : NOWHERE) &&
++	    !memcmp(result.bytes + 4, input.bytes + 4, 15) && !record.ubFiller &&
++	    record.usSetFactTrue == src.usSetFactTrue && record.usGiftItem == src.usGiftItem &&
++	    !record.usUnused && record.sActionData == src.sActionData &&
++	    !record.usSourceDialogueLevel && !record.usDestDialogueLevel)
++	{
++		dest = record;
++		return;
++	}
++#endif
++	dest = NPCQuoteInfo{};
++	dest = src;
++}
++}
++
+ // WANNE - BMP: DONE!
+ NPCQuoteInfo * LoadQuoteFile( UINT8 ubNPC )
+ {
+@@ -287,7 +323,7 @@
+ 			return NULL;
+ 		}
+ 		for(iRecord=0; iRecord<NUM_NPC_QUOTE_RECORDS; iRecord++)
+-			pFileData[iRecord] = pFileData_old_[iRecord];//dnl ch46 021009
++			ExpandNpcScript(pFileData[iRecord], pFileData_old_[iRecord]);
+ 		MemFree(pFileData_old_);
+ 	}
+ 
+@@ -643,7 +679,7 @@
+ 			return NULL;
+ 		}
+ 		for(iRecord=0; iRecord<NUM_NPC_QUOTE_RECORDS; iRecord++)
+-			pFileData[iRecord] = pFileData_old_[iRecord];//dnl ch46 021009
++			ExpandNpcScript(pFileData[iRecord], pFileData_old_[iRecord]);
+ 		MemFree(pFileData_old_);
+ 	}
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -677,6 +677,25 @@
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ add_test(NAME saves.original_strategic_ai_bounds
+   COMMAND p710_native_strategic_ai_save_tests)
++add_executable(p710_native_npc_script_save_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_npc_script_save_tests.cpp")
++target_link_libraries(p710_native_npc_script_save_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++target_link_options(p710_native_npc_script_save_tests PRIVATE "LINKER:--wrap=_Z10FileExistsPKc"
++  "LINKER:--wrap=_Z8FileOpenPcjhS_"
++  "LINKER:--wrap=_Z8FileReadjPvjPj"
++  "LINKER:--wrap=_Z8FileSeekjjh"
++  "LINKER:--wrap=_Z9FileClosej"
++  "LINKER:--wrap=malloc"
++  "LINKER:--wrap=free")
++add_test(NAME save.scripts_matrix COMMAND p710_native_npc_script_save_tests --scripts)
++if(P710_RUST_SAVE)
++  add_dependencies(p710_native_npc_script_save_tests p710_rust_save_header)
++  target_compile_definitions(p710_native_npc_script_save_tests PRIVATE P710_RUST_SAVE)
++  target_link_options(p710_native_npc_script_save_tests PRIVATE "LINKER:--wrap=ja2_save_expand_npc_script")
++  add_test(NAME save.scripts_dispatch COMMAND p710_native_npc_script_save_tests --scripts-dispatch)
++endif()
++
+ add_executable(p710_native_npc_save_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_npc_save_tests.cpp")
+ target_link_libraries(p710_native_npc_save_tests PRIVATE
+diff --git a/tests/native-core/native_npc_script_save_tests.cpp b/tests/native-core/native_npc_script_save_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_npc_script_save_tests.cpp
+@@ -0,0 +1,165 @@
++#include "types.h"
++#include "FileMan.h"
++#include "GameSettings.h"
++#include "Overhead.h"
++#include "Soldier Profile.h"
++#include "NPC.h"
++#include "MemMan.h"
++#include "BufferMan.h"
++#include "SaveLoadGame.h"
++#include "GameVersion.h"
++#include <array>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <algorithm>
++#include <cstddef>
++
++extern NPCQuoteInfo* LoadQuoteFile(UINT8);
++extern NPCQuoteInfo* LoadCivQuoteFile(UINT8);
++namespace {
++static_assert(sizeof(_old_NPCQuoteInfo)==32 && sizeof(NPCQuoteInfo)==40);
++static_assert(offsetof(NPCQuoteInfo,ubFiller)==19 && offsetof(NPCQuoteInfo,usSourceDialogueLevel)==36);
++using Block=std::array<UINT8,2004>;
++struct Trace {
++    UINT32 civ,format,fill,limit,fail,success,pos,reads,seeks,closed,allocs,frees;
++};
++Trace trace;
++Block bytes;
++void* live[3];
++bool watching,opened,recording;
++unsigned cases;
++void check(bool ok,const char* why){
++    if (!ok) {std::fprintf(stderr,"FAIL: script case %u: %s\n",cases,why);std::exit(1);}
++}
++void emit(const void* ptr,size_t n){
++    if(recording) check(std::fwrite(ptr,1,n,stdout)==n,"record");
++}
++}
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++namespace {
++unsigned converted;
++int flip=-1;
++}
++extern "C" Ja2NpcScript __real_ja2_save_expand_npc_script(Ja2LegacyNpcScript);
++extern "C" Ja2NpcScript __wrap_ja2_save_expand_npc_script(Ja2LegacyNpcScript input){
++    const unsigned offset=trace.format*4+32*converted++;
++    check(trace.format<2 && converted<=50 && !std::memcmp(bytes.data()+offset,input.bytes,28),"legacy prefix");
++    auto out=__real_ja2_save_expand_npc_script(input);
++    if(flip>=0 && converted==50) out.bytes[flip]^=1;
++    return out;
++}
++#endif
++namespace {
++void verify(const std::array<UINT8,2000>& copy,unsigned format){
++    if(format==2){
++        check(!std::memcmp(copy.data(),bytes.data()+4,2000),"B113 unchanged");
++        return;
++    }
++    for(unsigned i=0;i<50;++i){
++        _old_NPCQuoteInfo src{};
++        std::memcpy(&src,bytes.data()+format*4+i*32,28);
++        NPCQuoteInfo expected{};
++        expected=src;
++        check(!std::memcmp(copy.data()+40*i,&expected,40),"converted fields");
++    }
++}
++}
++extern "C" void* __real_malloc(size_t);
++extern "C" void __real_free(void*);
++extern "C" void* __wrap_malloc(size_t n){
++    if(!watching || (n!=1600 && n!=2000)) return __real_malloc(n);
++    check(trace.allocs<3,"allocation count");
++    const unsigned i=trace.allocs++;
++    if(trace.fail==i+1) return nullptr;
++    auto* p=__real_malloc(n);check(p!=nullptr,"allocation");
++    live[i]=p;std::memset(p,trace.fill,n);return p;
++}
++extern "C" void __wrap_free(void* p){
++    if(watching && p) for(void*& slot:live) if(slot==p){slot=nullptr;++trace.frees;break;}
++    __real_free(p);
++}
++extern "C" BOOLEAN __wrap__Z10FileExistsPKc(const char*){return TRUE;}
++extern "C" HWFILE __wrap__Z8FileOpenPcjhS_(STR path,UINT32 mode,BOOLEAN erase,STR profile){
++    check(!opened && path && mode==FILE_ACCESS_READ && !erase && !profile,"open");
++    opened=true;return 77;
++}
++extern "C" BOOLEAN __wrap__Z8FileSeekjjh(HWFILE file,UINT32 pos,UINT8 how){
++    check(opened && file==77 && pos==0 && how==FILE_SEEK_FROM_START,"seek");
++    trace.pos=0;++trace.seeks;return TRUE;
++}
++extern "C" BOOLEAN __wrap__Z8FileReadjPvjPj(HWFILE file,PTR dest,UINT32 n,UINT32* count){
++    check(opened && file==77 && trace.pos<=trace.limit,"read");
++    *count=std::min(n,trace.limit-trace.pos);
++    std::memcpy(dest,bytes.data()+trace.pos,*count);trace.pos+=*count;
++    return trace.fail==10+(++trace.reads) ? FALSE : TRUE;
++}
++extern "C" void __wrap__Z9FileClosej(HWFILE file){
++    check(opened && file==77,"close");opened=false;++trace.closed;
++}
++namespace {
++void run(unsigned civ,unsigned format,unsigned fill,unsigned limit,unsigned fail){
++    trace={civ,format,fill,limit,fail,0,0,0,0,0,0,0};
++    for(size_t i=0;i<bytes.size();++i) bytes[i]=static_cast<UINT8>(i*73+17+i/32);
++    if(format==2) std::memcpy(bytes.data(),"B113",4);
++    else {
++        if(format) std::memcpy(bytes.data(),"9\0005\000",4);
++        const INT16 need[]={-32768,-1,0,1,32767};
++        const UINT16 dest[]={0,25599,25600,65535,1,32768,324};
++        for(unsigned i=0;i<50;++i){
++            auto* p=bytes.data()+format*4+i*32;
++            std::memcpy(p+2,&need[i%5],2);std::memcpy(p+24,&dest[i%7],2);
++        }
++    }
++#ifdef P710_RUST_SAVE
++    converted=0;
++#endif
++    watching=true;
++    auto* out=civ ? LoadCivQuoteFile(0) : LoadQuoteFile(101);
++    trace.success=out!=nullptr;
++    std::array<UINT8,2000> copy{};
++    if(out){std::memcpy(copy.data(),out,copy.size());MemFree(out);}
++    watching=false;
++    check(!opened && trace.closed==1 && !live[0] && !live[1] && !live[2],"cleanup");
++    const unsigned allocations=format==2?1:2+format;
++    const bool success=limit>=(format==2?2004u:1600u) && !(fail>=1 && fail<=allocations) && fail<11;
++    check(success==bool(trace.success),"result");
++    emit(&trace,sizeof trace);
++#ifdef P710_RUST_SAVE
++    check(converted==(success && format!=2 ? 50u : 0u),"script conversion count");
++#endif
++    if(success){verify(copy,format);emit(copy.data(),copy.size());}
++    ++cases;
++}
++void matrix(){
++    for(unsigned civ:{0u,1u}) for(unsigned fmt:{0u,1u,2u}) for(unsigned fill:{0x52u,0xb7u}){
++        const unsigned full=fmt==2?2004:1600;
++        for(unsigned n:{0u,1u,3u,4u,31u,32u,full-1,full,2004u}){
++            run(civ,fmt,fill,n,0);
++            run(civ,fmt,fill,full,0);
++        }
++        for(unsigned fail:{1u,2u,3u,11u,12u}){
++            run(civ,fmt,fill,2004,fail);
++            run(civ,fmt,fill,2004,0);
++        }
++    }
++}
++}
++int main(int argc,char** argv){
++#ifdef P710_RUST_SAVE
++    if(argc==2 && !std::strcmp(argv[1],"--scripts-dispatch")){
++        for(unsigned civ:{0u,1u}) for(unsigned fmt:{0u,1u}) for(int i=0;i<40;++i){
++            flip=i;run(civ,fmt,0xb7,1600,0);
++            flip=-1;run(civ,fmt,0x52,1600,0);
++        }
++        std::puts("PASS: 160 script substitutions and clean follow-ups");
++        return 0;
++    }
++#endif
++    recording=argc==2 && !std::strcmp(argv[1],"--scripts-record");
++    if(!recording && (argc!=2 || std::strcmp(argv[1],"--scripts"))) return 2;
++    matrix();
++    if(!recording) std::printf("PASS: %u NPC script sequences\n",cases);
++    return 0;
++}

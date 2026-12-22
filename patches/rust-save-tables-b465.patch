@@ -1,0 +1,360 @@
+diff --git a/Ja2/SaveTableLayout.h b/Ja2/SaveTableLayout.h
+new file mode 100644
+--- /dev/null
++++ b/Ja2/SaveTableLayout.h
+@@ -0,0 +1,24 @@
++#pragma once
++
++#include "types.h"
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++#endif
++
++namespace save_table {
++enum Kind : UINT8 { Keys, Smoke, Lights };
++struct Layout {
++	UINT16 limit; // zero: table is no longer embedded
++	UINT16 fixed; // zero: read as many records as the count says
++};
++
++inline Layout Plan(UINT32 version, Kind table, Layout native)
++{
++#ifdef P710_RUST_SAVE
++	const auto result = ja2_save_table_layout(version, table);
++	if (result.limit == native.limit && result.fixed == native.fixed)
++		return {result.limit, result.fixed};
++#endif
++	return native;
++}
++}
+diff --git a/Tactical/Keys.cpp b/Tactical/Keys.cpp
+--- a/Tactical/Keys.cpp
++++ b/Tactical/Keys.cpp
+@@ -33,6 +33,7 @@
+ 
+ #include "GameVersion.h"
+ #include "BufferMan.h"
++#include "SaveTableLayout.h"
+ 
+ DOOR_STATUS		*gpDoorStatus = NULL;
+ UINT8					gubNumDoorStatus=0;
+@@ -2077,11 +2078,10 @@
+ 
+ BOOLEAN LoadKeyTableFromSavedGameFile(CHAR8** ppBuffer, UINT32 uiSaveGameVersion)
+ {
+-	INT32 size = sizeof(KEY) * NUM_KEYS;
+-	if ( uiSaveGameVersion < MORE_LOCKS_AND_KEYS )
+-	{
+-		size = sizeof(KEY) * NUM_KEYS_OLD;
+-	}
++	static_assert(MORE_LOCKS_AND_KEYS == 153 && NUM_KEYS_OLD == 64 && NUM_KEYS == 255);
++	const UINT16 count = uiSaveGameVersion < MORE_LOCKS_AND_KEYS ? NUM_KEYS_OLD : NUM_KEYS;
++	const auto plan = save_table::Plan(uiSaveGameVersion, save_table::Keys, {count, count});
++	const INT32 size = sizeof(KEY) * plan.fixed;
+ 
+ 	// Load the KeyTable
+ 	if (!LoadDataFromBuffer(KeyTable, *ppBuffer, size, "KeyTable"))
+diff --git a/TileEngine/SmokeEffects.cpp b/TileEngine/SmokeEffects.cpp
+--- a/TileEngine/SmokeEffects.cpp
++++ b/TileEngine/SmokeEffects.cpp
+@@ -30,6 +30,7 @@
+ 
+ #include "connect.h"
+ #include "BufferMan.h"
++#include "SaveTableLayout.h"
+ 
+ //forward declarations of common classes to eliminate includes
+ class OBJECTTYPE;
+@@ -889,19 +890,23 @@
+ 	INT8 	bLevel;
+ 
+ 	//no longer need to load smoke effects.	They are now in temp files
+-	if ( guiCurrentSaveGameVersion < 75 )
++	static_assert(NUM_SMOKE_EFFECT_SLOTS == 25);
++	const auto version = guiCurrentSaveGameVersion;
++	const auto plan = save_table::Plan(version, save_table::Smoke,
++		{UINT16(version < 75 ? NUM_SMOKE_EFFECT_SLOTS : 0), UINT16(version < 37)});
++	if ( plan.limit )
+ 	{
+ 		UINT32 loadedSmokeCount = 0;
+ 		SMOKEEFFECT loadedSmoke[NUM_SMOKE_EFFECT_SLOTS] = {};
+ 
+ 		//Load the Number of Smoke Effects
+ 		if ( !LoadDataFromBuffer(&loadedSmokeCount, *ppBuffer, sizeof(UINT32), "guiNumSmokeEffects") ||
+-			loadedSmokeCount > NUM_SMOKE_EFFECT_SLOTS )
++			loadedSmokeCount > plan.limit )
+ 			return(FALSE);
+ 
+ 
+ 
+-		const UINT32 recordsToLoad = guiCurrentSaveGameVersion < 37 ? 1 : loadedSmokeCount;
++		const UINT32 recordsToLoad = plan.fixed ? plan.fixed : loadedSmokeCount;
+ 		if ( !LoadBufferContainsElements(*ppBuffer, recordsToLoad, sizeof(SMOKEEFFECT),
+ 			0, "gSmokeEffectData records") )
+ 			return(FALSE);
+diff --git a/TileEngine/LightEffects.cpp b/TileEngine/LightEffects.cpp
+--- a/TileEngine/LightEffects.cpp
++++ b/TileEngine/LightEffects.cpp
+@@ -10,6 +10,7 @@
+ 
+ #include "SaveLoadGame.h"
+ #include "BufferMan.h"
++#include "SaveTableLayout.h"
+ #include "GameVersion.h"	// added by Flugente
+ 
+ 
+@@ -341,14 +342,18 @@
+ 	UINT32	uiCount;
+ 
+ 	//no longer need to load Light effects.	They are now in temp files
+-	if ( guiCurrentSaveGameVersion < 76 )
++	static_assert(NUM_LIGHT_EFFECT_SLOTS == 500);
++	const auto version = guiCurrentSaveGameVersion;
++	const auto plan = save_table::Plan(version, save_table::Lights,
++		{UINT16(version < 76 ? NUM_LIGHT_EFFECT_SLOTS : 0), 0});
++	if ( plan.limit )
+ 	{
+ 		UINT32 loadedLightCount = 0;
+ 		LIGHTEFFECT loadedLights[NUM_LIGHT_EFFECT_SLOTS] = {};
+ 
+ 		//Load the Number of Light Effects
+ 		if ( !LoadDataFromBuffer(&loadedLightCount, *ppBuffer, sizeof(UINT32), "guiNumLightEffects") ||
+-			loadedLightCount > NUM_LIGHT_EFFECT_SLOTS ||
++			loadedLightCount > plan.limit ||
+ 			!LoadBufferContainsElements(*ppBuffer, loadedLightCount, sizeof(LIGHTEFFECT),
+ 				0, "gLightEffectData records") )
+ 			return(FALSE);
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -393,21 +393,27 @@
+                           "${P710_ENGINE_ROOT}/Strategic/Queen Command.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Quests.cpp"
+                           "${P710_ENGINE_ROOT}/TacticalAI/NPC.cpp"
++                          "${P710_ENGINE_ROOT}/TileEngine/SmokeEffects.cpp"
++                          "${P710_ENGINE_ROOT}/TileEngine/LightEffects.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Map Screen Interface Map Inventory.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Map Screen Interface Bottom.cpp")
+     set_property(SOURCE "${source}" APPEND PROPERTY COMPILE_DEFINITIONS
+       "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,p710_engine_Utils>:P710_RUST_SAVE>"
+       "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,p710_engine_TacticalAI>:P710_RUST_SAVE>"
++      "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,p710_engine_TileEngine>:P710_RUST_SAVE>"
+       "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,p710_engine_Strategic>:P710_RUST_SAVE>")
+     set_property(SOURCE "${source}" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_save_include}")
+   endforeach()
+   add_dependencies(p710_engine_Utils p710_rust_save_header)
+   add_dependencies(p710_engine_Strategic p710_rust_save_header)
+   add_dependencies(p710_engine_TacticalAI p710_rust_save_header)
++  add_dependencies(p710_engine_TileEngine p710_rust_save_header)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/Tactical/Squads.cpp" "${P710_ENGINE_ROOT}/Tactical/Vehicles.cpp"
++                      "${P710_ENGINE_ROOT}/Tactical/Keys.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Tactical Save.cpp" APPEND PROPERTY COMPILE_DEFINITIONS
+     "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,p710_engine_Tactical>:P710_RUST_SAVE>")
+   set_property(SOURCE "${P710_ENGINE_ROOT}/Tactical/Squads.cpp" "${P710_ENGINE_ROOT}/Tactical/Vehicles.cpp"
++                      "${P710_ENGINE_ROOT}/Tactical/Keys.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Tactical Save.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_save_include}")
+   add_dependencies(p710_engine_Tactical p710_rust_save_header)
+ endif()
+@@ -694,6 +700,25 @@
+   target_compile_definitions(p710_native_npc_script_save_tests PRIVATE P710_RUST_SAVE)
+   target_link_options(p710_native_npc_script_save_tests PRIVATE "LINKER:--wrap=ja2_save_expand_npc_script")
+   add_test(NAME save.scripts_dispatch COMMAND p710_native_npc_script_save_tests --scripts-dispatch)
++endif()
++
++add_executable(p710_native_table_save_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_table_save_tests.cpp")
++target_link_libraries(p710_native_table_save_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++target_link_options(p710_native_table_save_tests PRIVATE "LINKER:--wrap=_Z9FileWritejPKvjPj"
++  "LINKER:--wrap=_Z12SpreadEffectiht9SoldierIDhaiii"
++  "LINKER:--wrap=_Z16LightSpritePowerih"
++  "LINKER:--wrap=_Z17LightSpriteCreatePcj"
++  "LINKER:--wrap=_Z18LightSpriteDestroyi"
++  "LINKER:--wrap=_Z19LightSpritePositioniss"
++  "LINKER:--wrap=_Z27ConvertGridNoToCenterCellXYiPsS_")
++add_test(NAME save.tables_matrix COMMAND p710_native_table_save_tests --tables)
++if(P710_RUST_SAVE)
++  add_dependencies(p710_native_table_save_tests p710_rust_save_header)
++  target_compile_definitions(p710_native_table_save_tests PRIVATE P710_RUST_SAVE)
++  target_link_options(p710_native_table_save_tests PRIVATE "LINKER:--wrap=ja2_save_table_layout")
++  add_test(NAME save.tables_dispatch COMMAND p710_native_table_save_tests --tables-dispatch)
+ endif()
+ 
+ add_executable(p710_native_npc_save_tests
+diff --git a/tests/native-core/native_table_save_tests.cpp b/tests/native-core/native_table_save_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_table_save_tests.cpp
+@@ -0,0 +1,172 @@
++#include "types.h"
++#include "FileMan.h"
++#include "BufferMan.h"
++#include "Overhead Types.h"
++#include "LightEffects.h"
++#include "SmokeEffects.h"
++#include "Keys.h"
++#include "SaveLoadGame.h"
++#include "random.h"
++#include <array>
++#include <cstdio>
++#include <cstring>
++#include <cstdlib>
++#include <vector>
++extern KEY KeyTable[NUM_KEYS];
++extern LIGHTEFFECT gLightEffectData[500];
++extern UINT32 guiNumLightEffects;
++BOOLEAN SavePreRandomNumbersToSaveGameFile(HWFILE);
++BOOLEAN LoadPreRandomNumbersFromSaveGameFile(CHAR8**);
++namespace {
++using Words=std::vector<UINT32>;
++using Bytes=std::vector<CHAR8>;
++Words actions;
++Bytes written;
++unsigned calls,stop,cases;
++bool recording;
++void check(bool valid,const char* why){
++    if(!valid){std::fprintf(stderr,"FAIL: table case %u: %s\n",cases,why);std::exit(1);}
++}
++void emit(const void* p,size_t n){if(recording && n)check(std::fwrite(p,1,n,stdout)==n,"recording");}
++void record(std::initializer_list<UINT32> words){emit(words.begin(),words.size()*4);}
++}
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++namespace {
++unsigned change,expectedKind,expectedVersion,plans;
++void start(unsigned version,unsigned kind){expectedVersion=version;expectedKind=kind;plans=0;}
++void finish(){check(plans==(expectedKind<3?1u:0u),"one plan per table");}
++}
++extern "C" Ja2SaveTableLayout __real_ja2_save_table_layout(UINT32,UINT8);
++extern "C" Ja2SaveTableLayout __wrap_ja2_save_table_layout(UINT32 v,UINT8 kind){
++    check(!plans++ && kind==expectedKind && v==expectedVersion,"version and table");
++    auto plan=__real_ja2_save_table_layout(v,kind);
++    unsigned limit=kind==0?(v<=152?64:255):kind==1?(v<=74?25:0):(v<=75?500:0);
++    unsigned fixed=kind==0?limit:unsigned(kind==1 && v<=36);
++    check(plan.limit==limit && plan.fixed==fixed,"Rust layout");
++    switch(change){
++        case 1:plan.limit=limit?limit-1:1;break;
++        case 2:plan.fixed=fixed?0:1;break;
++        case 3:plan={65535,65535};break;
++        case 4:plan=kind==0?Ja2SaveTableLayout{64,64}:Ja2SaveTableLayout{0,0};break;
++    }
++    return plan;
++}
++#else
++namespace {
++void start(unsigned,unsigned){}
++void finish(){}
++}
++#endif
++extern "C" BOOLEAN __wrap__Z9FileWritejPKvjPj(HWFILE file,const void* ptr,UINT32 n,UINT32* put){
++    check(file==29 && ptr && put && n,"writer");*put=n-(++calls==stop);
++    const auto* p=static_cast<const CHAR8*>(ptr);written.insert(written.end(),p,p+*put);return TRUE;
++}
++extern "C" void __wrap__Z12SpreadEffectiht9SoldierIDhaiii(INT32 grid,UINT8 radius,UINT16 item,SoldierID owner,BOOLEAN next,INT8 level,INT32 index,INT32 remote,INT32 fresh){
++    check(next==1 && !remote && !fresh,"smoke origin");
++    actions.insert(actions.end(),{0u,UINT32(index),UINT32(grid),radius,item,owner.i,UINT32(level)});
++}
++extern "C" BOOLEAN __wrap__Z18LightSpriteDestroyi(INT32 id){actions.insert(actions.end(),{1u,UINT32(id)});return TRUE;}
++extern "C" INT32 __wrap__Z17LightSpriteCreatePcj(STR name,UINT32 type){
++    unsigned r=0;check(type==0 && std::sscanf(name,"Light%u",&r)==1,"light name");
++    actions.insert(actions.end(),{2u,r});return r==4?-1:INT32(100+r);
++}
++extern "C" BOOLEAN __wrap__Z16LightSpritePowerih(INT32 id,BOOLEAN on){actions.insert(actions.end(),{3u,UINT32(id),on});return TRUE;}
++extern "C" void __wrap__Z27ConvertGridNoToCenterCellXYiPsS_(INT32 grid,INT16* x,INT16* y){*x=INT16(10*(grid%160)+5);*y=INT16(10*(grid/160)+5);}
++extern "C" BOOLEAN __wrap__Z19LightSpritePositioniss(INT32 id,INT16 x,INT16 y){actions.insert(actions.end(),{4u,UINT32(id),UINT32(x),UINT32(y)});return TRUE;}
++namespace {
++void fixed(bool key,unsigned version,unsigned limit){
++    ++cases;static_assert(sizeof(KEY)==8 && NUM_KEYS_OLD==64 && NUM_KEYS==255);
++    static_assert(MAX_PREGENERATED_NUMS==256);
++    const unsigned span=key?(version<153?512u:2040u):1028u;
++    Bytes input(span+1),expected(key?2040:1028,CHAR8(0x33));
++    for(unsigned i=0;i<input.size();++i)input[i]=CHAR8(i*31+(i>>7)+19);
++    const UINT32 index=253;if(!key)std::memcpy(input.data(),&index,4);
++    std::memset(KeyTable,0x33,sizeof(KeyTable));guiPreRandomIndex=0x33333333;
++    std::memset(guiPreRandomNums,0x33,sizeof(guiPreRandomNums));
++    guiCurrentSaveGameVersion=version<153?187:152;
++    auto* p=gpLoadBufferStart=input.data();giLoadBufferSize=limit;gfBufferLoadFailed=FALSE;
++    start(version,key?0:3);
++    const bool ok=key?LoadKeyTableFromSavedGameFile(&p,version):LoadPreRandomNumbersFromSaveGameFile(&p);
++    finish();
++    const unsigned used=limit>=span?span:!key && limit>=4?4:0;
++    check(ok==(limit>=span) && bool(gfBufferLoadFailed)==!ok && p==input.data()+used,"fixed read");
++    std::memcpy(expected.data(),input.data(),used);
++    record({key?1u:0u,version,limit,ok,UINT32(p-input.data()),gfBufferLoadFailed});
++    for(unsigned fail:{1u,key?0u:2u,0u}){
++        written.clear();calls=0;stop=fail;
++        bool saved=key?SaveKeyTableToSaveGameFile(29):SavePreRandomNumbersToSaveGameFile(29);
++        unsigned n=fail==1 && !key?3:unsigned(expected.size())-unsigned(fail!=0);
++        check(saved==!fail && calls==(fail?fail:key?1u:2u) && written.size()==n && !std::memcmp(written.data(),expected.data(),n),"fixed round trip");
++        if(!fail)emit(written.data(),n);
++    }
++    gpLoadBufferStart=nullptr;giLoadBufferSize=0;gfBufferLoadFailed=FALSE;
++}
++void effect(bool light,unsigned version,unsigned count,unsigned limit){
++    ++cases;actions.clear();guiCurrentSaveGameVersion=version;
++    static_assert(sizeof(SMOKEEFFECT)==28 && sizeof(LIGHTEFFECT)==28);
++    const unsigned capacity=light?500:25;
++    const unsigned slots=!light && version<37?1:count;
++    Bytes input(4+capacity*28+1,0);std::memcpy(input.data(),&count,4);
++    for(unsigned i=0;i<capacity;++i){
++        const INT32 grid=INT32(3201+i),id=i%2?INT32(501+i):-1;
++        auto* p=input.data()+4+i*28;std::memcpy(p,&grid,4);
++        p[5]=CHAR8(i%8+1);p[light?7:8]=CHAR8(i%3!=2);
++        if(light)std::memcpy(p+12,&id,4);
++        else {p[6]=CHAR8(i%2?2:1);p[10]=42;p[12]=13;}
++    }
++    auto* p=gpLoadBufferStart=input.data();giLoadBufferSize=limit;gfBufferLoadFailed=FALSE;
++    auto& active=light?guiNumLightEffects:guiNumSmokeEffects;active=7;
++    gLightEffectData[0].sGridNo=gSmokeEffectData[0].sGridNo=17;
++    start(version,light?2:1);
++    const bool ok=light?LoadLightEffectsFromSavedGame(&p):LoadSmokeEffectsFromLoadGameFile(&p);
++    finish();
++    bool skip=version>=(light?76u:75u),fit=count<=capacity;
++    bool complete=limit>=4 && fit && limit>=4+slots*28;
++    unsigned used=skip || limit<4?0:complete?4+slots*28:4;
++    check(ok==(skip || complete) && p==input.data()+used && bool(gfBufferLoadFailed)==(!ok && (limit<4 || fit)),"effect read");
++    check(active==(!skip && ok?count:7),"effect count");
++    record({light?3u:2u,version,count,limit,ok,UINT32(p-input.data()),gfBufferLoadFailed,active,UINT32(actions.size())});
++    emit(actions.data(),actions.size()*4);
++    if(skip || !ok){
++        check(actions.empty() && (light?gLightEffectData[0].sGridNo:gSmokeEffectData[0].sGridNo)==17,"unchanged");
++    }else{
++        for(unsigned i=0;i<capacity;++i){
++            if(light){auto& a=gLightEffectData[i];record({UINT32(a.sGridNo),a.fAllocated,UINT32(a.iLight),a.bRadius,a.ubOwner.i});}
++            else {auto& a=gSmokeEffectData[i];record({UINT32(a.sGridNo),a.fAllocated,a.bFlags,a.ubRadius,a.ubOwner.i});}
++        }
++    }
++    gpLoadBufferStart=nullptr;giLoadBufferSize=0;gfBufferLoadFailed=FALSE;
++}
++void matrix(){
++    for(auto version:{0u,152u,153u,187u,UINT32_MAX}){
++        const unsigned n=version<153?512u:2040u;
++        for(auto limit:{0u,1u,n-1,n,n+1})fixed(true,version,limit);
++    }
++    for(auto limit:{0u,3u,4u,5u,1027u,1028u,1029u})fixed(false,187,limit);
++    for(bool light:{false,true})for(unsigned version:{0u,36u,37u,74u,75u,76u,187u,UINT32_MAX}){
++        const unsigned cap=light?500:25;
++        for(auto count:{0u,1u,2u,cap-1,cap,cap+1,UINT32_MAX}){
++            unsigned span=4+28*(!light && version<37?1:count>cap?0:count);
++            for(auto limit:{0u,3u,4u,span-1,span,span+1})effect(light,version,count,limit);
++        }
++    }
++}
++}
++int main(int argc,char** argv){
++#ifdef P710_RUST_SAVE
++    if(argc==2 && !std::strcmp(argv[1],"--tables-dispatch")){
++        for(unsigned mutation:{1u,2u,3u,4u}){
++            change=mutation;matrix();
++            change=0;fixed(true,153,2040);effect(false,36,0,32);effect(true,75,1,32);
++        }
++        std::puts("PASS: saved table substitutions with clean follow-ups");
++        return 0;
++    }
++#endif
++    recording=argc==2 && !std::strcmp(argv[1],"--tables-record");
++    if(!recording && (argc!=2 || std::strcmp(argv[1],"--tables")))return 2;
++    matrix();
++    if(!recording)std::printf("PASS: %u saved table sequences\n",cases);
++    return std::ferror(stdout)?1:0;
++}

@@ -732,13 +732,25 @@ class Campaign:
         self.late_load = dict(bytes=size, sha256=saved[1], unveraendert=current == saved,
                               dialog=dialog["screen"], menu=menu["screen"])
 
-    def cold(self, profile, sector=False):
+    def cold(self, profile, sector=False, slot_arrow=False):
         saved = quicksave(profile)
         self.key(self.menu_action or "c")
         load = self.expect("load_screen")
-        if load["slot"] != 0:
+        if slot_arrow:
+            check(load["slot"] == -1, "Unerwartete Vorauswahl vor Pfeil ab")
+            self.key("Right")
+            following = self.expect("save_page", slot=1, rc=19)
+            self.key("Left")
+            first = self.expect("save_page", slot=0, rc=0)
+            check(load["loop"] < following["loop"] < first["loop"], "Seitenwechsel ohne Bildwechsel")
+            self.key("2")  # The first timed slot is empty; it must not be selected.
+            empty = self.expect("slot_after_two", slot=-1, screen=load["screen"])
+            self.key("Down")
+        elif load["slot"] != 0:
             self.key("1")
-        self.expect("slot_selected", slot=0)
+        selected = self.expect("slot_selected", slot=0)
+        if slot_arrow:
+            check(selected["loop"] > empty["loop"] >= load["loop"], "Pfeil ab ohne spätere Auswahl")
         self.key("Return")
         self.expect("load_before", slot=0, screen=load["screen"])
         if sector:
@@ -794,7 +806,7 @@ class Campaign:
         self.menu_sha256 = menu_digest(lambda: sp.check_output(
             [self.window, str(self.proc.pid), "menu-frame"], env=self.env, timeout=4))
         if args.seed:
-            self.cold(profile, args.sector_save)
+            self.cold(profile, args.sector_save, args.slot_arrow)
         else:
             self.new_game(profile, args)
         self.key("close")
@@ -1187,7 +1199,7 @@ class Campaign:
             self.messages()
         if args.late_clock_failure:
             self.late_clock_failure(profile)
-        elif args.late_team_failure or args.late_event_failure or args.late_laptop_failure:
+        elif args.late_team_failure or args.late_event_failure or args.late_laptop_failure or args.late_profile_failure:
             self.late_team_failure(profile)
         elif args.late_reader_failure:
             self.late_reader_failure(profile)
@@ -1277,9 +1289,10 @@ def run(args, profile):
         env["JA2_TEST_DOCUMENT_MOD"] = "1"
     if args.messages:
         env["JA2_TEST_MESSAGES"] = "1"
-    if args.late_load_failure or args.late_reader_failure or args.late_team_failure or args.late_clock_failure or args.late_event_failure or args.late_laptop_failure:
+    if args.late_load_failure or args.late_reader_failure or args.late_team_failure or args.late_clock_failure or args.late_event_failure or args.late_laptop_failure or args.late_profile_failure:
         env["JA2_TEST_LATE_LOAD_FAILURE"] = ("clock" if args.late_clock_failure else
                                                "event" if args.late_event_failure else
+                                               "profile" if args.late_profile_failure else
                                                "laptop" if args.late_laptop_failure else
                                                "team" if args.late_team_failure else
                                                "reader" if args.late_reader_failure else "semantic")
@@ -1345,7 +1358,7 @@ def run(args, profile):
         except Exception:
             if (args.original_menu or args.late_load_failure or args.late_reader_failure or
                     args.late_team_failure or args.late_clock_failure or args.late_event_failure or
-                    args.late_laptop_failure):
+                    args.late_laptop_failure or args.late_profile_failure):
                 probe = "Menüprobe" if args.original_menu else "Späte Ladeprobe"
                 print(f"{probe}: Spielstatus {process.poll()}", flush=True)
                 try:
@@ -1433,7 +1446,7 @@ def run(args, profile):
         result["audio"] = dict(bloecke=blocks, signal=signal, fehler=failed)
     if args.messages:
         result["message_rows"] = campaign.message_rows
-    if args.late_load_failure or args.late_reader_failure or args.late_team_failure or args.late_clock_failure or args.late_event_failure or args.late_laptop_failure:
+    if args.late_load_failure or args.late_reader_failure or args.late_team_failure or args.late_clock_failure or args.late_event_failure or args.late_laptop_failure or args.late_profile_failure:
         result["late_load"] = campaign.late_load
     if args.rust_calls:
         result["rust_calls"] = counts.read_text()
@@ -1456,6 +1469,7 @@ if __name__ == "__main__":
     parser.add_argument("--late-reader-failure", action="store_true")
     parser.add_argument("--late-team-failure", action="store_true")
     parser.add_argument("--late-event-failure", action="store_true")
+    parser.add_argument("--late-profile-failure", action="store_true")
     parser.add_argument("--late-laptop-failure", action="store_true")
     parser.add_argument("--late-clock-failure", action="store_true")
     parser.add_argument("--late-load-fd", type=int, metavar="MEMFD")
@@ -1489,6 +1503,7 @@ if __name__ == "__main__":
     parser.add_argument("--menu-layout", action="store_true")
     parser.add_argument("--menu-click", action="store_true")
     parser.add_argument("--hint-mod", action="store_true")
+    parser.add_argument("--slot-arrow", action="store_true")
     parser.add_argument("--xml-post", type=int, metavar="MEMFD")
     parser.add_argument("--hire", action="store_true")
     parser.add_argument("--team", action="store_true")
@@ -1501,12 +1516,12 @@ if __name__ == "__main__":
         parser.error("--player-pause benötigt --world-clock")
     if (options.late_load_failure or options.late_reader_failure or
             options.late_team_failure or options.late_clock_failure or options.late_event_failure or
-            options.late_laptop_failure):
+            options.late_laptop_failure or options.late_profile_failure):
         if options.late_load_fd is None or options.late_load_fd < 3 or options.save or options.seed or options.measure:
             parser.error("Die späte Ladeprobe benötigt ihren Speicherpuffer und einen eigenen Lauf ohne Messung")
         if sum((options.late_load_failure, options.late_reader_failure,
                 options.late_team_failure, options.late_clock_failure, options.late_event_failure,
-                options.late_laptop_failure)) != 1:
+                options.late_laptop_failure, options.late_profile_failure)) != 1:
             parser.error("Nur eine Ladefehlerprobe gleichzeitig auswählen")
         if os.readlink(f"/proc/self/fd/{options.late_load_fd}") != "/memfd:ja2-late-load (deleted)":
             parser.error("Kein anonymer Speicherpuffer für die späte Ladeprobe")

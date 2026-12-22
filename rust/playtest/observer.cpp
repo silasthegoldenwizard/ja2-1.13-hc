@@ -1,4 +1,7 @@
 #include "types.h"
+#ifdef JA2_TEST_RUST_CALLS
+#include "FileManIO.h"
+#endif
 #include "native_input.h"
 #include "screenids.h"
 #include "HelpScreen.h"
@@ -148,6 +151,7 @@ extern INT32 giSortStateForMapScreenList;
 extern BOOLEAN giSortOrderAscending;
 extern BOOLEAN gfFadeInitialized, gfFadeIn, gfFadeInDone;
 extern BOOLEAN gfSaveGame, gfSaveLoadScreenEntry;
+extern UINT16 PAGE_SLOT, VAL_SLOT_START;
 extern INT32 gbSelectedSaveLocation;
 extern MOUSE_REGION gNewMailIconRegion;
 extern INT32 giMessageId;
@@ -974,6 +978,11 @@ void visible(Ns time)
             loadScreen = true;
             event("load_screen", time, gbSelectedSaveLocation);
         }
+        static UINT16 previousPage;
+        if (PAGE_SLOT != previousPage) {
+            previousPage = PAGE_SLOT;
+            event("save_page", time, PAGE_SLOT, VAL_SLOT_START);
+        }
         if (!slotSelected && gbSelectedSaveLocation == 0) {
             slotSelected = true;
             event("slot_selected", time, 0);
@@ -1223,6 +1232,14 @@ void input(const InputAtom& key)
 #ifdef JA2_TEST_LEDGER
     aim_input::input(key, loops);
 #endif
+    if (guiCurrentScreen == SAVE_LOAD_SCREEN && key.usParam == '2') {
+        static bool pressed;
+        if (key.usEvent == KEY_DOWN) pressed = true;
+        if (key.usEvent == KEY_UP && pressed) {
+            pressed = false;
+            event("slot_after_two", 0, gbSelectedSaveLocation);
+        }
+    }
     if (guiCurrentScreen == MAINMENU_SCREEN && key.usEvent == KEY_UP && key.usParam == 'n') event("new");
     if (guiCurrentScreen == GAME_INIT_OPTIONS_SCREEN && key.usEvent == KEY_DOWN && key.usParam == 13)
         event("confirm");
@@ -1244,7 +1261,61 @@ unsigned long long eventRecordCalls(bool loading);
 unsigned long long fixedNameCalls();
 static unsigned long long recordedEvents, restoredEvents;
 #endif
+extern thread_local unsigned inventoryCalls, soldierStep;
 extern thread_local unsigned long long utf16Writes[2];
+// Count PrefixRead only while the matching destination is open, after the
+// soldier slots and before the mail list. Later map files cannot substitute.
+extern thread_local uint32_t profileSteps;
+extern thread_local unsigned long long soldierSlots, embeddedPrefixes, mailLists, mapFiles, knowledgeFields, npcLists, savedTables;
+namespace embedded_calls {
+struct Load {
+    unsigned long long slots, mail, before;
+    HWFILE file;
+    unsigned completed, prefixes[3];
+    bool active, failed;
+
+    void begin() {
+        *this = {};
+        active = true;
+        slots = soldierSlots;
+        mail = mailLists;
+    }
+    void opened(const char* path, UINT32 mode, HWFILE handle) {
+        if (!active || soldierSlots - slots != 1284 || mailLists != mail ||
+            !handle || !(mode & FILE_ACCESS_WRITE)) return;
+        const char* const names[] = {"TEMP\\finances.dat", "TEMP\\History.dat", "TEMP\\files.dat"};
+        if (file || completed >= 3 || !path || std::strcmp(path, names[completed])) {
+            failed = true;
+            return;
+        }
+        file = handle;
+        before = embeddedPrefixes;
+    }
+    void closed(HWFILE handle) {
+        if (!active || !file || file != handle) return;
+        failed |= mailLists != mail || embeddedPrefixes - before != 1;
+        prefixes[completed++] = unsigned(embeddedPrefixes - before);
+        file = 0;
+    }
+    void finish() {
+        failed |= !active || file || completed != 3 || mailLists - mail != 1;
+        active = false;
+        if (failed) std::abort();
+    }
+};
+static thread_local Load current;
+}
+extern "C" HWFILE __real__Z8FileOpenPcjhS_(STR, UINT32, BOOLEAN, STR);
+extern "C" HWFILE __wrap__Z8FileOpenPcjhS_(STR path, UINT32 mode, BOOLEAN remove, STR profile) {
+    const auto file = __real__Z8FileOpenPcjhS_(path, mode, remove, profile);
+    embedded_calls::current.opened(path, mode, file);
+    return file;
+}
+extern "C" void __real__Z9FileClosej(HWFILE);
+extern "C" void __wrap__Z9FileClosej(HWFILE file) {
+    __real__Z9FileClosej(file);
+    embedded_calls::current.closed(file);
+}
 static std::FILE* fieldLog;
 extern "C" BOOLEAN gfProgramIsRunning;
 
@@ -2236,17 +2307,83 @@ extern "C" BOOLEAN __wrap__Z8SaveGameiPwm(int slot, STR16 description, std::size
     contractFrame(0);
 #endif
 #ifdef JA2_TEST_RUST_CALLS
+    knowledgeFields = 0;
+    const auto filesBefore = mapFiles;
     const auto before = utf16Writes[0];
     message_calls::current.begin(false);
 #endif
     const auto rc = __real__Z8SaveGameiPwm(slot, description, capacity);
 #ifdef JA2_TEST_RUST_CALLS
     const auto messages = message_calls::current.finish();
+    if (rc && (knowledgeFields != 11 || mapFiles - filesBefore < 256)) std::abort();
     if (rc) std::fprintf(fieldLog, "save %llu %u\n", utf16Writes[0] - before, messages);
 #endif
     event("save_return", 0, slot, rc);
     return rc;
 }
+
+#ifdef JA2_TEST_RUST_CALLS
+// A sector error deliberately returns TRUE. Distinguish that exit from a
+// restored world using the reader and dialog, not the result or table count.
+namespace world_calls {
+struct Load {
+    bool active, failed;
+    unsigned dialogs, progress, ai, schedules;
+    void begin() {
+        if (active) std::abort();
+        *this = {};
+        active = true;
+    }
+    bool finish(BOOLEAN rc) {
+        active = false;
+        if (failed || dialogs) {
+            if (!rc || !failed || dialogs != 1 || savedTables != 54 || progress || ai || schedules)
+                std::abort();
+            return true;
+        }
+        // The only completed inventory check returning FALSE is a rejected IPQ.
+        if (inventoryCalls || rc || savedTables == 69) {
+            if (savedTables != (rc ? 71u : 69u) || progress != 5 || !ai || !schedules ||
+                (inventoryCalls != 2 && !(rc && inventoryCalls == 1))) std::abort();
+        }
+        return false;
+    }
+};
+static thread_local Load current;
+}
+extern "C" BOOLEAN __real__Z46LoadCurrentSectorsInformationFromTempItemsFilev();
+extern "C" BOOLEAN __wrap__Z46LoadCurrentSectorsInformationFromTempItemsFilev()
+{
+    const auto rc = __real__Z46LoadCurrentSectorsInformationFromTempItemsFilev();
+    if (world_calls::current.active && savedTables == 54 && !rc) world_calls::current.failed = true;
+    return rc;
+}
+extern "C" void __real__Z41InitExitGameDialogBecauseFileHackDetectedv();
+extern "C" void __wrap__Z41InitExitGameDialogBecauseFileHackDetectedv()
+{
+    if (world_calls::current.active) ++world_calls::current.dialogs;
+    __real__Z41InitExitGameDialogBecauseFileHackDetectedv();
+}
+extern "C" void __real__Z32SetRelativeStartAndEndPercentagehttPw(UINT8, UINT16, UINT16, STR16);
+extern "C" void __wrap__Z32SetRelativeStartAndEndPercentagehttPw(UINT8 id, UINT16 start, UINT16 end, STR16 text)
+{
+    if (world_calls::current.active && savedTables >= 54 && text && !std::wcscmp(text, L"Final Checks..."))
+        ++world_calls::current.progress;
+    __real__Z32SetRelativeStartAndEndPercentagehttPw(id, start, end, text);
+}
+extern "C" BOOLEAN __real__Z6InitAIv();
+extern "C" BOOLEAN __wrap__Z6InitAIv()
+{
+    if (world_calls::current.active && savedTables >= 54) ++world_calls::current.ai;
+    return __real__Z6InitAIv();
+}
+extern "C" void __real__Z13PostSchedulesv();
+extern "C" void __wrap__Z13PostSchedulesv()
+{
+    if (world_calls::current.active && savedTables >= 54) ++world_calls::current.schedules;
+    __real__Z13PostSchedulesv();
+}
+#endif
 
 extern "C" BOOLEAN __real__Z13LoadSavedGamei(int);
 extern "C" BOOLEAN __wrap__Z13LoadSavedGamei(int slot)
@@ -2257,10 +2394,21 @@ extern "C" BOOLEAN __wrap__Z13LoadSavedGamei(int slot)
     if (sectorSeed) sectorSnapshotFile(true);
 #endif
 #ifdef JA2_TEST_RUST_CALLS
+    world_calls::current.begin();
+    inventoryCalls = soldierStep = 0;
+    profileSteps = 0;
+    knowledgeFields = npcLists = savedTables = 0;
+    const auto filesBefore = mapFiles;
     const auto before = utf16Writes[1];
     message_calls::current.begin(true);
+    embedded_calls::current.begin();
 #ifdef JA2_TEST_LEDGER
-    if (std::getenv("JA2_TEST_SECTOR_SAVE") && fixedNameCalls() != (sectorSeed ? 340 : 690)) std::abort();
+    // A sector exit or IPQ rejection has already decoded ten fixed names.
+    // Account for them before the next controlled attempt.
+    static unsigned long long exitNames;
+    const bool sectorSave = std::getenv("JA2_TEST_SECTOR_SAVE") != nullptr;
+    const auto namesBefore = (sectorSeed ? 340u : 690u) + exitNames;
+    if (sectorSave && fixedNameCalls() != namesBefore) std::abort();
 #endif
 #endif
     const auto rc = __real__Z13LoadSavedGamei(slot);
@@ -2269,7 +2417,27 @@ extern "C" BOOLEAN __wrap__Z13LoadSavedGamei(int slot)
 #endif
 #ifdef JA2_TEST_RUST_CALLS
     const auto messages = message_calls::current.finish();
-    if (rc) std::fprintf(fieldLog, "load %llu %u\n", utf16Writes[1] - before, messages);
+    const bool exitDialog = world_calls::current.finish(rc);
+    const bool rejected = !rc && savedTables == 69;
+    if (rc || rejected) {
+        if (profileSteps || soldierStep || npcLists != 2 || knowledgeFields != 11 || mapFiles - filesBefore < 256) std::abort();
+        auto& files = embedded_calls::current;
+        files.finish();
+        const char* action = rejected ? "ipq-rejected" : inventoryCalls == 2 ? "load-ipq" : "load";
+        std::fprintf(fieldLog, "%s %llu %u %u %u %u\n", action, utf16Writes[1] - before, messages,
+                     files.prefixes[0], files.prefixes[1], files.prefixes[2]);
+    }
+#ifdef JA2_TEST_LEDGER
+    if (sectorSave && (exitDialog || rejected)) {
+        if (fixedNameCalls() != namesBefore + 10) std::abort();
+        exitNames += 10;
+    }
+#endif
+    if (exitDialog) {
+        event("sector_exit", 0, slot, rc);
+        event("load_return", 0, slot, rc);
+        return rc;
+    }
 #endif
     if (rc) ++loaded;
 #ifdef JA2_TEST_LATE_LOAD_FAILURE

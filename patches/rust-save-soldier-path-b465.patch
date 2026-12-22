@@ -1,0 +1,239 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -9413,8 +9413,18 @@
+ 	UINT32	cnt;
+ 
+ 	//Load the number of the nodes
++#ifdef P710_RUST_SAVE
++	Ja2SavePathCount wire{};
++	static_assert(sizeof(wire.bytes) == sizeof(uiNumOfNodes));
++	if ( !LoadDataFromBuffer(wire.bytes, *ppBuffer, sizeof(UINT32), "Merc Path Num Nodes") )
++		return(FALSE);
++	uiNumOfNodes = ja2_save_soldier_path_count(wire);
++	if (memcmp(&uiNumOfNodes, wire.bytes, sizeof(wire.bytes)))
++		memcpy(&uiNumOfNodes, wire.bytes, sizeof(wire.bytes));
++#else
+ 	if ( !LoadDataFromBuffer(&uiNumOfNodes, *ppBuffer, sizeof(UINT32), "Merc Path Num Nodes") )
+ 		return(FALSE);
++#endif
+ 
+ 	//load all the nodes
+ 	for ( cnt = 0; cnt < uiNumOfNodes; ++cnt )
+@@ -9431,7 +9441,12 @@
+ 		memset(pTemp, 0, sizeof(PathSt));
+ 
+ 		//Load the node
++#ifdef P710_RUST_SAVE
++		UINT8 record[sizeof(PathSt)];
++		LoadDataFromBuffer(record, *ppBuffer, sizeof(PathSt), "Merc Path Node");
++#else
+ 		LoadDataFromBuffer(pTemp, *ppBuffer, sizeof(PathSt), "Merc Path Node");
++#endif
+ 		if ( gfBufferLoadFailed )
+ 		{
+ 				//could not load node
+@@ -9442,6 +9457,29 @@
+ 				ClearStrategicPathList(pTempPath, -1);
+ 				return(FALSE);
+ 		}
++#ifdef P710_RUST_SAVE
++		// The record carries two obsolete pointers. Decode only the payload,
++		// preserve the native padding, then rebuild both links below.
++		static_assert(offsetof(PathSt, uiSectorId) == 0 && offsetof(PathSt, uiEta) == 4 &&
++			offsetof(PathSt, fSpeed) == 8 && sizeof(pTemp->fSpeed) == 1 &&
++			offsetof(PathSt, pNext) + sizeof(PathStPtr) == offsetof(PathSt, pPrev) &&
++			offsetof(PathSt, pPrev) + sizeof(PathStPtr) == sizeof(PathSt));
++		Ja2SaveWaypointBytes payload{};
++		memcpy(payload.bytes, record, sizeof(payload.bytes));
++		const auto node = ja2_save_soldier_waypoint(payload);
++		static_assert(offsetof(Ja2SaveWaypoint, sector) == 0 && offsetof(Ja2SaveWaypoint, eta) == 4 &&
++			offsetof(Ja2SaveWaypoint, speed) == 8);
++		if (!memcmp(&node, record, sizeof(payload.bytes)))
++		{
++			pTemp->uiSectorId = node.sector;
++			pTemp->uiEta = node.eta;
++			pTemp->fSpeed = node.speed;
++			memcpy(reinterpret_cast<UINT8*>(pTemp) + sizeof(payload.bytes), record + sizeof(payload.bytes),
++				offsetof(PathSt, pNext) - sizeof(payload.bytes));
++		}
++		else
++			memcpy(pTemp, record, offsetof(PathSt, pNext));
++#endif
+ 
+ 		//Put the node into the list 
+ 		if ( cnt == 0 )
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1034,6 +1034,7 @@
+ endforeach()
+ add_test(NAME save.embedded_matrix COMMAND p710_native_save_header_tests --embedded)
+ add_test(NAME save.soldiers_matrix COMMAND p710_native_save_header_tests --soldiers)
++add_test(NAME save.soldier_paths_matrix COMMAND p710_native_save_header_tests --soldier-paths)
+ add_test(NAME save.profile_items_matrix COMMAND p710_native_save_header_tests --profile-items)
+ add_test(NAME save.profile_items_short COMMAND p710_native_save_header_tests --profile-items-short)
+ add_test(NAME save.profile_bounds COMMAND p710_native_save_header_tests --profile-bounds)
+@@ -1062,7 +1063,7 @@
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_save_header_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_save_header_tests PRIVATE P710_RUST_SAVE)
+-  foreach(symbol IN ITEMS embedded_step soldier_slot soldier_keys profile_items profile_item opinion_columns expand_opinion profile_prefix profile_span profile_count profile_action header_route quick_load slot hint navigate shortcut turn layout select filename header version field read elements
++  foreach(symbol IN ITEMS embedded_step soldier_slot soldier_keys soldier_path_count soldier_waypoint profile_items profile_item opinion_columns expand_opinion profile_prefix profile_span profile_count profile_action header_route quick_load slot hint navigate shortcut turn layout select filename header version field read elements
+       history_encode history_decode finance_encode finance_decode
+       history_page finance_page ledger_count ledger_last
+       finance_scan finance_sum finance_debits posting cash_pack cash_unpack
+@@ -1071,6 +1072,7 @@
+   endforeach()
+   add_test(NAME save.embedded_dispatch COMMAND p710_native_save_header_tests --embedded-dispatch)
+   add_test(NAME save.soldiers_dispatch COMMAND p710_native_save_header_tests --soldiers-dispatch)
++  add_test(NAME save.soldier_paths_dispatch COMMAND p710_native_save_header_tests --soldier-paths-dispatch)
+   add_test(NAME save.profile_items_dispatch COMMAND p710_native_save_header_tests --profile-items-dispatch)
+   add_test(NAME save.profile_bounds_dispatch COMMAND p710_native_save_header_tests --profile-bounds-dispatch)
+   add_test(NAME save.opinions_dispatch COMMAND p710_native_save_header_tests --opinions-dispatch)
+diff --git a/tests/native-core/native_save_header_tests.cpp b/tests/native-core/native_save_header_tests.cpp
+--- a/tests/native-core/native_save_header_tests.cpp
++++ b/tests/native-core/native_save_header_tests.cpp
+@@ -57,6 +57,7 @@
+ extern void CheckForUnreadFiles();
+ extern void ClearFilesList();
+ #include "BufferMan.h"
++#include "Strategic Pathing.h"
+ #include <limits>
+ #include "SaveLoadGame.h"
+ #include "SaveLoadScreen.h"
+@@ -802,8 +803,8 @@
+     return data;
+ }
+ 
+-enum class SoldierStop { None, Active, Create, Path, Flag, Keys, After };
+-void soldierCase(SoldierBytes data, UINT8 active, UINT8 keys, SoldierStop stop) {
++enum class SoldierStop { None, Active, Create, Path, Flag, Keys, After, Node };
++void soldierCase(SoldierBytes data, UINT8 active, UINT8 keys, SoldierStop stop, unsigned completeNodes = 0) {
+     constexpr unsigned tail = TOTAL_SOLDIERS - savedSlot - 1;
+     const auto keyStart = data.size() - tail - sizeof(Ring);
+     data[savedSlot] = static_cast<CHAR8>(active);
+@@ -817,6 +818,10 @@
+         case SoldierStop::Active: data.resize(consumed = savedSlot); break;
+         case SoldierStop::Create: consumed = keyStart - 5; break;
+         case SoldierStop::Path: data.resize(keyStart - 2); consumed = keyStart - 5; break;
++        case SoldierStop::Node:
++            consumed = keyStart - 1 - (3 - completeNodes) * sizeof(PathSt);
++            data.resize(consumed + sizeof(PathSt) - 1);
++            break;
+         case SoldierStop::Flag: data.resize(consumed = keyStart - 1); break;
+         case SoldierStop::Keys: data.resize(after - 1); consumed = keyStart; break;
+         case SoldierStop::After: data.resize(consumed = after); break;
+@@ -865,6 +870,90 @@
+         record32(got.ubKeyID | (UINT32(got.ubNumber) << 8));
+     }
+ }
++#ifdef P710_RUST_SAVE
++struct PathCalls {
++    unsigned fault, counts, nodes;
++};
++PathCalls pathCalls;
++extern "C" UINT32 __real_ja2_save_soldier_path_count(Ja2SavePathCount);
++extern "C" UINT32 __wrap_ja2_save_soldier_path_count(Ja2SavePathCount wire) {
++    const auto count = __real_ja2_save_soldier_path_count(wire);
++    if (!soldiers.active) return count;
++    if (soldiers.created != 1 || slotCalls.rings || std::memcmp(&count, wire.bytes, 4))
++        throw std::runtime_error("soldier path count order or value");
++    ++pathCalls.counts;
++    return pathCalls.fault == 1 ? count + 1 : pathCalls.fault == 2 ? count - 1 : count;
++}
++extern "C" Ja2SaveWaypoint __real_ja2_save_soldier_waypoint(Ja2SaveWaypointBytes);
++extern "C" Ja2SaveWaypoint __wrap_ja2_save_soldier_waypoint(Ja2SaveWaypointBytes wire) {
++    auto node = __real_ja2_save_soldier_waypoint(wire);
++    if (!soldiers.active) return node;
++    if (!pathCalls.counts || slotCalls.rings || std::memcmp(&node, wire.bytes, 9))
++        throw std::runtime_error("soldier waypoint order or value");
++    ++pathCalls.nodes;
++    if (pathCalls.fault == 3) node.sector ^= 0x80000000u;
++    if (pathCalls.fault == 4) node.eta ^= 0x80000000u;
++    if (pathCalls.fault == 5) node.speed ^= 128;
++    return node;
++}
++#endif
++
++void soldierPaths(unsigned fault) {
++    auto source = saveSoldiers();
++    const auto flag = source.size() - (TOTAL_SOLDIERS - savedSlot - 1) - sizeof(Ring) - 1;
++    // The writer narrows the slot to UINT8. Supply the path independently
++    // to check the reader's actual recipient above 255.
++    PathSt nodes[3]{};
++    constexpr size_t padding = offsetof(PathSt, fSpeed) + sizeof(PathSt::fSpeed);
++    static_assert(padding == 9 && offsetof(PathSt, pNext) == padding + 7);
++    for (unsigned i = 0; i < 3; ++i) {
++        auto& n = nodes[i];
++        n.uiSectorId = i ? UINT32_MAX - i : 0;
++        n.uiEta = i ? i * 65537 : UINT32_MAX;
++        n.fSpeed = UINT8(i == 0 ? 0 : i == 1 ? 128 : 255);
++        n.pNext = n.pPrev = &n;
++        auto bytes = reinterpret_cast<unsigned char*>(&n);
++        for (unsigned j = 0; j < 7; ++j) bytes[padding + j] = 1 + 7 * i + j;
++    }
++    const UINT32 count = 3;
++    std::memcpy(source.data() + flag - 4, &count, 4);
++    const auto first = reinterpret_cast<const CHAR8*>(nodes);
++    source.insert(source.begin() + flag, first, first + sizeof(nodes));
++    for (unsigned complete = 0; complete <= count; ++complete) {
++        for (bool retry : {false, true}) {
++            const bool success = retry || complete == count;
++#ifdef P710_RUST_SAVE
++            pathCalls = {retry ? 0u : fault, 0, 0};
++#else
++            (void)fault;
++#endif
++            soldierCase(source, 1, 1, success ? SoldierStop::None : SoldierStop::Node, complete);
++#ifdef P710_RUST_SAVE
++            if (pathCalls.counts != 1 || pathCalls.nodes != (retry ? count : complete))
++                throw std::runtime_error("unexpected soldier path calls");
++#endif
++            auto& head = Menptr[createdSlot].pMercPath;
++            check(!Menptr[savedSlot].pMercPath && bool(head) == success, "soldier path recipient");
++            record32(head != nullptr);
++            auto current = head;
++            PathStPtr prev = nullptr;
++            if (success) for (const auto& expected : nodes) {
++                check(current && current->pPrev == prev && current->uiSectorId == expected.uiSectorId &&
++                      current->uiEta == expected.uiEta && current->fSpeed == expected.fSpeed,
++                      "restored soldier waypoint");
++                check(!std::memcmp(reinterpret_cast<const unsigned char*>(current) + padding,
++                                   reinterpret_cast<const unsigned char*>(&expected) + padding, 7),
++                      "restored soldier waypoint padding");
++                record32(current->uiSectorId); record32(current->uiEta); record32(current->fSpeed);
++                prev = current;
++                current = current->pNext;
++            }
++            check(!current, "soldier path end");
++            head = ClearStrategicPathList(head, -1);
++        }
++    }
++}
++
+ void soldierMatrix() {
+     const auto source = saveSoldiers();
+     soldierCase(source, 0, 0, SoldierStop::None);
+@@ -4162,6 +4251,21 @@
+             return std::cout ? 0 : 1;
+         }
+ #endif
++#ifdef P710_RUST_SAVE
++        if (argc == 2 && !std::strcmp(argv[1], "--soldier-paths-dispatch")) {
++            for (unsigned fault = 1; fault <= 5; ++fault) soldierPaths(fault);
++            cleanup();
++            std::cout << "PASS: soldier path substitutions and retries\n";
++            return std::cout ? 0 : 1;
++        }
++#endif
++        recording = argc == 2 && !std::strcmp(argv[1], "--soldier-paths-record");
++        if (recording || (argc == 2 && !std::strcmp(argv[1], "--soldier-paths"))) {
++            soldierPaths(0);
++            cleanup();
++            if (!recording) std::cout << "PASS: soldier path recipients and retries\n";
++            return std::cout ? 0 : 1;
++        }
+         recording = argc == 2 && !std::strcmp(argv[1], "--soldiers-record");
+         if (recording || (argc == 2 && !std::strcmp(argv[1], "--soldiers"))) {
+             soldierMatrix();

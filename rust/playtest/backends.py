@@ -48,7 +48,7 @@ SHARED_ADAPTERS = {"NativeRuntime.cpp": {"ini", "viewport", "platform"},
                    "environment.cpp": {"events", "audio"},
                    "files.cpp": {"save", "laptop"},
                    "NativeMouseSystem.cpp": {"input", "font"},
-                   "Map Screen Interface.cpp": {"events", "map"},
+                   "Map Screen Interface.cpp": {"events", "map", "save"},
                    "Map Screen Interface Bottom.cpp": {"save", "map"}}
 
 

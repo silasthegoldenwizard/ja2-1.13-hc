@@ -1,0 +1,243 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -7009,6 +7009,37 @@
+         }
+         return skip(8 * sizeof(UINT32));
+     }
++    bool sectorFiles(SaveSpan187& sectors, size_t stride) {
++        constexpr UINT32 mask = SF_ITEM_TEMP_FILE_EXISTS | SF_ROTTING_CORPSE_TEMP_FILE_EXISTS |
++            SF_MAP_MODIFICATIONS_TEMP_FILE_EXISTS | SF_DOOR_TABLE_TEMP_FILES_EXISTS |
++            SF_REVEALED_STATUS_TEMP_FILE_EXISTS | SF_DOOR_STATUS_TEMP_FILE_EXISTS |
++            SF_ENEMY_PRESERVED_TEMP_FILE_EXISTS | SF_CIV_PRESERVED_TEMP_FILE_EXISTS |
++            SF_SMOKE_EFFECTS_TEMP_FILE_EXISTS | SF_LIGHTING_EFFECTS_TEMP_FILE_EXISTS;
++        static_assert(mask == 0xff300000u);
++        UINT32 flags;
++        if (!sectors.read(flags) || !sectors.skip(stride - sizeof(flags))) return false;
++        // Each selected file has the same length prefix, including empty files.
++        for (flags &= mask; flags; flags &= flags - 1) {
++            UINT32 bytes;
++            if (!read(bytes) || !skip(bytes)) return false;
++        }
++        return true;
++    }
++    bool mapsAndKnowledge(SaveSpan187& sectors) {
++        static_assert(offsetof(SECTORINFO, uiFlags) == 0 && offsetof(UNDERGROUND_SECTORINFO, uiFlags) == 0);
++        if (!sectors.skip(324 * sizeof(StrategicMapElement))) return false;
++        for (int i = 0; i < 256; ++i)
++            if (!sectorFiles(sectors, sizeof(SECTORINFO))) return false;
++        UINT32 nodes;
++        if (!sectors.skip(324 + sizeof(BOOLEAN)) || !sectors.read(nodes) ||
++            nodes > sectors.left / sizeof(UNDERGROUND_SECTORINFO)) return false;
++        for (UINT32 i = 0; i < nodes; ++i)
++            if (!sectorFiles(sectors, sizeof(UNDERGROUND_SECTORINFO))) return false;
++        // Opponent locations occupy a contiguous byte prefix, not sizeof(INT32) per cell.
++        static_assert(MAX_QUESTS == 255 && NUM_FACTS == 500 && MODDER_LUA_DATA_MAX == 1000);
++        return skip(MAX_QUESTS + NUM_FACTS + MODDER_LUA_DATA_MAX * sizeof(INT32) +
++            3 * (MAXTEAMS + TOTAL_SOLDIERS) * TOTAL_SOLDIERS + 2 * MAXTEAMS);
++    }
+     bool filesAndMail() {
+         static_assert(EMAIL_SUBJECT_LENGTH == 128 && BOBBYR_ORDER_CONFIRMED == 320 &&
+             BOBBYR_ORDER_EMAIL_DATA == 187 && sizeof(CHAR16) == 4 &&
+@@ -7044,6 +7075,20 @@
+     }
+ };
+ 
++// maps is the validated offset just after the group mask, relative to start.
++// This pass inspects saved sector flags only. The actual loader still reads
++// live flags after each transfer and handles all filesystem effects.
++size_t MapKnowledgeSpan187(const CHAR8* start, size_t remaining, size_t maps) {
++    if (maps > remaining) return 0;
++    SaveSpan187 sectors{start, maps}, tail{start + maps, remaining - maps};
++    const size_t native = tail.mapsAndKnowledge(sectors) ? remaining - maps - tail.left : 0;
++#ifdef P710_RUST_SAVE
++    const auto bytes = ja2_save_map_knowledge_span_187({reinterpret_cast<const UINT8*>(start), remaining}, maps);
++    if (bytes == native) return bytes;
++#endif
++    return native;
++}
++
+ size_t StrategicSpan187(const CHAR8* start, size_t remaining) {
+     SaveSpan187 cursor{start, remaining};
+     const size_t native = cursor.strategic() ? remaining - cursor.left : 0;
+@@ -7087,6 +7132,10 @@
+ }
+ 
+ #if defined(P710_NATIVE_HOST)
++size_t NativeTestMapKnowledgeSpan187(const CHAR8* start, size_t remaining, size_t maps) {
++    return MapKnowledgeSpan187(start, remaining, maps);
++}
++
+ size_t NativeTestStrategicSpan187(const CHAR8* start, size_t remaining) {
+     return StrategicSpan187(start, remaining);
+ }
+@@ -7416,11 +7465,17 @@
+ 			remaining -= bytes;
+ 			return true;
+ 		};
++		auto strategyAndMaps = [&] {
++			const auto maps = StrategicSpan187(cursor, remaining);
++			if (!maps || maps > remaining) return false;
++			const auto bytes = MapKnowledgeSpan187(cursor, remaining, maps);
++			return consume(maps) && consume(bytes);
++		};
+ 		if (!consume(SoldierSpan187(cursor, remaining)) ||
+ 			!consume(FileMailSpan187(cursor, remaining)) ||
+-			!consume(StrategicSpan187(cursor, remaining)))
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Invalid save block between soldiers and movement groups before teardown"));
++			!strategyAndMaps())
++		{
++			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Invalid save block between soldiers and opponent fields before teardown"));
+ 			saveInput.FreeBuffer();
+ 			return FALSE;
+ 		}
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -960,11 +960,14 @@
+     _Z14FileExistsNoDBPKc _Z10FileDeletePKc)
+   target_link_options(p710_native_map_file_save_tests PRIVATE "LINKER:--wrap=${symbol}")
+ endforeach()
++add_test(NAME save.map_knowledge_matrix COMMAND p710_native_map_file_save_tests --map-knowledge)
+ add_test(NAME save.mapfiles_matrix COMMAND p710_native_map_file_save_tests --mapfiles)
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_map_file_save_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_map_file_save_tests PRIVATE P710_RUST_SAVE)
+   target_link_options(p710_native_map_file_save_tests PRIVATE "LINKER:--wrap=ja2_save_sector_file")
++  target_link_options(p710_native_map_file_save_tests PRIVATE "LINKER:--wrap=ja2_save_map_knowledge_span_187")
++  add_test(NAME save.map_knowledge_dispatch COMMAND p710_native_map_file_save_tests --map-knowledge-dispatch)
+   add_test(NAME save.mapfiles_dispatch COMMAND p710_native_map_file_save_tests --mapfiles-dispatch)
+ endif()
+ 
+diff --git a/tests/native-core/native_map_file_save_tests.cpp b/tests/native-core/native_map_file_save_tests.cpp
+--- a/tests/native-core/native_map_file_save_tests.cpp
++++ b/tests/native-core/native_map_file_save_tests.cpp
+@@ -6,6 +6,11 @@
+ #include "Tactical Save.h"
+ #include "SaveLoadGame.h"
+ #include "GameVersion.h"
++#include "BufferMan.h"
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++#endif
++extern size_t NativeTestMapKnowledgeSpan187(const CHAR8*, size_t, size_t);
+ #include <array>
+ #include <cstdio>
+ #include <cstdlib>
+@@ -61,6 +66,95 @@
+     for (unsigned i=0;i<10;++i) if ((bits>>i)&1u) result |= types[i];
+     return result;
+ }
++#ifdef P710_RUST_SAVE
++const UINT8* spanData;
++size_t spanLength, spanMaps, spanExpected, spanCalls;
++unsigned spanFault;
++extern "C" decltype(ja2_save_map_knowledge_span_187) __real_ja2_save_map_knowledge_span_187;
++extern "C" size_t __wrap_ja2_save_map_knowledge_span_187(Ja2SaveBytes input, size_t maps) {
++    const auto bytes = __real_ja2_save_map_knowledge_span_187(input, maps);
++    expect(input.data == spanData && input.len == spanLength && maps == spanMaps && bytes == spanExpected,
++           "map knowledge arguments and extent");
++    ++spanCalls;
++    switch (spanFault) {
++        case 1: return bytes ? 0 : 4993117;
++        case 2: return bytes + 1;
++        case 3: return SIZE_MAX;
++        default: return bytes;
++    }
++}
++#endif
++
++void mapKnowledgeSpans(unsigned fault) {
++    constexpr unsigned maps = 61925, fixed = 4993117;
++    std::vector<UINT8> storage(1 + maps + 413 + fixed + 1, 0);
++    auto* data = storage.data() + 1;
++    auto put = [&](unsigned at, UINT32 value) { std::memcpy(data + at, &value, sizeof(value)); };
++    put(56837, 2);
++    put(15552, mask(1023));
++    put(56352, mask(11));
++    put(56841, mask(340));
++    put(56945, mask(1023) & ~noise); // Distinguish the last flag word from a one-byte shift.
++    unsigned end = maps;
++    std::vector<unsigned> cuts;
++    for (unsigned i = 1; i <= 27; ++i) {
++        const unsigned n = (i * 19) % 23;
++        put(end, n);
++        end += 4;
++        cuts.push_back(end - 1);
++        for (unsigned j = 0; j < n; ++j) data[end++] = UINT8(i + j);
++        if (n) cuts.push_back(end - 1);
++    }
++    for (unsigned n : {255, 500, 4000, 14124, 1648656, 1648656, 1648656, 14124, 14124, 11, 11}) {
++        end += n;
++        cuts.push_back(end - 1);
++    }
++    expect(end == maps + 413 + fixed, "map knowledge fixture");
++    const auto initial = storage;
++    const auto live = gpUndergroundSectorInfoHead;
++    const auto failed = gfBufferLoadFailed;
++    auto measure = [&](unsigned limit, unsigned offset, unsigned expected, unsigned error) {
++#ifdef P710_RUST_SAVE
++        spanData = data;
++        spanLength = limit;
++        spanMaps = offset;
++        spanExpected = expected;
++        spanCalls = 0;
++        spanFault = error;
++#else
++        (void)error;
++#endif
++        const auto bytes = NativeTestMapKnowledgeSpan187(reinterpret_cast<const CHAR8*>(data), limit, offset);
++#ifdef P710_RUST_SAVE
++        expect(spanCalls == 1, "map knowledge dispatch");
++        spanData = nullptr;
++#endif
++        expect(bytes == expected && gpUndergroundSectorInfoHead == live && gfBufferLoadFailed == failed,
++               "map knowledge extent");
++        record(limit); record(offset); record(UINT32(bytes));
++    };
++    for (auto limit : cuts) {
++        measure(limit, maps, 0, fault);
++        measure(end, maps, end - maps, 0);
++    }
++    measure(end + 1, maps, end - maps, fault);
++    for (unsigned at : {56837u, maps, maps + 4 + 19}) {
++        put(at, UINT32_MAX);
++        measure(end, maps, 0, fault);
++        std::memcpy(data + at, initial.data() + 1 + at, 4);
++        measure(end, maps, end - maps, 0);
++    }
++    for (unsigned offset : {0, 56840, 57048}) measure(end, offset, 0, fault);
++    expect(initial == storage, "map knowledge input unchanged");
++    std::memset(data, 0, end);
++    for (unsigned subset = 0; subset < 1024; ++subset) {
++        put(56352, mask(subset));
++        unsigned n = 0;
++        for (auto bits = subset; bits; bits >>= 1) n += bits & 1;
++        measure(61717 + fixed + 40, 61717, fixed + 4 * n, fault);
++    }
++}
++
+ void prepare(unsigned zone, unsigned bits, int x, int y, int z) {
+     *flags[zone] = mask(bits);
+     for (unsigned i=0;i<10;++i) {
+@@ -220,6 +314,19 @@
+ }
+ }
+ int main(int argc, char** argv) {
++#ifdef P710_RUST_SAVE
++    if (argc == 2 && !std::strcmp(argv[1], "--map-knowledge-dispatch")) {
++        for (unsigned error = 1; error <= 3; ++error) mapKnowledgeSpans(error);
++        std::puts("PASS: map knowledge substitutions and retries");
++        return 0;
++    }
++#endif
++    recording = argc == 2 && !std::strcmp(argv[1], "--map-knowledge-record");
++    if (recording || (argc == 2 && !std::strcmp(argv[1], "--map-knowledge"))) {
++        mapKnowledgeSpans(0);
++        if (!recording) std::puts("PASS: map knowledge boundaries before teardown");
++        return std::ferror(stdout) ? 1 : 0;
++    }
+     recording=argc==2 && !std::strcmp(argv[1],"--mapfiles-record");
+     bool dispatch=false;
+ #ifdef P710_RUST_SAVE

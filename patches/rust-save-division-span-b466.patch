@@ -1,0 +1,339 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -6962,6 +6962,15 @@
+             read(marker) && marker == check && count <= left / 8 && skip(size_t(count) * 8) &&
+             read(marker) && marker == check;
+     }
++    bool division() {
++        static_assert(ASD_MONEY == 0 && ASD_RESOURCE_MAX == 6 && sizeof(INT32) == 4 &&
++                      sizeof(UINT32) == 4 && sizeof(ENEMY_HELI) == 12);
++        UINT32 count;
++        return skip(2 * ASD_RESOURCE_MAX * sizeof(INT32) + sizeof(UINT32)) && read(count) &&
++            count <= UINT32(INT16_MAX) + 1 && count <= left / sizeof(ENEMY_HELI) &&
++            skip(size_t(count) * sizeof(ENEMY_HELI));
++    }
++
+     enum class ObjectRules { Soldier, Dealer, Standalone };
+     bool object(unsigned depth, ObjectRules rules = ObjectRules::Soldier) {
+         UINT16 item;
+@@ -7355,6 +7364,16 @@
+ }
+ #endif
+ 
++size_t DivisionSpan187(const CHAR8* start, size_t remaining) {
++    SaveSpan187 cursor{start, remaining};
++    const size_t native = cursor.division() ? remaining - cursor.left : 0;
++#ifdef P710_RUST_SAVE
++    const auto bytes = ja2_save_division_span_187({reinterpret_cast<const UINT8*>(start), remaining});
++    if (bytes == native) return bytes;
++#endif
++    return native;
++}
++
+ size_t HistorySpan187(const CHAR8* start, size_t remaining) {
+     SaveSpan187 cursor{start, remaining};
+     const size_t native = cursor.history() ? remaining - cursor.left : 0;
+@@ -7566,6 +7585,10 @@
+ }
+ 
+ #if defined(P710_NATIVE_HOST)
++size_t NativeTestDivisionSpan187(const CHAR8* start, size_t remaining) {
++    return DivisionSpan187(start, remaining);
++}
++
+ size_t NativeTestHistorySpan187(const CHAR8* start, size_t remaining) {
+     return HistorySpan187(start, remaining);
+ }
+@@ -7972,9 +7995,10 @@
+ 			!consume(DeliverySpan187(cursor, remaining, giMAXIMUM_NUMBER_OF_PLAYER_SLOTS, ContractRenewalList.size())) ||
+ 			!consume(PostalSpan187(cursor, remaining)) ||
+ 			!consume(CampaignSpan187(remaining)) ||
+-			!consume(HistorySpan187(cursor, remaining)))
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Invalid save block between soldiers and PMC before teardown"));
++			!consume(HistorySpan187(cursor, remaining)) ||
++			!consume(DivisionSpan187(cursor, remaining)))
++		{
++			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Invalid save block between soldiers and ASD before teardown"));
+ 			saveInput.FreeBuffer();
+ 			return FALSE;
+ 		}
+diff --git a/Strategic/ASD.cpp b/Strategic/ASD.cpp
+--- a/Strategic/ASD.cpp
++++ b/Strategic/ASD.cpp
+@@ -32,6 +32,8 @@
+ #include "Isometric Utils.h"
+ #include "Rebel Command.h"
+ #include "BufferMan.h"
++#include <new>
++#include <cstdint>
+ 
+ 
+ extern BOOLEAN gfTacticalDoHeliRun;
+@@ -125,39 +127,44 @@
+ 
+ BOOLEAN LoadASDData(CHAR8** ppBuffer)
+ {
+-	UINT32 numBytesRead = 0;
+-
+-	// ASD data
+-	for ( int i = ASD_MONEY; i < ASD_RESOURCE_MAX; ++i )
+-	{
+-		numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gASDResource[i], sizeof(gASDResource[i]), sizeof(INT32), numBytesRead);
+-	}
+-
+-	for ( int i = ASD_MONEY; i < ASD_RESOURCE_MAX; ++i )
+-	{
+-		numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gASDResource_Ordered[i], sizeof(gASDResource_Ordered[i]), sizeof(INT32), numBytesRead);
+-	}
+-
+-	numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gASD_Flags, sizeof(gASD_Flags), sizeof(UINT32), numBytesRead);
+-
+-	// clear any artefacts prior to loading
+-	EnemyHeliInit();
+-
+-	UINT32 size = 0;
+-	numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &size, sizeof(size), sizeof(UINT32), numBytesRead);
+-
+-	for ( UINT32 i = 0; i < size; ++i )
+-	{
+-		ENEMY_HELI data;
+-		numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &data, sizeof(data), sizeof(ENEMY_HELI), 0);
+-
+-		gEnemyHeliVector.push_back(data);
+-	}
+-
+-	if ( gfBufferLoadFailed )
+-	{
+-		return false;
+-	}
++	INT32 resources[ASD_RESOURCE_MAX], ordered[ASD_RESOURCE_MAX];
++	UINT32 flags, count;
++	UINT32 bytes = 0;
++	for (auto& value : resources)
++		bytes = ReadFieldByFieldFromBuffer(ppBuffer, &value, sizeof(value), sizeof(INT32), bytes);
++	for (auto& value : ordered)
++		bytes = ReadFieldByFieldFromBuffer(ppBuffer, &value, sizeof(value), sizeof(INT32), bytes);
++	bytes = ReadFieldByFieldFromBuffer(ppBuffer, &flags, sizeof(flags), sizeof(UINT32), bytes);
++	bytes = ReadFieldByFieldFromBuffer(ppBuffer, &count, sizeof(count), sizeof(UINT32), bytes);
++	// The zero-based IDs used by UpdateEnemyHeli must fit a signed INT16.
++	if (gfBufferLoadFailed || bytes != sizeof(resources) + sizeof(ordered) + sizeof(flags) + sizeof(count) ||
++		count > UINT32(INT16_MAX) + 1 ||
++		!LoadBufferContainsElements(*ppBuffer, count, sizeof(ENEMY_HELI), 0, "ASD helicopters")) {
++		gfBufferLoadFailed = TRUE;
++		return FALSE;
++	}
++
++	std::vector<ENEMY_HELI> helicopters;
++	try {
++		helicopters.resize(count);
++	} catch (const std::bad_alloc&) {
++		gfBufferLoadFailed = TRUE;
++		return FALSE;
++	}
++	for (auto& heli : helicopters) {
++		if (ReadFieldByFieldFromBuffer(ppBuffer, &heli, sizeof(heli), sizeof(heli), 0) != sizeof(heli) ||
++			gfBufferLoadFailed) {
++			gfBufferLoadFailed = TRUE;
++			return FALSE;
++		}
++	}
++
++	for (int i = ASD_MONEY; i < ASD_RESOURCE_MAX; ++i) {
++		gASDResource[i] = resources[i];
++		gASDResource_Ordered[i] = ordered[i];
++	}
++	gASD_Flags = flags;
++	gEnemyHeliVector.swap(helicopters);
+ 	return TRUE;
+ }
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1653,6 +1653,7 @@
+ add_test(NAME save.campaign_span_matrix COMMAND p710_native_email_save_tests --campaign-span)
+ target_link_options(p710_native_email_save_tests PRIVATE "LINKER:--wrap=_Z9ScreenMsgthPKwz")
+ add_test(NAME save.history_span_matrix COMMAND p710_native_email_save_tests --history-span)
++add_test(NAME save.division_span_matrix COMMAND p710_native_email_save_tests --division-span)
+ add_test(NAME save.mail_matrix COMMAND p710_native_email_save_tests --mail)
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_email_save_tests p710_rust_save_header)
+@@ -1666,6 +1667,8 @@
+   add_test(NAME save.campaign_span_dispatch COMMAND p710_native_email_save_tests --campaign-span-dispatch)
+   target_link_options(p710_native_email_save_tests PRIVATE "LINKER:--wrap=ja2_save_history_span_187")
+   add_test(NAME save.history_span_dispatch COMMAND p710_native_email_save_tests --history-span-dispatch)
++  target_link_options(p710_native_email_save_tests PRIVATE "LINKER:--wrap=ja2_save_division_span_187")
++  add_test(NAME save.division_span_dispatch COMMAND p710_native_email_save_tests --division-span-dispatch)
+   add_test(NAME save.mail_dispatch COMMAND p710_native_email_save_tests --mail-dispatch)
+ endif()
+ add_test(NAME saves.original_soldier_native_layout COMMAND p710_native_soldier_save_tests)
+diff --git a/tests/native-core/native_email_save_tests.cpp b/tests/native-core/native_email_save_tests.cpp
+--- a/tests/native-core/native_email_save_tests.cpp
++++ b/tests/native-core/native_email_save_tests.cpp
+@@ -897,6 +897,141 @@
+ }
+ }
+ 
++#include "ASD.h"
++extern INT32 gASDResource[ASD_RESOURCE_MAX];
++extern INT32 gASDResource_Ordered[ASD_RESOURCE_MAX];
++extern UINT32 gASD_Flags;
++namespace {
++Bytes writeDivision() {
++    static_assert(ASD_MONEY == 0 && ASD_RESOURCE_MAX == 6 && sizeof(ENEMY_HELI) == 12);
++    InitASD();
++    for (int i = 0; i < ASD_RESOURCE_MAX; ++i) {
++        gASDResource[i] = 100 + i;
++        gASDResource_Ordered[i] = 200 + i;
++    }
++    gASD_Flags = 0x4321;
++    for (UINT8 i : {1, 2, 3}) {
++        ENEMY_HELI heli{};
++        heli.flagmask = i;
++        heli.sector_current = 40 + i;
++        heli.sector_destination = 90 + i;
++        heli.sector_waypoint = 30 + i;
++        heli.sector_home = 22;
++        heli.troopcount = i;
++        heli.hp = 80 + i;
++        heli.fuel = 60 + i;
++        gEnemyHeliVector.push_back(heli);
++    }
++    char name[] = "division";
++    auto f = FileOpen(name, FILE_ACCESS_WRITE | FILE_CREATE_ALWAYS, FALSE);
++    check(f && SaveASDData(f), "division writer");
++    FileClose(f);
++    f = FileOpen(name, FILE_ACCESS_READ | FILE_OPEN_EXISTING, FALSE);
++    check(f && FileGetSize(f) == 92, "division size");
++    Bytes b(92);
++    UINT32 n = 0;
++    check(FileRead(f, b.data(), b.size(), &n) && n == b.size(), "division readback");
++    FileClose(f);
++    check(get32(b, 52) == 3 && b[60] == 41 && b[90] == 63, "division order");
++    return b;
++}
++}
++extern size_t NativeTestDivisionSpan187(const CHAR8*, size_t);
++namespace {
++#ifdef P710_RUST_SAVE
++const UINT8* divisionData;
++size_t divisionLength, divisionExpected, divisionCalls;
++unsigned divisionFault;
++extern "C" decltype(ja2_save_division_span_187) __real_ja2_save_division_span_187;
++extern "C" size_t __wrap_ja2_save_division_span_187(Ja2SaveBytes input) {
++    ++divisionCalls;
++    check(input.data == divisionData && input.len == divisionLength, "division span arguments");
++    const auto bytes = __real_ja2_save_division_span_187(input);
++    check(bytes == divisionExpected, "division Rust extent");
++    switch (divisionFault) {
++        case 1: return bytes ? 0 : input.len;
++        case 2: return bytes + 1;
++        case 3: return SIZE_MAX;
++        default: return bytes;
++    }
++}
++#endif
++void divisionRegion(const Bytes& data, size_t limit, size_t expected, bool capture) {
++    check(limit <= data.size(), "division input length");
++#ifdef P710_RUST_SAVE
++    divisionData = data.data();
++    divisionLength = limit;
++    divisionExpected = expected;
++    divisionCalls = 0;
++#endif
++    const auto bytes = NativeTestDivisionSpan187(reinterpret_cast<const CHAR8*>(data.data()), limit);
++    check(bytes == expected, "division span extent");
++#ifdef P710_RUST_SAVE
++    check(divisionCalls == 1, "one division span call");
++#endif
++    if (capture) {
++        record32(static_cast<UINT32>(limit));
++        record32(static_cast<UINT32>(bytes));
++    }
++}
++void divisionLoad(Bytes& b, size_t n, size_t end) {
++    InitASD();
++    gEnemyHeliVector.assign(1, ENEMY_HELI{});
++    gEnemyHeliVector[0].fuel = 33;
++    INT32 resources[ASD_RESOURCE_MAX], ordered[ASD_RESOURCE_MAX];
++    std::memcpy(resources, gASDResource, sizeof(resources));
++    std::memcpy(ordered, gASDResource_Ordered, sizeof(ordered));
++    BufferBounds view(b, static_cast<INT32>(n));
++    auto* cursor = gpLoadBufferStart;
++    const bool ok = LoadASDData(&cursor);
++    check(ok == (end != 0) && ok != bool(gfBufferLoadFailed), "division result");
++    if (!ok) {
++        check(!std::memcmp(resources, gASDResource, sizeof(resources)) &&
++              !std::memcmp(ordered, gASDResource_Ordered, sizeof(ordered)) && !gASD_Flags &&
++              gEnemyHeliVector.size() == 1 && gEnemyHeliVector[0].fuel == 33, "division rollback");
++        return;
++    }
++    check(size_t(cursor - gpLoadBufferStart) == end && gEnemyHeliVector.size() == get32(b, 52),
++          "division consumed");
++    check(!std::memcmp(gASDResource, b.data(), 24) && !std::memcmp(gASDResource_Ordered, b.data() + 24, 24) &&
++          gASD_Flags == get32(b, 48), "division header");
++    for (size_t j = 0; j < gEnemyHeliVector.size(); ++j)
++        check(!std::memcmp(&gEnemyHeliVector[j], b.data() + 56 + j * 12, 11), "division helicopter");
++}
++void divisionSpans(const Bytes& original, unsigned fault) {
++#ifdef P710_RUST_SAVE
++    divisionFault = fault;
++#else
++    (void)fault;
++#endif
++    Bytes b = original;
++    b.resize(2092);
++    auto test = [&](size_t n, size_t end, bool capture = true) {
++        divisionRegion(b, n, end, capture);
++        if (!fault && !recording) divisionLoad(b, n, end);
++    };
++    for (size_t n = 0; n <= 93; ++n) test(n, n < 92 ? 0 : 92);
++    test(b.size(), 92);
++    for (UINT32 count = 0; count <= 32; ++count) {
++        put32(b, 52, count);
++        const size_t end = 56 + 12 * count;
++        test(end - 1, 0);
++        test(end, end);
++        test(end + 1, end);
++        test(b.size(), end);
++        put32(b, 52, 3);
++        test(92, 92);
++    }
++    b.resize(56 + 32769 * 12);
++    for (UINT32 count : {32767u, 32768u, 32769u, UINT32_MAX}) {
++        put32(b, 52, count);
++        test(b.size(), count <= 32768 ? 56 + 12 * count : 0, false);
++        put32(b, 52, 3);
++        test(92, 92, false);
++    }
++}
++}
++
+ int main(int argc, char** argv) {
+     try {
+         static_assert(sizeof(wchar_t) == 4, "exercise native wide-character boundary");
+@@ -905,6 +1040,22 @@
+         check(InitializeFileManager(nullptr), "original FileMan initialized");
+         guiCurrentSaveGameVersion = SAVE_GAME_VERSION;
+         if (argc != 1) {
++#ifdef P710_RUST_SAVE
++            if (argc == 2 && !std::strcmp(argv[1], "--division-span-dispatch")) {
++                const auto data = writeDivision();
++                for (unsigned fault = 1; fault <= 3; ++fault) divisionSpans(data, fault);
++                ShutdownFileManager();
++                std::cout << "PASS: division span substitutions and retries\n";
++                return std::cout ? 0 : 1;
++            }
++#endif
++            recording = argc == 2 && !std::strcmp(argv[1], "--division-span-record");
++            if (recording || (argc == 2 && !std::strcmp(argv[1], "--division-span"))) {
++                divisionSpans(writeDivision(), 0);
++                ShutdownFileManager();
++                if (!recording) std::cout << "PASS: division span boundaries before teardown\n";
++                return std::cout ? 0 : 1;
++            }
+ #ifdef P710_RUST_SAVE
+             if (argc == 2 && !std::strcmp(argv[1], "--history-span-dispatch")) {
+                 const auto data = writeHistory();

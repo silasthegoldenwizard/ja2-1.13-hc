@@ -1,0 +1,282 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -7287,7 +7287,7 @@
+             if (!read(bytes) || !skip(bytes)) return false;
+         }
+         UINT32 mails;
+-        if (!read(mails)) return false;
++        if (!read(mails) || mails > EMAIL_VAL) return false;
+         for (UINT32 i = 0; i < mails; ++i) {
+             UINT32 subject;
+             UINT16 offset;
+@@ -7331,6 +7331,28 @@
+ }
+ #endif
+ 
++size_t CampaignSpan187(size_t remaining) {
++    static_assert(sizeof(gConditionsForMercAvailability) == 3060 && sizeof(gLuaGlobal) == 8000 &&
++        sizeof(AutoSaveToSlot) == 5 && EMAIL_VAL == 4000 && sizeof(gEmailT) == 48000 &&
++        sizeof(gfHiddenTown) == 50 && sizeof(gfDrawHiddenTown) == 50 && sizeof(gfIconTown) == 50 &&
++        MAXITEMS == 16001);
++#ifdef ENABLE_BRIEFINGROOM
++    constexpr size_t missions = sizeof(saveBriefingRoomData) + sizeof(saveBriefingRoomSpecialMissionData);
++    static_assert(missions == 24480);
++#else
++    constexpr size_t missions = 0;
++#endif
++    constexpr size_t total = sizeof(gConditionsForMercAvailability) + sizeof(gLuaGlobal) +
++        sizeof(AutoSaveToSlot) + sizeof(gEmailT) + sizeof(gfHiddenTown) + sizeof(gfDrawHiddenTown) +
++        sizeof(gfIconTown) + missions + MAXITEMS;
++    const size_t native = remaining >= total ? total : 0;
++#ifdef P710_RUST_SAVE
++    const auto bytes = ja2_save_campaign_span_187(remaining, missions != 0);
++    if (bytes == native) return bytes;
++#endif
++    return native;
++}
++
+ size_t PostalSpan187(const CHAR8* start, size_t remaining) {
+     const auto tables = gPostalService.SaveTables();
+     SaveSpan187 cursor{start, remaining};
+@@ -7510,6 +7532,10 @@
+ }
+ 
+ #if defined(P710_NATIVE_HOST)
++size_t NativeTestCampaignSpan187(size_t remaining) {
++    return CampaignSpan187(remaining);
++}
++
+ size_t NativeTestPostalSpan187(const CHAR8* start, size_t remaining) {
+     return PostalSpan187(start, remaining);
+ }
+@@ -7906,9 +7932,10 @@
+ 			!consume(CursorSpan187(cursor, remaining)) ||
+ 			!consume(BackupSpan187(cursor, remaining, gfSchedulesHosed)) ||
+ 			!consume(DeliverySpan187(cursor, remaining, giMAXIMUM_NUMBER_OF_PLAYER_SLOTS, ContractRenewalList.size())) ||
+-			!consume(PostalSpan187(cursor, remaining)))
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Invalid save block between soldiers and postal shipments before teardown"));
++			!consume(PostalSpan187(cursor, remaining)) ||
++			!consume(CampaignSpan187(remaining)))
++		{
++			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Invalid save block between soldiers and encyclopedia before teardown"));
+ 			saveInput.FreeBuffer();
+ 			return FALSE;
+ 		}
+@@ -9236,6 +9263,12 @@
+ 
+ 	SavedEmailStruct SavedEmail;
+ 
++    // The later version table is filled by list position, not message ID.
++    for (auto* message = pEmail; message; message = message->Next) {
++        if (++uiNumOfEmails > EMAIL_VAL) return FALSE;
++    }
++    uiNumOfEmails = 0;
++
+ 	//loop through all the email to find out the total number
+ 	while(pEmail)
+ 	{
+@@ -9398,6 +9431,8 @@
+ #endif
+ 		return rejectEmailLoad();
+ 
++    if (guiCurrentSaveGameVersion >= NEW_EMAIL_SAVE_GAME && uiNumOfEmails > EMAIL_VAL)
++        return rejectEmailLoad();
+ 	//loop through all the emails, add each one individually
+ 	pEmail = pEmailList;
+ 	for ( cnt = 0; cnt < uiNumOfEmails; cnt++ )
+diff --git a/Laptop/email.cpp b/Laptop/email.cpp
+--- a/Laptop/email.cpp
++++ b/Laptop/email.cpp
+@@ -6989,6 +6989,15 @@
+ 	UINT32	uiNumOfEmails = 0;
+ 	EmailPtr	pEmail = pEmailList;
+ 
++    // Check the actual list again: callbacks may run after the mail reader.
++    for (auto* message = pEmail; message; message = message->Next) {
++        if (++uiNumOfEmails > EMAIL_VAL) {
++            gfBufferLoadFailed = TRUE;
++            return FALSE;
++        }
++    }
++    uiNumOfEmails = 0;
++
+ 	if ( !LoadDataFromBuffer(&gEmailT, *ppBuffer, sizeof(gEmailT), "gEmailT") )
+ 	{
+ 		return(FALSE);
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1650,6 +1650,7 @@
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ add_test(NAME saves.original_email_utf16_subject COMMAND p710_native_email_save_tests)
+ add_test(NAME save.file_mail_span_matrix COMMAND p710_native_email_save_tests --file-mail-span)
++add_test(NAME save.campaign_span_matrix COMMAND p710_native_email_save_tests --campaign-span)
+ add_test(NAME save.mail_matrix COMMAND p710_native_email_save_tests --mail)
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_email_save_tests p710_rust_save_header)
+@@ -1659,6 +1660,8 @@
+   endforeach()
+   target_link_options(p710_native_email_save_tests PRIVATE "LINKER:--wrap=ja2_save_file_mail_span_187")
+   add_test(NAME save.file_mail_span_dispatch COMMAND p710_native_email_save_tests --file-mail-span-dispatch)
++  target_link_options(p710_native_email_save_tests PRIVATE "LINKER:--wrap=ja2_save_campaign_span_187")
++  add_test(NAME save.campaign_span_dispatch COMMAND p710_native_email_save_tests --campaign-span-dispatch)
+   add_test(NAME save.mail_dispatch COMMAND p710_native_email_save_tests --mail-dispatch)
+ endif()
+ add_test(NAME saves.original_soldier_native_layout COMMAND p710_native_soldier_save_tests)
+diff --git a/tests/native-core/native_email_save_tests.cpp b/tests/native-core/native_email_save_tests.cpp
+--- a/tests/native-core/native_email_save_tests.cpp
++++ b/tests/native-core/native_email_save_tests.cpp
+@@ -135,7 +135,7 @@
+     check(file != 0, "original FileMan reopens owned save fixture");
+     Bytes bytes(FileGetSize(file));
+     UINT32 count = 0;
+-    check(FileRead(file, bytes.data(), bytes.size(), &count) && count == bytes.size(),
++    check(bytes.empty() || (FileRead(file, bytes.data(), bytes.size(), &count) && count == bytes.size()),
+           "original FileMan reads exact synthetic bytes");
+     FileClose(file);
+     return bytes;
+@@ -587,6 +587,116 @@
+ #endif
+ 
+ }
++extern size_t NativeTestCampaignSpan187(size_t);
++namespace {
++#ifdef ENABLE_BRIEFINGROOM
++constexpr size_t campaignWidth = 99696;
++[[maybe_unused]] constexpr UINT8 briefingEnabled = 1;
++#else
++constexpr size_t campaignWidth = 75216;
++[[maybe_unused]] constexpr UINT8 briefingEnabled = 0;
++#endif
++#ifdef P710_RUST_SAVE
++size_t campaignLength, campaignCalls;
++unsigned campaignFault;
++extern "C" decltype(ja2_save_campaign_span_187) __real_ja2_save_campaign_span_187;
++extern "C" size_t __wrap_ja2_save_campaign_span_187(size_t n, UINT8 briefing) {
++    ++campaignCalls;
++    const auto bytes = __real_ja2_save_campaign_span_187(n, briefing);
++    check(n == campaignLength && briefing == briefingEnabled && bytes == (n >= campaignWidth ? campaignWidth : 0),
++          "campaign span arguments and extent");
++    switch (campaignFault) {
++        case 1: return bytes ? 0 : campaignWidth;
++        case 2: return bytes + 1;
++        case 3: return SIZE_MAX;
++        default: return bytes;
++    }
++}
++#endif
++void campaignRegion(size_t limit) {
++#ifdef P710_RUST_SAVE
++    campaignLength = limit;
++    campaignCalls = 0;
++#endif
++    const auto bytes = NativeTestCampaignSpan187(limit);
++    check(bytes == (limit >= campaignWidth ? campaignWidth : 0), "campaign span extent");
++#ifdef P710_RUST_SAVE
++    check(campaignCalls == 1, "one campaign span call");
++#endif
++    record32(static_cast<UINT32>(limit));
++    record32(static_cast<UINT32>(bytes));
++}
++void campaignSpans(unsigned fault) {
++#ifdef P710_RUST_SAVE
++    campaignFault = fault;
++#else
++    (void)fault;
++#endif
++    for (size_t n = 0; n <= campaignWidth; ++n) campaignRegion(n);
++    campaignRegion(campaignWidth + 1);
++    campaignRegion(campaignWidth + 2584);
++}
++
++void mailVersions(unsigned fault) {
++    static_assert(EMAIL_VAL == 4000);
++    for (unsigned count : {4000, 4001, 3999}) {
++        const bool fits = count <= EMAIL_VAL;
++        setEmails(std::vector<std::wstring>(count, L""));
++        gEmailT[0].EmailVersion = 73;
++        auto bytes = save(10 * count + fault, fits);
++        if (!fits) {
++            check(bytes.empty(), "oversized list wrote bytes");
++            check(gEmailT[0].EmailVersion == 73, "mail writer version capacity");
++            // Construct a complete list, without invoking an oversized writer.
++            bytes.resize(4 + 58 * count);
++            put32(bytes, 0, count);
++            for (unsigned i = 0; i < count; ++i) put32(bytes, 4 + 58 * i, 2);
++        }
++        check(bytes.size() == 4 + 58 * count, "mail list size");
++        Bytes block(12);
++        block.insert(block.end(), bytes.begin(), bytes.end());
++#ifdef P710_RUST_SAVE
++        spanData = block.data();
++        spanLength = block.size();
++        spanExpected = fits ? spanLength : 0;
++        spanCalls = 0;
++        spanFault = fault;
++#endif
++        const auto size = NativeTestFileMailSpan187(reinterpret_cast<const CHAR8*>(block.data()), block.size());
++        check(size == (fits ? block.size() : 0), "mail span version capacity");
++#ifdef P710_RUST_SAVE
++        check(spanCalls == 1, "mail span version dispatch");
++        spanData = nullptr;
++#endif
++        {
++            Bytes versions(sizeof(gEmailT));
++            for (size_t i = 0; i < EMAIL_VAL; ++i)
++                versions[i * sizeof(EMAIL_TYPE) + offsetof(EMAIL_TYPE, EmailVersion)] = UINT8(i + 2);
++            BufferBounds bounds(versions);
++            auto* cursor = gpLoadBufferStart;
++            check(bool(LoadNewEmailDataFromSavedGame(&cursor)) == fits && bool(gfBufferLoadFailed) != fits &&
++                  cursor == gpLoadBufferStart + (fits ? versions.size() : 0), "mail version load");
++            if (fits) {
++                unsigned i = 0;
++                for (auto* e = pEmailList; e; e = e->Next) {
++                    check(e->EmailVersion == UINT8(i + 2), "mail version assignment");
++                    ++i;
++                }
++                check(i == count, "mail version list size");
++            } else {
++                check(gEmailT[0].EmailVersion == 73, "mail version table retained");
++            }
++        }
++        BufferBounds bounds(bytes);
++        auto* cursor = gpLoadBufferStart;
++        check(bool(LoadEmailFromSavedGame(&cursor)) == fits && bool(gfBufferLoadFailed) != fits &&
++              cursor == gpLoadBufferStart + (fits ? bytes.size() : 4) && bool(pEmailList) == fits,
++              "mail list version capacity");
++        ShutDownEmailList();
++    }
++}
++}
++
+ int main(int argc, char** argv) {
+     try {
+         static_assert(sizeof(wchar_t) == 4, "exercise native wide-character boundary");
+@@ -595,6 +705,25 @@
+         check(InitializeFileManager(nullptr), "original FileMan initialized");
+         guiCurrentSaveGameVersion = SAVE_GAME_VERSION;
+         if (argc != 1) {
++#ifdef P710_RUST_SAVE
++            if (argc == 2 && !std::strcmp(argv[1], "--campaign-span-dispatch")) {
++                for (unsigned fault = 1; fault <= 3; ++fault) {
++                    campaignSpans(fault);
++                    mailVersions(fault);
++                }
++                ShutdownFileManager();
++                std::cout << "PASS: campaign span substitutions and retries\n";
++                return std::cout ? 0 : 1;
++            }
++#endif
++            recording = argc == 2 && !std::strcmp(argv[1], "--campaign-span-record");
++            if (recording || (argc == 2 && !std::strcmp(argv[1], "--campaign-span"))) {
++                campaignSpans(0);
++                if (!recording) mailVersions(0);
++                ShutdownFileManager();
++                if (!recording) std::cout << "PASS: campaign span boundaries before teardown\n";
++                return std::cout ? 0 : 1;
++            }
+ #ifdef P710_RUST_SAVE
+             if (argc == 2 && !std::strcmp(argv[1], "--file-mail-span-dispatch")) {
+                 for (unsigned fault = 1; fault <= 3; ++fault) fileMailSpans(fault);

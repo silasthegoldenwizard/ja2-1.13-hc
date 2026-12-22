@@ -1,0 +1,448 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -6969,6 +6969,29 @@
+         return skip(2 * ASD_RESOURCE_MAX * sizeof(INT32) + sizeof(UINT32)) && read(count) &&
+             count <= UINT32(INT16_MAX) + 1 && count <= left / sizeof(ENEMY_HELI) &&
+             skip(size_t(count) * sizeof(ENEMY_HELI));
++    }
++
++    bool militia() {
++        static_assert(SIZEOF_MILITIA_POD == 36 && sizeof(MILITIA_BATTLEREPORT) == 8 &&
++            offsetof(MILITIA, id) == 0 && offsetof(MILITIA, origin) == 8 &&
++            offsetof(MILITIA, militiarank) == 12 && offsetof(MILITIA, bodytype) == 13 &&
++            offsetof(MILITIA, skin) == 14 && offsetof(MILITIA, hair) == 15 &&
++            NUMSKINS == 4 && NUMHEADS == 5 && offsetof(MILITIA, healthratio) == 24 && sizeof(FLOAT) == 4 &&
++            MO_MAX == 3 && MAX_MILITIA_LEVELS == 3 && TOTALBODYTYPES == 29);
++        UINT32 count;
++        if (!read(count) || count > left / 40) return false;
++        for (UINT32 i = 0; i < count; ++i) {
++            UINT32 id, reports;
++            UINT8 origin, rank, body, skin, hair;
++            FLOAT health;
++            if (!read(id) || id != i + 1 || !skip(4) || !read(origin) || !skip(3) ||
++                !read(rank) || !read(body) || !read(skin) || !read(hair) || !skip(8) ||
++                !read(health) ||
++                !ValidMilitiaFields187(origin, rank, body, skin, hair, health) ||
++                !skip(8) ||
++                !read(reports) || reports > left / 8 || !skip(size_t(reports) * 8)) return false;
++        }
++        return true;
+     }
+ 
+     enum class ObjectRules { Soldier, Dealer, Standalone };
+@@ -7364,6 +7387,16 @@
+ }
+ #endif
+ 
++size_t MilitiaSpan187(const CHAR8* start, size_t remaining) {
++    SaveSpan187 cursor{start, remaining};
++    const size_t native = cursor.militia() ? remaining - cursor.left : 0;
++#ifdef P710_RUST_SAVE
++    const auto bytes = ja2_save_militia_span_187({reinterpret_cast<const UINT8*>(start), remaining});
++    if (bytes == native) return bytes;
++#endif
++    return native;
++}
++
+ size_t DivisionSpan187(const CHAR8* start, size_t remaining) {
+     SaveSpan187 cursor{start, remaining};
+     const size_t native = cursor.division() ? remaining - cursor.left : 0;
+@@ -7585,6 +7618,10 @@
+ }
+ 
+ #if defined(P710_NATIVE_HOST)
++size_t NativeTestMilitiaSpan187(const CHAR8* start, size_t remaining) {
++    return MilitiaSpan187(start, remaining);
++}
++
+ size_t NativeTestDivisionSpan187(const CHAR8* start, size_t remaining) {
+     return DivisionSpan187(start, remaining);
+ }
+@@ -7996,9 +8033,10 @@
+ 			!consume(PostalSpan187(cursor, remaining)) ||
+ 			!consume(CampaignSpan187(remaining)) ||
+ 			!consume(HistorySpan187(cursor, remaining)) ||
+-			!consume(DivisionSpan187(cursor, remaining)))
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Invalid save block between soldiers and ASD before teardown"));
++			!consume(DivisionSpan187(cursor, remaining)) ||
++			!consume(MilitiaSpan187(cursor, remaining)))
++		{
++			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Invalid save block between soldiers and militia before teardown"));
+ 			saveInput.FreeBuffer();
+ 			return FALSE;
+ 		}
+diff --git a/Strategic/MilitiaIndividual.h b/Strategic/MilitiaIndividual.h
+--- a/Strategic/MilitiaIndividual.h
++++ b/Strategic/MilitiaIndividual.h
+@@ -139,6 +139,13 @@
+ // later on, make this an array with a vector for each sector
+ extern std::vector<MILITIA> gIndividualMilitiaVector;
+ 
++// Wage and animation indices; MilitiaHealthBar truncates health to UINT16.
++inline bool ValidMilitiaFields187(UINT8 origin, UINT8 rank, UINT8 body, UINT8 skin, UINT8 hair, FLOAT health)
++{
++	return origin < MO_MAX && rank < MAX_MILITIA_LEVELS && body < TOTALBODYTYPES &&
++		skin < NUMSKINS && hair < NUMHEADS && health > -1.0f && health < 65536.0f;
++}
++
+ void InitIndividualMilitiaData();
+ BOOLEAN SaveIndividualMilitiaData( HWFILE hwFile );
+ BOOLEAN LoadIndividualMilitiaData(CHAR8** ppBuffer);
+diff --git a/Strategic/MilitiaIndividual.cpp b/Strategic/MilitiaIndividual.cpp
+--- a/Strategic/MilitiaIndividual.cpp
++++ b/Strategic/MilitiaIndividual.cpp
+@@ -17,6 +17,8 @@
+ #include "message.h"
+ #include "Auto Resolve.h"		// added for IndividualMilitiaInUse_AutoResolve(...)
+ #include "BufferMan.h"
++#include <algorithm>
++#include <new>
+ 
+ // we use this to keep track of when we displayed a warning in order not to spam
+ UINT32 gMIWarningTime = 0;
+@@ -28,7 +30,7 @@
+ 
+ MILITIA::MILITIA()
+ {
+-	memset( this, 0, sizeof(SIZEOF_MILITIA_POD) );
++	std::fill_n(reinterpret_cast<UINT8*>(this), SIZEOF_MILITIA_POD, UINT8(0));
+ 	this->history.clear();
+ }
+ 
+@@ -143,7 +145,7 @@
+ 		}
+ 		else
+ 		{
+-			UINT16 tmp;
++			UINT16 tmp = 0;
+ 			numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &tmp, sizeof(tmp), sizeof(UINT16), numBytesRead);
+ 
+ 			promotionpoints = tmp;
+@@ -151,11 +153,17 @@
+ 			numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &tmp, sizeof(tmp), sizeof(UINT16), numBytesRead);
+ 		}
+ 
+-		if ( gfBufferLoadFailed || numBytesRead != SIZEOF_MILITIA_POD )
+-			return(FALSE);
++		if (gfBufferLoadFailed || numBytesRead != SIZEOF_MILITIA_POD ||
++			(guiCurrentSaveGameVersion == 187 && !ValidMilitiaFields187(origin, militiarank, bodytype, skin, hair, healthratio))) {
++			gfBufferLoadFailed = TRUE;
++			return FALSE;
++		}
+ 
+ 		UINT32 size = 0;
+-		numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &size, sizeof(size), sizeof(UINT32), numBytesRead);
++		ReadFieldByFieldFromBuffer(ppBuffer, &size, sizeof(size), sizeof(UINT32), numBytesRead);
++		if (gfBufferLoadFailed || !LoadBufferContainsElements(*ppBuffer, size,
++			sizeof(MILITIA_BATTLEREPORT), 0, "Militia battle reports"))
++			return FALSE;
+ 
+ 		for ( UINT32 i = 0; i < size; ++i )
+ 		{
+@@ -274,30 +282,36 @@
+ 
+ BOOLEAN LoadIndividualMilitiaData(CHAR8** ppBuffer)
+ {
+-	InitIndividualMilitiaData();
+-
+-	UINT32 numBytesRead = 0;
+-
+ 	UINT32 size = 0;
+-	numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &size, sizeof(size), sizeof(UINT32), numBytesRead);
+-
+-	for ( UINT32 i = 0; i < size; ++i )
+-	{
+-		MILITIA data;
+-		if ( !data.Load(ppBuffer) )
+-			return(FALSE);
+-
+-		// we changed variable storing the militia quality from soldierclass to militia rank, so we have to change this here
+-		if ( guiCurrentSaveGameVersion < INDIVIDUAL_MILITIA_RANKFIX )
+-			data.militiarank = SoldierClassToMilitiaRank(data.militiarank);
+-
+-		gIndividualMilitiaVector.push_back(data);
+-	}
+-
+-
+-	// reset time tracker
++	ReadFieldByFieldFromBuffer(ppBuffer, &size, sizeof(size), sizeof(UINT32), 0);
++	if (gfBufferLoadFailed || (size && guiCurrentSaveGameVersion < INDIVIDUAL_MILITIA) ||
++		!LoadBufferContainsElements(*ppBuffer, size,
++			SIZEOF_MILITIA_POD + sizeof(UINT32), 0, "Individual militia")) {
++		gfBufferLoadFailed = TRUE;
++		return FALSE;
++	}
++
++	std::vector<MILITIA> loaded;
++	try {
++		loaded.reserve(size);
++		for (UINT32 i = 0; i < size; ++i) {
++			loaded.emplace_back();
++			auto& data = loaded.back();
++			if (!data.Load(ppBuffer) || gfBufferLoadFailed ||
++				(guiCurrentSaveGameVersion == 187 && data.id != i + 1)) {
++				gfBufferLoadFailed = TRUE;
++				return FALSE;
++			}
++			if (guiCurrentSaveGameVersion < INDIVIDUAL_MILITIA_RANKFIX)
++				data.militiarank = SoldierClassToMilitiaRank(data.militiarank);
++		}
++	} catch (const std::bad_alloc&) {
++		gfBufferLoadFailed = TRUE;
++		return FALSE;
++	}
++
++	gIndividualMilitiaVector.swap(loaded);
+ 	gMIWarningTime = 0;
+-
+ 	return TRUE;
+ }
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1654,6 +1654,7 @@
+ target_link_options(p710_native_email_save_tests PRIVATE "LINKER:--wrap=_Z9ScreenMsgthPKwz")
+ add_test(NAME save.history_span_matrix COMMAND p710_native_email_save_tests --history-span)
+ add_test(NAME save.division_span_matrix COMMAND p710_native_email_save_tests --division-span)
++add_test(NAME save.militia_span_matrix COMMAND p710_native_email_save_tests --militia-span)
+ add_test(NAME save.mail_matrix COMMAND p710_native_email_save_tests --mail)
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_email_save_tests p710_rust_save_header)
+@@ -1669,6 +1670,8 @@
+   add_test(NAME save.history_span_dispatch COMMAND p710_native_email_save_tests --history-span-dispatch)
+   target_link_options(p710_native_email_save_tests PRIVATE "LINKER:--wrap=ja2_save_division_span_187")
+   add_test(NAME save.division_span_dispatch COMMAND p710_native_email_save_tests --division-span-dispatch)
++  target_link_options(p710_native_email_save_tests PRIVATE "LINKER:--wrap=ja2_save_militia_span_187")
++  add_test(NAME save.militia_span_dispatch COMMAND p710_native_email_save_tests --militia-span-dispatch)
+   add_test(NAME save.mail_dispatch COMMAND p710_native_email_save_tests --mail-dispatch)
+ endif()
+ add_test(NAME saves.original_soldier_native_layout COMMAND p710_native_soldier_save_tests)
+diff --git a/tests/native-core/native_email_save_tests.cpp b/tests/native-core/native_email_save_tests.cpp
+--- a/tests/native-core/native_email_save_tests.cpp
++++ b/tests/native-core/native_email_save_tests.cpp
+@@ -1032,6 +1032,199 @@
+ }
+ }
+ 
++#include "Animation Data.h"
++#include "MilitiaIndividual.h"
++extern UINT32 gMIWarningTime;
++namespace {
++Bytes writeMilitia() {
++    static_assert(SIZEOF_MILITIA_POD == 36 && sizeof(MILITIA_BATTLEREPORT) == 8);
++    InitIndividualMilitiaData();
++    gIndividualMilitiaVector.resize(3);
++    for (UINT32 i = 0; i < 3; ++i) {
++        auto& m = gIndividualMilitiaVector[i];
++        std::fill_n(reinterpret_cast<UINT8*>(&m), SIZEOF_MILITIA_POD, UINT8(0));
++        m.id = i + 1;
++        m.origin = i;
++        m.originsector = 44;
++        m.sector = 51 + i;
++        m.age = 20 + i;
++        m.militiarank = 2 - i;
++        m.bodytype = i;
++        m.skin = i;
++        m.hair = i;
++        m.forename = 1 + i;
++        m.surname = 4 + i;
++        m.callsign = 7 + i;
++        m.healthratio = 92.5f - i;
++        m.kills = 2 * i;
++        m.assists = 3 + i;
++        m.promotionpoints = 1.25f * i;
++        m.history.resize((i + 2) % 3);
++        for (size_t j = 0; j < m.history.size(); ++j) {
++            m.history[j].id = 70000 + 10 * i + j;
++            m.history[j].flagmask = 1 + j;
++        }
++    }
++    char name[] = "militia";
++    auto f = FileOpen(name, FILE_ACCESS_WRITE | FILE_CREATE_ALWAYS, FALSE);
++    check(f && SaveIndividualMilitiaData(f), "militia writer");
++    FileClose(f);
++    f = FileOpen(name, FILE_ACCESS_READ | FILE_OPEN_EXISTING, FALSE);
++    check(f && FileGetSize(f) == 148, "militia size");
++    Bytes b(148);
++    UINT32 n = 0;
++    check(FileRead(f, b.data(), b.size(), &n) && n == b.size(), "militia readback");
++    FileClose(f);
++    check(get32(b, 0) == 3 && get32(b, 40) == 2 && get32(b, 96) == 0 &&
++          get32(b, 136) == 1 && get32(b, 140) == 70020, "militia order");
++    return b;
++}
++}
++extern size_t NativeTestMilitiaSpan187(const CHAR8*, size_t);
++namespace {
++#ifdef P710_RUST_SAVE
++const UINT8* militiaData;
++size_t militiaLength, militiaExpected, militiaCalls;
++unsigned militiaFault;
++extern "C" decltype(ja2_save_militia_span_187) __real_ja2_save_militia_span_187;
++extern "C" size_t __wrap_ja2_save_militia_span_187(Ja2SaveBytes input) {
++    ++militiaCalls;
++    check(input.data == militiaData && input.len == militiaLength, "militia span arguments");
++    const auto bytes = __real_ja2_save_militia_span_187(input);
++    check(bytes == militiaExpected, "militia Rust extent");
++    switch (militiaFault) {
++        case 1: return bytes ? 0 : input.len;
++        case 2: return bytes + 1;
++        case 3: return SIZE_MAX;
++        default: return bytes;
++    }
++}
++#endif
++void militiaRegion(const Bytes& data, size_t limit, size_t expected, bool capture) {
++    check(limit <= data.size(), "militia input length");
++#ifdef P710_RUST_SAVE
++    militiaData = data.data();
++    militiaLength = limit;
++    militiaExpected = expected;
++    militiaCalls = 0;
++#endif
++    const auto bytes = NativeTestMilitiaSpan187(reinterpret_cast<const CHAR8*>(data.data()), limit);
++    check(bytes == expected, "militia span extent");
++#ifdef P710_RUST_SAVE
++    check(militiaCalls == 1, "one militia span call");
++#endif
++    if (capture) {
++        record32(static_cast<UINT32>(limit));
++        record32(static_cast<UINT32>(bytes));
++    }
++}
++void militiaLoad(Bytes& b, size_t n, size_t end) {
++    gMIWarningTime = 4321;
++    gIndividualMilitiaVector.clear();
++    gIndividualMilitiaVector.emplace_back();
++    auto* before = gIndividualMilitiaVector.data();
++    before->id = 42;
++    before->history.emplace_back();
++    before->history[0].id = 9876;
++    BufferBounds view(b, static_cast<INT32>(n));
++    auto* cursor = gpLoadBufferStart;
++    const bool ok = LoadIndividualMilitiaData(&cursor);
++    check(ok == (end != 0) && ok != bool(gfBufferLoadFailed), "militia result");
++    if (!ok) {
++        check(gMIWarningTime == 4321 && gIndividualMilitiaVector.size() == 1 &&
++              gIndividualMilitiaVector.data() == before && before->id == 42 &&
++              before->history.size() == 1 && before->history[0].id == 9876, "militia rollback");
++        return;
++    }
++    check(size_t(cursor - gpLoadBufferStart) == end && !gMIWarningTime &&
++          gIndividualMilitiaVector.size() == get32(b, 0), "militia consumed");
++    size_t pos = 4;
++    for (const auto& m : gIndividualMilitiaVector) {
++        // Two padding bytes before healthratio are not fields.
++        check(pos + 40 <= end && !std::memcmp(&m, b.data() + pos, 22) &&
++              !std::memcmp(reinterpret_cast<const UINT8*>(&m) + 24, b.data() + pos + 24, 12) &&
++              m.history.size() == get32(b, pos + 36), "militia fields");
++        pos += 40;
++        for (const auto& report : m.history) {
++            check(pos + 8 <= end && !std::memcmp(&report, b.data() + pos, 8), "militia report");
++            pos += 8;
++        }
++    }
++    check(pos == end, "militia history extent");
++}
++void militiaSpans(const Bytes& original, unsigned fault) {
++#ifdef P710_RUST_SAVE
++    militiaFault = fault;
++#else
++    (void)fault;
++#endif
++    alignas(MILITIA) UINT8 storage[sizeof(MILITIA)];
++    std::fill_n(storage, sizeof(storage), UINT8(255));
++    auto* fresh = new (storage) MILITIA;
++    check(fresh->history.empty() && std::all_of(storage, storage + SIZEOF_MILITIA_POD,
++          [](UINT8 value) { return value == 0; }), "militia initial fields");
++    fresh->~MILITIA();
++    Bytes b = original;
++    b.resize(2144);
++    auto test = [&](size_t n, size_t end, bool capture = true) {
++        militiaRegion(b, n, end, capture);
++        if (!fault && !recording) militiaLoad(b, n, end);
++    };
++    for (size_t n = 0; n <= 149; ++n) test(n, n < 148 ? 0 : 148);
++    test(b.size(), 148);
++    for (UINT32 count = 0; count <= 4; ++count) {
++        constexpr size_t ends[] = {4, 60, 100, 148, 188};
++        put32(b, 0, count);
++        for (size_t n : {4, 60, 100, 148}) test(n, n >= ends[count] ? ends[count] : 0);
++        put32(b, 0, 3);
++        test(148, 148);
++    }
++    for (UINT32 count = 0; count <= 32; ++count) {
++        put32(b, 136, count);
++        const size_t end = 140 + 8 * count;
++        test(end - 1, 0);
++        test(end, end);
++        test(end + 1, end);
++        test(b.size(), end);
++        put32(b, 136, 1);
++        test(148, 148);
++    }
++    for (size_t pos : {4, 60, 100}) {
++        auto field = [&](size_t at, UINT8 value, bool valid) {
++            b[pos + at] = value;
++            test(148, valid ? 148 : 0, false);
++            b[pos + at] = original[pos + at];
++        };
++        field(0, 0, false);
++        field(0, 4, false);
++        field(8, 3, false);
++        field(12, 3, false);
++        field(13, 28, true);
++        field(13, 29, false);
++        field(14, 3, true);
++        field(14, 4, false);
++        field(14, 255, false);
++        field(15, 4, true);
++        field(15, 5, false);
++        field(15, 255, false);
++        for (UINT32 bits : {0xbf000000u, 0x42ca0000u, 0x477fffffu, 0xbf800000u,
++                            0x47800000u, 0x7f800000u, 0x7fc00000u}) {
++            put32(b, pos + 24, bits);
++            test(148, bits == 0xbf000000u || bits == 0x42ca0000u || bits == 0x477fffffu ? 148 : 0, false);
++        }
++        put32(b, pos + 24, get32(original, pos + 24));
++        put32(b, pos + 36, UINT32_MAX);
++        test(148, 0, false);
++        put32(b, pos + 36, get32(original, pos + 36));
++        test(148, 148, false);
++    }
++    put32(b, 0, UINT32_MAX);
++    test(148, 0, false);
++    put32(b, 0, 3);
++    test(148, 148, false);
++}
++}
++
+ int main(int argc, char** argv) {
+     try {
+         static_assert(sizeof(wchar_t) == 4, "exercise native wide-character boundary");
+@@ -1040,6 +1233,22 @@
+         check(InitializeFileManager(nullptr), "original FileMan initialized");
+         guiCurrentSaveGameVersion = SAVE_GAME_VERSION;
+         if (argc != 1) {
++#ifdef P710_RUST_SAVE
++            if (argc == 2 && !std::strcmp(argv[1], "--militia-span-dispatch")) {
++                const auto data = writeMilitia();
++                for (unsigned fault = 1; fault <= 3; ++fault) militiaSpans(data, fault);
++                ShutdownFileManager();
++                std::cout << "PASS: militia span substitutions and retries\n";
++                return std::cout ? 0 : 1;
++            }
++#endif
++            recording = argc == 2 && !std::strcmp(argv[1], "--militia-span-record");
++            if (recording || (argc == 2 && !std::strcmp(argv[1], "--militia-span"))) {
++                militiaSpans(writeMilitia(), 0);
++                ShutdownFileManager();
++                if (!recording) std::cout << "PASS: militia span boundaries before teardown\n";
++                return std::cout ? 0 : 1;
++            }
+ #ifdef P710_RUST_SAVE
+             if (argc == 2 && !std::strcmp(argv[1], "--division-span-dispatch")) {
+                 const auto data = writeDivision();

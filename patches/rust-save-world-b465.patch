@@ -1,0 +1,473 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -6907,6 +6907,7 @@
+ #include "SaveCampaignBlocks.inc"
+ #include "SaveFinalBlocks.inc"
+ #include "SavePostLoadRepairs.inc"
++#include "SaveWorldRestore.inc"
+ 
+ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ {
+@@ -7845,115 +7846,9 @@
+ 
+ 	ApplyPostLoadRepairs();
+ 
+-	//if the world is loaded, apply the temp files to the loaded map
+-	if( SaveGameHeader.fWorldLoaded || guiCurrentSaveGameVersion < 50 )
+-	{
+-		//the current sector has been updated, we need to temporarily change the game version we are loading!
+-		UINT32 tempVersion = guiCurrentSaveGameVersion;
+-		guiCurrentSaveGameVersion = SAVE_GAME_VERSION;
+-
+-		// Load the current sectors Information From the temporary files
+-		if( !LoadCurrentSectorsInformationFromTempItemsFile() )
+-		{
+-			DebugMsg( TOPIC_JA2, DBG_LEVEL_3, String("LoadCurrentSectorsInformationFromTempItemsFile failed" ) );
+-			InitExitGameDialogBecauseFileHackDetected();
+-			return( TRUE );
+-		}
+-		guiCurrentSaveGameVersion = tempVersion;
+-	}
+-
+-	ReportLoadProgress( L"Final Checks...", 1 );
+-
+-	InitAI();
+-
+-	//Update the mercs in the sector with the new soldier info
+-	UpdateMercsInSector( gWorldSectorX, gWorldSectorY, gbWorldSectorZ );
+-
+-	//ReconnectSchedules();
+-	PostSchedules();
+-
+-
+-	ReportLoadProgress( L"Final Checks...", 1 );
+-
+-
+-	//Reset the lighting level if we are outside
+-	if( gbWorldSectorZ == 0 )
+-		LightSetBaseLevel( GetTimeOfDayAmbientLightLevel() );
+-
+-	//if we have been to this sector before
+-//	if( SectorInfo[ SECTOR( gWorldSectorX,gWorldSectorY) ].uiFlags & SF_ALREADY_VISITED )
+-	{
+-		//Reset the fact that we are loading a saved game
+-		gTacticalStatus.uiFlags &= ~LOADING_SAVED_GAME;
+-	}
+-
+-	// CJC January 13: we can't do this because (a) it resets militia IN THE MIDDLE OF 
+-	// COMBAT, and (b) if we add militia to the teams while LOADING_SAVED_GAME is set,
+-	// the team counters will not be updated properly!!!
+-//	ResetMilitia();
+-
+-
+-	ReportLoadProgress( L"Final Checks...", 1 );
+-
+-	//if the UI was locked in the saved game file
+-	if( gTacticalStatus.ubAttackBusyCount > 1 )
+-	{
+-		//Lock the ui
+-		SetUIBusy( gusSelectedSoldier );
+-	}
+-	// OJW - 20090403 - Fix Tactical Interface is still locked after quick-load
+-	else
+-	{
+-		UIHandleLUIEndLock(NULL); // this only takes action if it needs to
+-	}
+-
+-	//Reset the shadow 
+-	SetFontShadow( DEFAULT_SHADOW );
+-
+-#ifdef JA2BETAVERSION
+-	//AssertMsg( uiSizeOfGeneralInfo == 1024, String( "Saved General info is NOT 1024, it is %d.	DF 1.", uiSizeOfGeneralInfo ) );
+-#endif
+-
+-	//if we succesfully LOADED! the game, mark this entry as the last saved game file
+-	gGameSettings.bLastSavedGameSlot		= ubSavedGameID;
+-
+-	//Save the save game settings
+-	SaveGameSettings();
+-	SaveFeatureFlags();
+-
+-	ReportLoadProgress( L"Final Checks...", 1 );
+-
+-
+-	//Reset the Ai Timer clock
+-	giRTAILastUpdateTime = 0;
+-
+-	ReportLoadProgress( L"Final Checks...", 1 );
+-
+-
+-	// init extern faces
+-	InitalizeStaticExternalNPCFaces( );
+-
+-	// load portraits
+-	LoadCarPortraitValues( );
+-
+-	// OK, turn OFF show all enemies....
+-	gTacticalStatus.uiFlags&= (~SHOW_ALL_MERCS );
+-	gTacticalStatus.uiFlags &= ~SHOW_ALL_ITEMS ;
+-
+-	#ifdef JA2BETAVERSION
+-		InitShutDownMapTempFileTest( FALSE, "LoadMapTempFile", ubSavedGameID );
+-	#endif
+-
+-	if ( (gTacticalStatus.uiFlags & INCOMBAT) )
+-	{
+-		DebugMsg( TOPIC_JA2, DBG_LEVEL_3, String("Setting attack busy count to 0 from load" ) );
+-#ifdef DEBUG_ATTACKBUSY
+-		OutputDebugString( "Resetting attack busy due to load game.\n");
+-#endif
+-		gTacticalStatus.ubAttackBusyCount = 0;
+-		gfPendingNonPlayerTeam[ENEMY_TEAM] = CheckPendingNonPlayerTeam( ENEMY_TEAM );
+-		gfPendingNonPlayerTeam[MILITIA_TEAM] = CheckPendingNonPlayerTeam( MILITIA_TEAM );
+-	}
++	UINT8 worldFallbacks;
++	if (RestoreLoadedWorld(SaveGameHeader.fWorldLoaded, ubSavedGameID, worldFallbacks) == WorldRestore::ExitDialog)
++		return TRUE;
+ 
+ 	// ATE: if we are within this window where skyridder was foobared, fix!
+ 	if ( guiCurrentSaveGameVersion >= 61 && guiCurrentSaveGameVersion <= 65 )
+diff --git a/Ja2/SaveWorldRestore.inc b/Ja2/SaveWorldRestore.inc
+new file mode 100644
+--- /dev/null
++++ b/Ja2/SaveWorldRestore.inc
+@@ -0,0 +1,96 @@
++// A sector error opens the exit dialog and deliberately returns TRUE from
++// LoadSavedGame. Never restore the old version or run final checks in that case.
++enum class WorldRestore { Continue, ExitDialog };
++
++static WorldRestore RestoreLoadedWorld(BOOLEAN worldLoaded, int slot, UINT8& fallbacks)
++{
++	fallbacks = 0;
++#ifdef P710_RUST_SAVE
++	auto select = [&](UINT8 bit, auto proposed, auto expected) {
++		if (proposed == expected) return proposed;
++		fallbacks |= bit;
++		return static_cast<decltype(proposed)>(expected);
++	};
++#endif
++	const UINT32 version = guiCurrentSaveGameVersion;
++	bool restore = worldLoaded || version < 50;
++#ifdef P710_RUST_SAVE
++	restore = select(1, ja2_save_restore_sector(version, worldLoaded), restore);
++#endif
++	if (restore)
++	{
++		guiCurrentSaveGameVersion = SAVE_GAME_VERSION;
++		if (!LoadCurrentSectorsInformationFromTempItemsFile())
++		{
++			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadCurrentSectorsInformationFromTempItemsFile failed"));
++			InitExitGameDialogBecauseFileHackDetected();
++			return WorldRestore::ExitDialog;
++		}
++		guiCurrentSaveGameVersion = version;
++	}
++
++	ReportLoadProgress(L"Final Checks...", 1);
++	InitAI();
++	UpdateMercsInSector(gWorldSectorX, gWorldSectorY, gbWorldSectorZ);
++	PostSchedules();
++	ReportLoadProgress(L"Final Checks...", 1);
++
++	bool surface = gbWorldSectorZ == 0;
++#ifdef P710_RUST_SAVE
++	surface = select(2, ja2_save_restore_light(gbWorldSectorZ), surface);
++#endif
++	if (surface) LightSetBaseLevel(GetTimeOfDayAmbientLightLevel());
++
++	const UINT32 loading = gTacticalStatus.uiFlags;
++	UINT32 resumed = loading & ~LOADING_SAVED_GAME;
++#ifdef P710_RUST_SAVE
++	resumed = select(4, ja2_save_end_load(loading), resumed);
++#endif
++	gTacticalStatus.uiFlags = resumed;
++	ReportLoadProgress(L"Final Checks...", 1);
++
++	const UINT8 attacks = gTacticalStatus.ubAttackBusyCount;
++	bool busy = attacks > 1;
++#ifdef P710_RUST_SAVE
++	busy = select(8, ja2_save_restore_lock(attacks), busy);
++#endif
++	if (busy) SetUIBusy(gusSelectedSoldier);
++	else UIHandleLUIEndLock(NULL);
++	SetFontShadow(DEFAULT_SHADOW);
++
++	gGameSettings.bLastSavedGameSlot = slot;
++	SaveGameSettings();
++	SaveFeatureFlags();
++	ReportLoadProgress(L"Final Checks...", 1);
++	giRTAILastUpdateTime = 0;
++	ReportLoadProgress(L"Final Checks...", 1);
++	InitalizeStaticExternalNPCFaces();
++	LoadCarPortraitValues();
++
++	const UINT32 flags = gTacticalStatus.uiFlags;
++	UINT32 visible = flags & ~(SHOW_ALL_MERCS | SHOW_ALL_ITEMS);
++#ifdef P710_RUST_SAVE
++	visible = select(16, ja2_save_restore_visibility(flags), visible);
++#endif
++	gTacticalStatus.uiFlags = visible;
++#ifdef JA2BETAVERSION
++	InitShutDownMapTempFileTest(FALSE, "LoadMapTempFile", slot);
++#endif
++
++	const UINT32 current = gTacticalStatus.uiFlags;
++	bool combat = (current & INCOMBAT) != 0;
++#ifdef P710_RUST_SAVE
++	combat = select(32, ja2_save_pending_teams(current), combat);
++#endif
++	if (combat)
++	{
++		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Setting attack busy count to 0 from load"));
++#ifdef DEBUG_ATTACKBUSY
++		OutputDebugString("Resetting attack busy due to load game.\n");
++#endif
++		gTacticalStatus.ubAttackBusyCount = 0;
++		gfPendingNonPlayerTeam[ENEMY_TEAM] = CheckPendingNonPlayerTeam(ENEMY_TEAM);
++		gfPendingNonPlayerTeam[MILITIA_TEAM] = CheckPendingNonPlayerTeam(MILITIA_TEAM);
++	}
++	return WorldRestore::Continue;
++}
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -718,6 +718,24 @@
+     "LINKER:--wrap=ja2_save_merc_day"
+     "LINKER:--wrap=ja2_save_merc_index")
+   add_test(NAME save.postload_dispatch COMMAND p710_native_postload_save_tests --postload-dispatch)
++endif()
++
++add_executable(p710_native_world_save_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_world_save_tests.cpp")
++target_link_libraries(p710_native_world_save_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++add_test(NAME save.world_matrix COMMAND p710_native_world_save_tests --world)
++if(P710_RUST_SAVE)
++  add_dependencies(p710_native_world_save_tests p710_rust_save_header)
++  target_compile_definitions(p710_native_world_save_tests PRIVATE P710_RUST_SAVE)
++  target_link_options(p710_native_world_save_tests PRIVATE
++    "LINKER:--wrap=ja2_save_restore_sector"
++    "LINKER:--wrap=ja2_save_restore_light"
++    "LINKER:--wrap=ja2_save_end_load"
++    "LINKER:--wrap=ja2_save_restore_lock"
++    "LINKER:--wrap=ja2_save_restore_visibility"
++    "LINKER:--wrap=ja2_save_pending_teams")
++  add_test(NAME save.world_dispatch COMMAND p710_native_world_save_tests --world-dispatch)
+ endif()
+ 
+ add_executable(p710_native_final_save_tests
+diff --git a/tests/native-core/native_world_save_tests.cpp b/tests/native-core/native_world_save_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_world_save_tests.cpp
+@@ -0,0 +1,209 @@
++#include "types.h"
++#include "GameVersion.h"
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <cwchar>
++#include <vector>
++namespace {
++using Words=std::vector<UINT32>;
++Words actions;
++bool record;
++Words trace;
++unsigned cases,moment,replacement,reports;
++constexpr UINT32 SHOW_ALL_ITEMS=0x10,SHOW_ALL_MERCS=0x40,INCOMBAT=0x40000,LOADING_SAVED_GAME=0x1000000;
++constexpr UINT8 DEFAULT_SHADOW=2,ENEMY_TEAM=1,MILITIA_TEAM=3;
++struct { BOOLEAN fWorldLoaded; } SaveGameHeader;
++struct { INT32 bLastSavedGameSlot; } gGameSettings;
++struct { UINT32 uiFlags;UINT8 ubAttackBusyCount; } gTacticalStatus;
++INT16 gWorldSectorX,gWorldSectorY;
++INT8 gbWorldSectorZ;
++UINT32 guiCurrentSaveGameVersion;
++INT32 giRTAILastUpdateTime;
++UINT16 gusSelectedSoldier;
++BOOLEAN gfPendingNonPlayerTeam[4],result;
++void check(bool valid,const char* why){
++    if(!valid){std::fprintf(stderr,"FAIL: world case %u: %s\n",cases,why);std::exit(1);}
++}
++void emit(const Words& data){
++    if(!record)trace.insert(trace.end(),data.begin(),data.end());
++    if(record && !data.empty())check(std::fwrite(data.data(),4,data.size(),stdout)==data.size(),"record");
++}
++void visit(unsigned k,unsigned arg=0){
++    auto& t=gTacticalStatus;
++    actions.insert(actions.end(),{k,arg,guiCurrentSaveGameVersion,UINT32(gbWorldSectorZ),t.ubAttackBusyCount,
++        t.uiFlags,UINT32(gGameSettings.bLastSavedGameSlot),UINT32(giRTAILastUpdateTime),gfPendingNonPlayerTeam[1],gfPendingNonPlayerTeam[3]});
++    if(k==moment){
++        guiCurrentSaveGameVersion=replacement;t.uiFlags^=0x1040050u;t.ubAttackBusyCount=t.ubAttackBusyCount>1?0:7;
++        gbWorldSectorZ=gbWorldSectorZ?0:-1;gWorldSectorX=15;gWorldSectorY=16;gusSelectedSoldier=203;
++    }
++}
++BOOLEAN LoadCurrentSectorsInformationFromTempItemsFile(){visit(1,result);return result;}
++void InitExitGameDialogBecauseFileHackDetected(){visit(2);}
++void ReportLoadProgress(const wchar_t* text,int n){
++    constexpr unsigned ids[]={3,7,10,16,17};
++    check(!std::wcscmp(text,L"Final Checks...") && n==1 && reports<5,"progress");visit(ids[reports++]);
++}
++void InitAI(){visit(4);}
++void UpdateMercsInSector(INT16 x,INT16 y,INT8 z){check(z==gbWorldSectorZ,"level");visit(5,x*256+y);}
++void PostSchedules(){visit(6);}
++UINT8 GetTimeOfDayAmbientLightLevel(){visit(8);return 12;}
++void LightSetBaseLevel(UINT8 level){visit(9,level);}
++void SetUIBusy(UINT16 selected){visit(11,selected);}
++void UIHandleLUIEndLock(void* p){check(!p,"lock");visit(12);}
++void SetFontShadow(UINT8 color){visit(13,color);}
++BOOLEAN SaveGameSettings(){visit(14);return FALSE;}
++BOOLEAN SaveFeatureFlags(){visit(15);return FALSE;}
++void InitalizeStaticExternalNPCFaces(){visit(18);}
++void LoadCarPortraitValues(){visit(19);}
++BOOLEAN CheckPendingNonPlayerTeam(UINT8 team){visit(team==1?20:21,team);return team==1;}
++#undef DebugMsg
++#define DebugMsg(...)
++}
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++namespace {
++unsigned plans,substitute;
++UINT8 rejected;
++template<class T> T propose(unsigned id,T value,UINT32 expected){
++    check(id==++plans && value==expected,"Rust decision");
++    if(!substitute)return value;
++    rejected|=1u<<(id-1);
++    if(substitute==1)return value^1u;
++    if(substitute==2)return value^T(-1);
++    return value^(sizeof(T)==1?128u:0x80000000u);
++}
++}
++extern "C" UINT8 __real_ja2_save_restore_sector(UINT32,UINT8);
++extern "C" UINT8 __wrap_ja2_save_restore_sector(UINT32 v,UINT8 loaded){
++    check(!reports && actions.empty() && v==guiCurrentSaveGameVersion && loaded==SaveGameHeader.fWorldLoaded,"sector");
++    return propose(1,__real_ja2_save_restore_sector(v,loaded),loaded || v<50);
++}
++extern "C" UINT8 __real_ja2_save_restore_light(INT8);
++extern "C" UINT8 __wrap_ja2_save_restore_light(INT8 level){
++    check(reports==2 && level==gbWorldSectorZ,"light");
++    return propose(2,__real_ja2_save_restore_light(level),level==0);
++}
++extern "C" UINT32 __real_ja2_save_end_load(UINT32);
++extern "C" UINT32 __wrap_ja2_save_end_load(UINT32 flags){
++    check(reports==2 && flags==gTacticalStatus.uiFlags,"loading flag");
++    return propose(3,__real_ja2_save_end_load(flags),flags&0xfeffffffu);
++}
++extern "C" UINT8 __real_ja2_save_restore_lock(UINT8);
++extern "C" UINT8 __wrap_ja2_save_restore_lock(UINT8 attacks){
++    check(reports==3 && attacks==gTacticalStatus.ubAttackBusyCount,"attacks");
++    return propose(4,__real_ja2_save_restore_lock(attacks),attacks>=2);
++}
++extern "C" UINT32 __real_ja2_save_restore_visibility(UINT32);
++extern "C" UINT32 __wrap_ja2_save_restore_visibility(UINT32 flags){
++    check(reports==5 && flags==gTacticalStatus.uiFlags,"visibility");
++    return propose(5,__real_ja2_save_restore_visibility(flags),flags&0xffffffafu);
++}
++extern "C" UINT8 __real_ja2_save_pending_teams(UINT32);
++extern "C" UINT8 __wrap_ja2_save_pending_teams(UINT32 flags){
++    check(reports==5 && flags==gTacticalStatus.uiFlags && !(flags&0x50),"pending");
++    return propose(6,__real_ja2_save_pending_teams(flags),(flags&0x40000)!=0);
++}
++#endif
++namespace {
++// Exercise the beta hook even in a normal build, without changing its records.
++bool probeBeta;
++unsigned betaCalls;
++void InitShutDownMapTempFileTest(BOOLEAN init,const char* name,UINT8 slot){
++    check(!init && !std::strcmp(name,"LoadMapTempFile") && slot==17,"beta arguments");
++    check(!betaCalls++ && reports==5 && actions.size()>=10 && actions[actions.size()-10]==19,"beta order");
++    check(!(gTacticalStatus.uiFlags & (SHOW_ALL_ITEMS|SHOW_ALL_MERCS)),"beta visibility");
++#ifdef P710_RUST_SAVE
++    check(plans==5,"beta before combat decision");
++#endif
++    if(probeBeta)gTacticalStatus.uiFlags^=INCOMBAT;
++}
++#include "SaveWorldRestore.inc"
++#ifndef JA2BETAVERSION
++namespace beta {
++#define JA2BETAVERSION
++#include "SaveWorldRestore.inc"
++#undef JA2BETAVERSION
++}
++#endif
++
++BOOLEAN isolated(int ubSavedGameID){
++#ifdef P710_RUST_SAVE
++    plans=rejected=0;
++#endif
++    UINT8 mask=255;
++    betaCalls=0;
++#ifdef JA2BETAVERSION
++    const bool betaBuild=true;
++    const bool early=RestoreLoadedWorld(SaveGameHeader.fWorldLoaded,ubSavedGameID,mask)==WorldRestore::ExitDialog;
++#else
++    const bool betaBuild=probeBeta;
++    const bool early=probeBeta
++        ? beta::RestoreLoadedWorld(SaveGameHeader.fWorldLoaded,ubSavedGameID,mask)==beta::WorldRestore::ExitDialog
++        : RestoreLoadedWorld(SaveGameHeader.fWorldLoaded,ubSavedGameID,mask)==WorldRestore::ExitDialog;
++#endif
++
++#ifdef P710_RUST_SAVE
++    check(plans==(early?1u:6u),"plan count");
++    check(mask==rejected,"selected adapter branches");
++#else
++    check(!mask,"native selection");
++#endif
++    check(reports==(early?0u:5u),"progress count");
++    check(betaCalls==unsigned(betaBuild && !early),"beta hook count");
++    if(probeBeta)check((gfPendingNonPlayerTeam[1]!=0)==bool(gTacticalStatus.uiFlags&INCOMBAT),"beta combat change");
++    return early;
++}
++#undef DebugMsg
++void run(UINT32 v,BOOLEAN loaded,INT8 z,UINT8 busy,BOOLEAN ok,UINT32 flags,UINT32 at=0,UINT32 to=0){
++    ++cases;actions.clear();reports=0;moment=at;replacement=to;result=ok;
++    SaveGameHeader.fWorldLoaded=loaded;guiCurrentSaveGameVersion=v;gTacticalStatus={flags,busy};
++    gWorldSectorX=9;gWorldSectorY=1;gbWorldSectorZ=z;gusSelectedSoldier=101;
++    giRTAILastUpdateTime=91;gGameSettings.bLastSavedGameSlot=-5;gfPendingNonPlayerTeam[1]=0;gfPendingNonPlayerTeam[3]=1;
++    const auto early=isolated(17);
++    emit({v,loaded,UINT32(z),busy,ok,flags,at,to,early,guiCurrentSaveGameVersion,UINT32(gbWorldSectorZ),
++          gTacticalStatus.ubAttackBusyCount,gTacticalStatus.uiFlags,UINT32(gGameSettings.bLastSavedGameSlot),
++          UINT32(giRTAILastUpdateTime),gfPendingNonPlayerTeam[1],gfPendingNonPlayerTeam[3],UINT32(actions.size())});
++    emit(actions);
++}
++void matrix(){
++    trace.clear();cases=0;
++    for(unsigned v=0;v<=188;v++)for(auto loaded:{0,1})run(v==188?UINT32_MAX:v,loaded,0,1,1,UINT32_MAX);
++    const UINT32 versions[]={0,49,50,187,UINT32_MAX};
++    struct Inputs{INT8 z;UINT8 busy;UINT32 flags;};
++    const Inputs edge[]={{-128,0,0},{0,2,0x50},{1,255,0x40000},{127,1,UINT32_MAX}};
++    for(auto v:versions)for(auto loaded:{0,2,255})for(auto ok:{0,2})for(auto e:edge){
++        run(v,loaded,e.z,e.busy,ok,e.flags);
++        if(!ok)run(v,loaded,e.z,e.busy,1,e.flags);
++    }
++    const Inputs callbacks[]={{0,1,UINT32_MAX},{-1,2,0},{0,255,0x40000}};
++    for(unsigned at=1;at<=21;at++)for(auto v:{49,50})for(auto e:callbacks){
++        run(v,1,e.z,e.busy,at!=2,e.flags,at,UINT32_MAX-v);
++        run(v,1,e.z,e.busy,1,e.flags);
++    }
++}
++}
++int main(int argc,char** argv){
++#ifdef P710_RUST_SAVE
++    if(argc==2 && !std::strcmp(argv[1],"--world-dispatch")){
++        matrix();const auto reference=trace;
++        for(unsigned bad=1;bad<=3;bad++){
++            substitute=bad;matrix();check(trace==reference,"substitution trace");
++            substitute=0;matrix();check(trace==reference,"follow-up trace");
++        }
++        std::puts("PASS: world substitutions and clean follow-ups");
++        return 0;
++    }
++#endif
++    record=argc==2 && !std::strcmp(argv[1],"--restore-world-record");
++    if(!record && (argc!=2 || std::strcmp(argv[1],"--world")))return 2;
++    if(!record){
++        probeBeta=true;
++        run(49,0,0,2,1,0x50);
++        run(50,1,0,2,1,0x40050);
++        run(49,0,0,2,0,0x50);
++        probeBeta=false;
++    }
++    matrix();if(!record)std::printf("PASS: %u world sequences\n",cases);
++    return std::ferror(stdout)?1:0;
++}

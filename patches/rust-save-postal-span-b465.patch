@@ -1,0 +1,494 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -6969,6 +6969,27 @@
+                 if (!skip(12) || !read(id) || id < 0 || id == INT_MAX || !skip(4) ||
+                     !read(slots) || slots < 0 || slots > MAX_ITEMS_IN_LBE) return false;
+                 for (int k = 0; k < slots; ++k) if (!object(depth + 1, rules)) return false;
++            }
++        }
++        return true;
++    }
++    bool postal(const PostalSaveTables& tables) {
++        using Row = ShipmentSaveFileDataStruct;
++        static_assert(sizeof(ShipmentListSaveFileDataHeaderStruct) == 12 && sizeof(Row) == 24 &&
++            sizeof(ShipmentPackageStruct) == 4 && sizeof(PostalSaveTables) == 9216 &&
++            offsetof(PostalSaveTables, rows) == 8192 && offsetof(Row, usID) == 0 &&
++            offsetof(Row, ShipmentStatus) == 4 && offsetof(Row, uiNumberOfPackages) == 8 &&
++            offsetof(Row, usDestinationID) == 12 && offsetof(Row, ubDeliveryMethodIndex) == 14 &&
++            offsetof(Row, sSenderID) == 16 && offsetof(ShipmentPackageStruct, usItemIndex) == 0 && MAXITEMS == 16001);
++        ShipmentListSaveFileDataHeaderStruct header;
++        if (!read(header) || header.uiNumberOfShipments > INT32_MAX ||
++            header.uiNumberOfShipments > left / sizeof(Row)) return false;
++        for (UINT32 i = 0; i < header.uiNumberOfShipments; ++i) {
++            Row row;
++            if (!read(row) || !tables.accepts(row)) return false;
++            for (UINT32 j = 0; j < row.uiNumberOfPackages; ++j) {
++                ShipmentPackageStruct package;
++                if (!read(package) || package.usItemIndex >= MAXITEMS) return false;
+             }
+         }
+         return true;
+@@ -7310,6 +7331,18 @@
+ }
+ #endif
+ 
++size_t PostalSpan187(const CHAR8* start, size_t remaining) {
++    const auto tables = gPostalService.SaveTables();
++    SaveSpan187 cursor{start, remaining};
++    const size_t native = cursor.postal(tables) ? remaining - cursor.left : 0;
++#ifdef P710_RUST_SAVE
++    const auto bytes = ja2_save_postal_span_187(
++        {reinterpret_cast<const UINT8*>(start), remaining}, {reinterpret_cast<const UINT8*>(&tables), sizeof(tables)});
++    if (bytes == native) return bytes;
++#endif
++    return native;
++}
++
+ size_t DeliverySpan187(const CHAR8* start, size_t remaining, UINT16 slots, size_t capacity) {
+     SaveSpan187 cursor{start, remaining};
+     const size_t native = cursor.delivery(slots, capacity) ? remaining - cursor.left : 0;
+@@ -7477,6 +7510,10 @@
+ }
+ 
+ #if defined(P710_NATIVE_HOST)
++size_t NativeTestPostalSpan187(const CHAR8* start, size_t remaining) {
++    return PostalSpan187(start, remaining);
++}
++
+ size_t NativeTestDeliverySpan187(const CHAR8* start, size_t remaining, UINT16 slots) {
+     return DeliverySpan187(start, remaining, slots, ContractRenewalList.size());
+ }
+@@ -7868,9 +7905,10 @@
+ 			!consume(StrategicAiSpan187(cursor, remaining)) ||
+ 			!consume(CursorSpan187(cursor, remaining)) ||
+ 			!consume(BackupSpan187(cursor, remaining, gfSchedulesHosed)) ||
+-			!consume(DeliverySpan187(cursor, remaining, giMAXIMUM_NUMBER_OF_PLAYER_SLOTS, ContractRenewalList.size())))
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Invalid save block between soldiers and mail orders before teardown"));
++			!consume(DeliverySpan187(cursor, remaining, giMAXIMUM_NUMBER_OF_PLAYER_SLOTS, ContractRenewalList.size())) ||
++			!consume(PostalSpan187(cursor, remaining)))
++		{
++			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Invalid save block between soldiers and postal shipments before teardown"));
+ 			saveInput.FreeBuffer();
+ 			return FALSE;
+ 		}
+diff --git a/Laptop/PostalService.cpp b/Laptop/PostalService.cpp
+--- a/Laptop/PostalService.cpp
++++ b/Laptop/PostalService.cpp
+@@ -1,3 +1,5 @@
++#include <cstring>
++#include <new>
+ #include "SaveLoadMap.h"
+ #include "Structure Wrap.h"
+ #include "Tactical Save.h"
+@@ -807,64 +809,73 @@
+ 	return TRUE;
+ }
+ 
++PostalSaveTables CPostalService::SaveTables() const
++{
++    PostalSaveTables tables{};
++    for (const auto& dest : _Destinations) {
++        const auto id = dest.usID;
++        if (id && id < _UsedDestinationIDList.size() && _UsedDestinationIDList[id])
++            tables.destinations[id / 8] |= 1u << (id % 8);
++    }
++    for (size_t m = 0; m < 256 && m < _DeliveryMethods.size(); ++m) {
++        const auto& info = _DeliveryMethods[m].pDestinationDeliveryInfos;
++        if (info) tables.rows[m] = info->size() > 65536 ? 65536 : static_cast<UINT32>(info->size());
++    }
++    return tables;
++}
++
++bool PostalSaveTables::accepts(const ShipmentSaveFileDataStruct& shipment) const
++{
++    // Check the storage before accessing the enum or using a callback index.
++    static_assert(sizeof(SHIPMENT_STATUS) == sizeof(UINT32) && SHIPMENT_CANCEL_DELIVERY == 2);
++    UINT32 status;
++    std::memcpy(&status, &shipment.ShipmentStatus, sizeof(status));
++    const auto id = shipment.usDestinationID;
++    return shipment.usID && status <= SHIPMENT_CANCEL_DELIVERY && shipment.sSenderID >= -1 &&
++        id && (destinations[id / 8] & (1u << (id % 8))) && id < rows[shipment.ubDeliveryMethodIndex] &&
++        shipment.uiNumberOfPackages <= 100; // RenderBobbyRShipments has 100 purchase slots.
++}
++
+ BOOLEAN CPostalService::LoadShipmentListFromSaveGame(CHAR8** ppBuffer)
+ {
+-	ShipmentListSaveFileDataHeaderStruct sls;
+-	// Read in shipment list data header
+-
+-	if ( !_Shipments.empty() )
+-	{
+-		_Shipments.clear();
+-	}
+-
+-	if ( !LoadDataFromBuffer(&sls, *ppBuffer, sizeof(ShipmentListSaveFileDataHeaderStruct), "Postal Shipment Header") )
+-	{
+-		return(FALSE);
+-	}
+-
+-	ShipmentPackageStruct		sps;
+-
+-	for ( int i = 0; i < (int)sls.uiNumberOfShipments; i++ )
+-	{
+-		ShipmentSaveFileDataStruct	sfs;
+-
+-		// Read in shipment data header
+-		memset(&sfs, 0, sizeof(ShipmentSaveFileDataStruct));
+-		if ( !LoadDataFromBuffer(&sfs, *ppBuffer, sizeof(ShipmentSaveFileDataStruct), "Postal Shipment Data") )
+-		{
+-			return(FALSE);
+-		}
+-
+-		// WANNE: Bugfix: Fixed CTD in VS 2008 Release EXE (by birdflu) -> This leads to item duplication!!!
+-		//memset(&shs, 0, sizeof(ShipmentStruct));		
+-
+-		// WANNE: This is the fix for the item duplication!
+-		ShipmentStruct	shs;
+-
+-		shs.pDestination = &(_GetDestination(sfs.usDestinationID));
+-		shs.pDestinationDeliveryInfo = &(_DeliveryMethods[sfs.ubDeliveryMethodIndex].pDestinationDeliveryInfos->at(sfs.usDestinationID));
+-		shs.ShipmentStatus = sfs.ShipmentStatus;
+-		shs.sReceiverID = sfs.sReceiverID;
+-		shs.sSenderID = sfs.sSenderID;
+-		shs.usID = sfs.usID;
+-		shs.uiOrderDate = sfs.uiOrderDate;
+-
+-		_UsedShipmentIDList.resize(sfs.usID + 1);
+-		_UsedShipmentIDList[sfs.usID] = TRUE;
+-
+-		for ( int j = 0; j < (int)sfs.uiNumberOfPackages; j++ )
+-		{
+-			memset(&sps, 0, sizeof(ShipmentPackageStruct));
+-			if ( !LoadDataFromBuffer(&sps, *ppBuffer, sizeof(ShipmentPackageStruct), "Postal Shipment Package") )
+-			{
+-				return(FALSE);
+-			}
+-			shs.ShipmentPackages.push_back(sps);
+-		}
+-		_Shipments.push_back(shs);
+-	}
+-
+-	return TRUE;
++    auto fail = []() -> BOOLEAN { gfBufferLoadFailed = TRUE; return FALSE; };
++    ShipmentListSaveFileDataHeaderStruct header;
++    if (!LoadDataFromBuffer(&header, *ppBuffer, sizeof(header), "Postal Shipment Header") ||
++        header.uiNumberOfShipments > INT32_MAX) return fail();
++
++    try {
++        const auto tables = SaveTables();
++        ShipmentList loaded;
++        vector<BOOLEAN> used;
++        for (UINT32 i = 0; i < header.uiNumberOfShipments; ++i) {
++            ShipmentSaveFileDataStruct row;
++            if (!LoadDataFromBuffer(&row, *ppBuffer, sizeof(row), "Postal Shipment Data") ||
++                !tables.accepts(row)) return fail();
++            ShipmentStruct s{};
++            s.pDestination = &_GetDestination(row.usDestinationID);
++            s.pDestinationDeliveryInfo = &(*_DeliveryMethods[row.ubDeliveryMethodIndex].pDestinationDeliveryInfos)[row.usDestinationID];
++            s.ShipmentStatus = row.ShipmentStatus;
++            s.sReceiverID = row.sReceiverID;
++            s.sSenderID = row.sSenderID;
++            s.usID = row.usID;
++            s.uiOrderDate = row.uiOrderDate;
++            // Reused IDs need not be ascending. Never drop earlier high IDs.
++            if (used.size() <= row.usID) used.resize(size_t(row.usID) + 1);
++            used[row.usID] = TRUE;
++            for (UINT32 j = 0; j < row.uiNumberOfPackages; ++j) {
++                ShipmentPackageStruct package;
++                if (!LoadDataFromBuffer(&package, *ppBuffer, sizeof(package), "Postal Shipment Package") ||
++                    package.usItemIndex >= MAXITEMS) return fail();
++                s.ShipmentPackages.push_back(package);
++            }
++            loaded.push_back(std::move(s));
++        }
++        _Shipments.swap(loaded);
++        _UsedShipmentIDList.swap(used);
++    } catch (const std::bad_alloc&) {
++        return fail();
++    }
++    return TRUE;
+ }
+ 
+ BOOLEAN CPostalService::SaveShipmentListToSaveGameFile(HWFILE hFile)
+diff --git a/Laptop/PostalService.h b/Laptop/PostalService.h
+--- a/Laptop/PostalService.h
++++ b/Laptop/PostalService.h
+@@ -193,6 +193,13 @@
+ typedef DeliveryCallbackDataList::iterator DeliveryCallbackDataListIterator;
+ 
+ ////////////////////////////////////////////////////////////////
++// Pointer-free view of the IDs and delivery rows currently available to the loader.
++struct PostalSaveTables {
++    UINT8 destinations[65536 / 8];
++    UINT32 rows[256];
++    bool accepts(const ShipmentSaveFileDataStruct& shipment) const;
++};
++
+ class CPostalService
+ {
+ 	friend BOOLEAN ExecuteStrategicEvent( STRATEGICEVENT *pEvent );
+@@ -207,6 +214,7 @@
+ 	BOOLEAN RegisterDeliveryCallback(INT16 sSenderID, PtrToDeliveryCallbackFunc DeliveryCallbackFunc);	
+ 	
+ 	// Interfaces
++	PostalSaveTables SaveTables() const;
+ 	BOOLEAN LoadShipmentListFromSaveGame(CHAR8** ppBuffer);
+ 	BOOLEAN SaveShipmentListToSaveGameFile(HWFILE hFile);
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1785,11 +1785,15 @@
+ endif()
+ add_test(NAME saves.original_leave_item_lifecycle COMMAND p710_native_leave_item_save_tests)
+ add_test(NAME save.delivery_span_matrix COMMAND p710_native_leave_item_save_tests --delivery-span)
++add_test(NAME save.postal_span_matrix COMMAND p710_native_leave_item_save_tests --postal-span)
++target_link_options(p710_native_leave_item_save_tests PRIVATE "LINKER:--wrap=_Z9FileWritejPKvjPj")
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_leave_item_save_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_leave_item_save_tests PRIVATE P710_RUST_SAVE)
+   target_link_options(p710_native_leave_item_save_tests PRIVATE "LINKER:--wrap=ja2_save_delivery_span_187")
+   add_test(NAME save.delivery_span_dispatch COMMAND p710_native_leave_item_save_tests --delivery-span-dispatch)
++  target_link_options(p710_native_leave_item_save_tests PRIVATE "LINKER:--wrap=ja2_save_postal_span_187")
++  add_test(NAME save.postal_span_dispatch COMMAND p710_native_leave_item_save_tests --postal-span-dispatch)
+ endif()
+ add_test(NAME saves.original_item_cursor_lifecycle COMMAND p710_native_item_cursor_save_tests)
+ add_test(NAME save.cursor_span_matrix COMMAND p710_native_item_cursor_save_tests --cursor-span)
+diff --git a/tests/native-core/native_leave_item_save_tests.cpp b/tests/native-core/native_leave_item_save_tests.cpp
+--- a/tests/native-core/native_leave_item_save_tests.cpp
++++ b/tests/native-core/native_leave_item_save_tests.cpp
+@@ -351,8 +351,232 @@
+ }
+ }
+ 
++#include "PostalService.h"
++extern CPostalService gPostalService;
++extern size_t NativeTestPostalSpan187(const CHAR8*, size_t);
++#ifdef P710_RUST_SAVE
++namespace {
++const UINT8* postalData;
++size_t postalLength, postalExpected, postalCalls;
++unsigned postalFault;
++}
++extern "C" decltype(ja2_save_postal_span_187) __real_ja2_save_postal_span_187;
++extern "C" size_t __wrap_ja2_save_postal_span_187(Ja2SaveBytes input, Ja2SaveBytes tables) {
++    const auto bytes = __real_ja2_save_postal_span_187(input, tables);
++    const auto expected = gPostalService.SaveTables();
++    check(tables.data && tables.len == sizeof(expected) && !std::memcmp(tables.data,&expected,sizeof(expected)),
++          "postal table view");
++    check(input.data == postalData && input.len == postalLength && bytes == postalExpected,
++          "postal span arguments and extent");
++    ++postalCalls;
++    switch (postalFault) {
++        case 1: return bytes ? 0 : 12;
++        case 2: return bytes + 1;
++        case 3: return SIZE_MAX;
++        default: return bytes;
++    }
++}
++#endif
++namespace {
++void postalRegion(const Bytes& data, size_t limit, size_t expected) {
++    check(limit <= data.size(), "postal span input range");
++#ifdef P710_RUST_SAVE
++    postalData = data.data();
++    postalLength = limit;
++    postalExpected = expected;
++    postalCalls = 0;
++#endif
++    const auto bytes = NativeTestPostalSpan187(reinterpret_cast<const CHAR8*>(data.data()), limit);
++    check(bytes == expected, "postal span extent");
++#ifdef P710_RUST_SAVE
++    check(postalCalls == 1, "one postal span call");
++    postalData = nullptr;
++#endif
++    if (failures) std::exit(1);
++    if (record) {
++        const UINT32 pair[] = {UINT32(limit), UINT32(bytes)};
++        check(std::fwrite(pair, 4, 2, stdout) == 2, "postal record");
++    }
++}
++}
++namespace {
++using WireShipment = ShipmentSaveFileDataStruct;
++static_assert(sizeof(ShipmentListSaveFileDataHeaderStruct)==12 && sizeof(WireShipment)==24 &&
++              sizeof(ShipmentPackageStruct)==4 && MAXITEMS==16001);
++void configurePostal() {
++    guiCurrentSaveGameVersion=187;
++    auto& p=gPostalService;
++    p.Clear(false);
++    wchar_t name[]=L"test";
++    for (unsigned id=1; id<=3; ++id)
++        check(p.AddDestination(300-id, 8, 9, 0, 7, name)==id,"postal destination");
++    for (unsigned m=0; m<2; ++m) {
++        check(p.AddDeliveryMethod(name)==m,"postal method");
++        for (unsigned id=1; id<=3; ++id)
++            check(p.SetDestinationDeliveryInfo(m,300-id,5+id,1)==300-id,"postal fee");
++    }
++}
++Bytes postalHeader(UINT32 count) {
++    Bytes b;
++    append(b,count); append(b,UINT32(24)); append(b,UINT32(4));
++    return b;
++}
++void addShipment(Bytes& b, UINT16 id, UINT16 dest, UINT8 method, UINT32 count) {
++    WireShipment shipment{};
++    std::memset(&shipment,0,sizeof shipment);
++    shipment.usID=id;
++    shipment.ShipmentStatus=SHIPMENT_INTRANSIT;
++    shipment.uiNumberOfPackages=count;
++    shipment.usDestinationID=dest;
++    shipment.ubDeliveryMethodIndex=method;
++    shipment.sSenderID=1;
++    shipment.sReceiverID=-7;
++    shipment.uiOrderDate=42;
++    append(b,shipment);
++    for (UINT32 i=0; i<count; ++i)
++        append(b,ShipmentPackageStruct{UINT16(16000-i),255,INT8(99-i)});
++}
++Bytes writerBytes;
++}
++extern "C" BOOLEAN __wrap__Z9FileWritejPKvjPj(HWFILE file,const void* ptr,UINT32 n,UINT32* put) {
++    check(file==29 && ptr && put && (n==12 || n==24 || n==4),"postal writer");
++    const auto* src=static_cast<const UINT8*>(ptr);
++    writerBytes.insert(writerBytes.end(),src,src+n);
++    *put=n;
++    return TRUE;
++}
++namespace {
++Bytes writtenShipments() {
++    configurePostal();
++    auto& p=gPostalService;
++    for (unsigned i=1;i<=3;++i) {
++        check(p.CreateNewShipment(i,i%2,1)==i,"new postal ID");
++        for (unsigned j=0; j<i; ++j)
++            check(p.AddPackageToShipment(i,16000-j,255,99-j),"postal package");
++    }
++    auto& list=p.LookupShipmentList();
++    for (auto& s:list) {
++        s.sReceiverID=-7; s.uiOrderDate=42; s.ShipmentStatus=SHIPMENT_INTRANSIT;
++    }
++    list.reverse();
++    writerBytes.clear();
++    check(p.SaveShipmentListToSaveGameFile(29),"postal writer success");
++    auto expected=postalHeader(3);
++    for (unsigned i=3;i>0;--i) addShipment(expected,i,i,i%2,i);
++    check(writerBytes==expected,"postal writer bytes");
++    return writerBytes;
++}
++void postalMatrix() {
++    const auto full=writtenShipments();
++    const auto empty=postalHeader(0);
++    const auto again=[&]{postalRegion(full,full.size(),full.size());};
++    again();
++    for(size_t cut=0; cut<full.size(); ++cut) {
++        postalRegion(full,cut,0);
++        again();
++    }
++    auto extra=full;
++    extra.resize(full.size()+3060);
++    postalRegion(extra,extra.size(),full.size());
++    postalRegion(empty,empty.size(),empty.size());
++    auto row=postalHeader(1);
++    addShipment(row,7,3,1,1);
++    auto vary=[&](size_t off,auto value) {
++        auto data=row;
++        put(data,off,value);
++        postalRegion(data,data.size(),data.size());
++    };
++    for(unsigned i=0;i<256;++i) {
++        vary(38,UINT8(i)); vary(39,UINT8(i)); vary(26+1,UINT8(i));
++        vary(4,UINT32(i)); vary(8,UINT32(i));
++    }
++    for(unsigned i=0;i<=2;++i) vary(16,UINT32(i));
++    for(unsigned i=0;i<=1;++i) vary(26,UINT8(i));
++    for(unsigned i=1;i<=3;++i) vary(24,UINT16(i));
++    for(unsigned i:{1,254,255,256,32767,65534,65535}) vary(12,UINT16(i));
++    for(unsigned i:{0,1,15999,16000}) vary(36,UINT16(i));
++    for(int i:{-1,0,1,2,32767}) vary(28,INT16(i));
++    for(unsigned i:{0,1,2,99,100}) {
++        auto data=postalHeader(1);addShipment(data,1,3,0,i);
++        for(size_t cut=12;cut<data.size();++cut) {
++            postalRegion(data,cut,0);
++            postalRegion(data,data.size(),data.size());
++        }
++    }
++    for(auto count:{2u,65535u,2147483647u}) {
++        for(auto off:{0u,20u}) {
++            auto data=row;put(data,off,count);postalRegion(data,data.size(),0);again();
++        }
++    }
++}
++}
++namespace {
++void postalLifecycle() {
++    const auto full=writtenShipments();
++    auto& p=gPostalService;
++    auto& list=p.LookupShipmentList();
++    auto loadPostal=[&](Bytes data,size_t n,bool valid) {
++        auto* before=list.empty() ? nullptr : &list.front();
++        const auto count=list.size();
++        auto* cursor=gpLoadBufferStart=reinterpret_cast<CHAR8*>(data.data());
++        giLoadBufferSize=INT32(n);
++        gfBufferLoadFailed=FALSE;
++        check(bool(p.LoadShipmentListFromSaveGame(&cursor))==valid && bool(gfBufferLoadFailed)!=valid,
++              "postal load result and flag");
++        check(valid ? cursor==gpLoadBufferStart+n : list.size()==count && (!count || &list.front()==before),
++              "postal load publication");
++        gpLoadBufferStart=nullptr;giLoadBufferSize=0;gfBufferLoadFailed=FALSE;
++    };
++    configurePostal();
++    loadPostal(full,full.size(),true);
++    for (size_t n=0;n<full.size();++n) loadPostal(full,n,false);
++    writerBytes.clear();
++    check(p.SaveShipmentListToSaveGameFile(29) && writerBytes==full,"postal round trip");
++    check(p.CreateNewShipment(1,0,0)==4,"postal IDs retained");
++    loadPostal(postalHeader(0),12,true);
++    check(list.empty() && p.CreateNewShipment(1,0,0)==1,"postal IDs reset");
++    auto invalid=[&](const Bytes& data) {
++        postalRegion(data,data.size(),0);
++        loadPostal(data,data.size(),false);
++    };
++    auto bad=[&](size_t off,auto value) {auto b=full;put(b,off,value);invalid(b);};
++    for (auto v:{2147483648u,UINT32_MAX}) {bad(0,v);bad(20,v);}
++    bad(12,UINT16(0));bad(16,3u);bad(16,UINT32_MAX);
++    bad(24,UINT16(0));bad(24,UINT16(4));bad(24,UINT16(65535));
++    bad(26,UINT8(2));bad(26,UINT8(255));bad(28,INT16(-2));
++    bad(36,UINT16(16001));bad(104,UINT16(65535));
++    auto many=postalHeader(1);addShipment(many,1,1,0,101);invalid(many);
++    auto& destinations=p.LookupDestinationList();
++    destinations.remove_if([](const auto& dest){return dest.usID==3;});
++    invalid(full);
++    configurePostal();
++    wchar_t name[]=L"empty";
++    check(p.AddDeliveryMethod(name)==2,"postal empty method");
++    bad(26,UINT8(2));
++    auto& fees=*p.GetDeliveryMethod(1).pDestinationDeliveryInfos;
++    fees.resize(3);
++    invalid(full);
++    p.Clear(false);
++    invalid(full);
++    if (failures) std::exit(1);
++}
++}
++
+ int main(int argc, char** argv)
+ {
++#ifdef P710_RUST_SAVE
++    if (argc == 2 && !std::strcmp(argv[1], "--postal-span-dispatch")) {
++        for (postalFault = 1; postalFault <= 3; ++postalFault) { postalMatrix(); postalLifecycle(); }
++        std::puts("PASS: postal span substitutions and retries");
++        return 0;
++    }
++#endif
++    record = argc == 2 && !std::strcmp(argv[1], "--postal-span-record");
++    if (record || (argc == 2 && !std::strcmp(argv[1], "--postal-span"))) {
++        postalMatrix();
++        if (!record) { postalLifecycle(); std::puts("PASS: postal span boundaries before teardown"); }
++        return std::ferror(stdout) ? 1 : 0;
++    }
+ #ifdef P710_RUST_SAVE
+     if (argc == 2 && !std::strcmp(argv[1], "--delivery-span-dispatch")) {
+         for (spanFault = 1; spanFault <= 3; ++spanFault) deliveryMatrix();

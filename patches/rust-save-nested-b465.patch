@@ -1,0 +1,256 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -620,6 +620,8 @@
+ 
+ 
+ 
++enum class SaveList : UINT8 { Inventory, Object, Attachments, Lbe };
++
+ class SaveReadCursor {
+ 	HWFILE file = 0;
+ 	CHAR8** output = nullptr;
+@@ -653,9 +655,23 @@
+ 		UINT32 read = 0;
+ 		return file && bytes >= 0 && FileRead(file, destination, bytes, &read) && read == static_cast<UINT32>(bytes);
+ 	}
+-	bool fits(int count, std::size_t minimumBytes) {
++	bool fits(SaveList list, int count, UINT16 item = NONE, UINT8 number = 0) {
++		const bool inventory = list == SaveList::Inventory;
++		const bool object = list == SaveList::Object;
++		const bool valid = count >= 0 && (!inventory || count <= NUM_INV_SLOTS) &&
++			(list != SaveList::Lbe || count <= MAX_ITEMS_IN_LBE) &&
++			(!object || (count < 512 && (count || item == NONE) && count >= number));
++		const auto width = object ? sizeof(ObjectData) + sizeof(int) : SIZEOF_OBJECTTYPE_POD + sizeof(int);
+ 		std::size_t bytes;
+-		return count >= 0 && remaining(bytes) && static_cast<std::size_t>(count) <= bytes / minimumBytes;
++#ifdef P710_RUST_SAVE
++		const auto minimum = ja2_save_nested_minimum(static_cast<UINT8>(list), count, item, number);
++		if (minimum == UINT64_MAX && !valid) return false;
++		if (valid && minimum == (inventory ? 0 : std::uint64_t(count) * width)) {
++			// Even zero children require a cursor check, except in Inventory.
++			return inventory || (remaining(bytes) && bytes >= minimum);
++		}
++#endif
++		return valid && (inventory || (remaining(bytes) && static_cast<std::size_t>(count) <= bytes / width));
+ 	}
+ 	template<class T> bool load(T& object) {
+ 		return output ? object.Load(&cursor) : object.Load(file);
+@@ -672,8 +688,7 @@
+ 	LBENODE loaded;
+ 	int count = 0;
+ 	if (!input.read(&loaded, SIZEOF_LBENODE_POD) || !input.read(&count, sizeof(count)) ||
+-		count < 0 || count > MAX_ITEMS_IN_LBE ||
+-		!input.fits(count, SIZEOF_OBJECTTYPE_POD + sizeof(int)) ||
++		!input.fits(SaveList::Lbe, count) ||
+ 		loaded.uniqueID < 0 || loaded.uniqueID == INT_MAX) return FALSE;
+ 	loaded.inv.resize(count);
+ 	for (auto& object : loaded.inv) if (!input.load(object)) return FALSE;
+@@ -691,7 +706,7 @@
+ 	StackedObjectData loaded;
+ 	int count = 0;
+ 	if (!input.read(&loaded.data, sizeof(ObjectData)) || !input.read(&count, sizeof(count)) ||
+-		!input.fits(count, SIZEOF_OBJECTTYPE_POD + sizeof(int))) return FALSE;
++		!input.fits(SaveList::Attachments, count)) return FALSE;
+ 	loaded.attachments.resize(count);
+ 	for (auto& attachment : loaded.attachments) if (!input.load(attachment)) return FALSE;
+ 	destination.data = loaded.data;
+@@ -709,9 +724,8 @@
+ 	if (guiCurrentSaveGameVersion >= NIV_SAVEGAME_DATATYPE_CHANGE) {
+ 		int count = 0;
+ 		if (!input.read(&loaded, SIZEOF_OBJECTTYPE_POD) || loaded.usItem >= MAXITEMS ||
+-			!input.read(&count, sizeof(count)) || count < 0 || count >= 512 ||
+-			(count == 0 && loaded.usItem != NONE) || count < loaded.ubNumberOfObjects ||
+-			!input.fits(count, sizeof(ObjectData) + sizeof(int))) return FALSE;
++			!input.read(&count, sizeof(count)) ||
++			!input.fits(SaveList::Object, count, loaded.usItem, loaded.ubNumberOfObjects)) return FALSE;
+ 		loaded.objectStack.resize(count);
+ 		int index = 0;
+ 		for (auto& object : loaded.objectStack) {
+@@ -743,7 +757,7 @@
+ 	std::vector<int>& itemCounts, std::vector<int>& cycleCounts) {
+ 	MapLBERollback rollback;
+ 	int count = 0;
+-	if (!input.read(&count, sizeof(count)) || count < 0 || count > NUM_INV_SLOTS) return FALSE;
++	if (!input.read(&count, sizeof(count)) || !input.fits(SaveList::Inventory, count)) return FALSE;
+ 	std::vector<OBJECTTYPE> loaded(count);
+ 	std::vector<int> newCounts(count), newCycles(count);
+ 	for (int index = 0; index < count; ++index) {
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1615,6 +1615,15 @@
+   add_test(NAME save.mail_dispatch COMMAND p710_native_email_save_tests --mail-dispatch)
+ endif()
+ add_test(NAME saves.original_soldier_native_layout COMMAND p710_native_soldier_save_tests)
++add_test(NAME save.nested_bounds COMMAND p710_native_soldier_save_tests --nested-bounds)
++target_link_options(p710_native_soldier_save_tests PRIVATE
++  "LINKER:--wrap=_Z11FileGetSizej" "LINKER:--wrap=_Z18LoadDataFromBufferPvRPciPKc")
++if(P710_RUST_SAVE)
++  add_dependencies(p710_native_soldier_save_tests p710_rust_save_header)
++  target_compile_definitions(p710_native_soldier_save_tests PRIVATE P710_RUST_SAVE)
++  target_link_options(p710_native_soldier_save_tests PRIVATE "LINKER:--wrap=ja2_save_nested_minimum")
++  add_test(NAME save.nested_dispatch COMMAND p710_native_soldier_save_tests --nested-dispatch)
++endif()
+ add_test(NAME saves.original_map_message_utf16 COMMAND p710_native_map_message_save_tests)
+ target_link_options(p710_native_map_message_save_tests PRIVATE
+   "LINKER:--wrap=_Z21PlayJA2SampleFromFilePKcjjjj"
+diff --git a/tests/native-core/native_soldier_save_tests.cpp b/tests/native-core/native_soldier_save_tests.cpp
+--- a/tests/native-core/native_soldier_save_tests.cpp
++++ b/tests/native-core/native_soldier_save_tests.cpp
+@@ -8,6 +8,11 @@
+ #include "Action Items.h"
+ #include "Items.h"
+ #include <climits>
++#include <cstdint>
++#include <initializer_list>
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++#endif
+ #include <vfs/Core/vfs.h>
+ #include <vfs/Core/vfs_profile.h>
+ #include <vfs/Core/Location/vfs_directory_tree.h>
+@@ -271,7 +276,7 @@
+            value.bNewItemCycleCount == std::vector<int>{5} && marked(value[0]);
+ }
+ template<class T> void rejects(Bytes bytes, const char* label) {
+-    std::cout << "reject=" << label << '\n';
++    if (label) std::cout << "reject=" << label << '\n';
+     const auto original = bytes;
+     const auto lbeCount = LBEArray.size();
+     const auto lastID = gLastLBEUniqueID;
+@@ -326,6 +331,101 @@
+     expect(bytes == original, "valid nested input remains exact");
+     gLastLBEUniqueID = lastID;
+ }
++struct NestedCall {
++    UINT8 kind;
++    int count;
++    UINT16 item;
++    UINT8 number;
++    std::uint64_t minimum;
++};
++unsigned fileQueries, bufferQueries;
++extern "C" UINT32 __real__Z11FileGetSizej(HWFILE);
++extern "C" UINT32 __wrap__Z11FileGetSizej(HWFILE file) {
++    ++fileQueries;
++    return __real__Z11FileGetSizej(file);
++}
++extern "C" BOOLEAN __real__Z18LoadDataFromBufferPvRPciPKc(void*, CHAR8*&, INT32, const CHAR8*);
++extern "C" BOOLEAN __wrap__Z18LoadDataFromBufferPvRPciPKc(void* dst, CHAR8*& src, INT32 n, const CHAR8* name) {
++    if (!n && !dst && name && !std::strcmp(name, "save cursor")) ++bufferQueries;
++    return __real__Z18LoadDataFromBufferPvRPciPKc(dst, src, n, name);
++}
++#ifdef P710_RUST_SAVE
++std::vector<NestedCall> expectedCalls;
++size_t nestedCalls;
++bool substitute;
++extern "C" decltype(ja2_save_nested_minimum) __real_ja2_save_nested_minimum;
++extern "C" std::uint64_t __wrap_ja2_save_nested_minimum(UINT8 kind, INT32 count, UINT16 item, UINT8 number) {
++    const auto minimum = __real_ja2_save_nested_minimum(kind, count, item, number);
++    if (expectedCalls.empty()) return minimum;
++    require(nestedCalls < 2 * expectedCalls.size(), "unexpected nested decision");
++    const auto& call = expectedCalls[nestedCalls++ % expectedCalls.size()];
++    require(kind == call.kind && count == call.count && item == call.item && number == call.number &&
++            minimum == call.minimum, "nested list arguments and minimum");
++    // Also turn a rejection into a plausible zero-byte reply.
++    return substitute ? minimum + 1 : minimum;
++}
++#endif
++
++template<class Run> void nestedCase(std::initializer_list<NestedCall> calls, unsigned queries, Run run) {
++#ifdef P710_RUST_SAVE
++    expectedCalls = calls;
++    nestedCalls = 0;
++#else
++    (void)calls;
++#endif
++    fileQueries = bufferQueries = 0;
++    run(); // Both the buffer and the file reader.
++    require(fileQueries == queries && bufferQueries == queries, "nested remaining-length queries");
++#ifdef P710_RUST_SAVE
++    require(nestedCalls == 2 * calls.size(), "missing nested decision");
++    expectedCalls.clear();
++#endif
++}
++void nestedBounds() {
++    const auto empty = objectRecord(NONE, 0, 0);
++    const NestedCall emptyCall{1, 0, NONE, 0, 0};
++    Bytes slots;
++    append(slots, 56);
++    nestedCase({{0, 56, 0, 0, UINT64_MAX}}, 0, [&] { rejects<Inventory>(slots, nullptr); });
++    slots.clear();
++    append(slots, 1);
++    appendBytes(slots, empty);
++    append(slots, 23);
++    append(slots, -7);
++    nestedCase({{0, 1, 0, 0, 0}, emptyCall}, 1, [&] {
++        accepts<Inventory>(slots, [](Inventory& value) {
++            return value.size() == 1 && value[0].objectStack.empty() &&
++                   value.bNewItemCount[0] == 23 && value.bNewItemCycleCount[0] == -7;
++        });
++    });
++    auto object = objectRecord(7, 1, 2);
++    appendBytes(object, stackRecord(0));
++    nestedCase({{1, 1, 7, 2, UINT64_MAX}}, 0, [&] { rejects<OBJECTTYPE>(object, nullptr); });
++    object = objectRecord(7, 1, 1);
++    auto stack = stackRecord(1);
++    appendBytes(stack, empty);
++    appendBytes(object, stack);
++    nestedCase({{1, 1, 7, 1, 52}, {2, 1, 0, 0, 9}, emptyCall}, 3, [&] {
++        accepts<OBJECTTYPE>(object, [](OBJECTTYPE& value) {
++            return value.usItem == 7 && value.objectStack.size() == 1 && value[0]->attachments.size() == 1;
++        });
++    });
++    nestedCase({{2, -1, 0, 0, UINT64_MAX}}, 0, [] { rejects<StackedObjectData>(stackRecord(-1), nullptr); });
++    auto shortStack = stack;
++    shortStack.pop_back();
++    nestedCase({{2, 1, 0, 0, 9}}, 1, [&] { rejects<StackedObjectData>(shortStack, nullptr); });
++    nestedCase({{2, 1, 0, 0, 9}, emptyCall}, 2, [&] {
++        accepts<StackedObjectData>(stack, [](StackedObjectData& value) { return value.attachments.size() == 1; });
++    });
++    nestedCase({{3, 13, 0, 0, UINT64_MAX}}, 0, [] { rejects<LBENODE>(lbeRecord(13), nullptr); });
++    nestedCase({{3, 0, 0, 0, 0}}, 1, [] { rejects<LBENODE>(lbeRecord(0, -1), nullptr); });
++    auto lbe = lbeRecord(1, 19);
++    appendBytes(lbe, empty);
++    nestedCase({{3, 1, 0, 0, 9}, emptyCall}, 2, [&] {
++        accepts<LBENODE>(lbe, [](LBENODE& value) { return value.uniqueID == 19 && value.inv.size() == 1; });
++    });
++}
++
+ Bytes objectChain(unsigned levels) {
+     Bytes bytes;
+     ObjectData data;
+@@ -551,12 +651,31 @@
+     expect(!LoadDataFromBuffer(&destination, cursor, 1, "null cursor"), "null cursor rejected");
+ }
+ }
+-int main() {
++int main(int argc, char** argv) {
+     try {
+         Temporary temporary;
+         mount(temporary.root);
+         require(InitializeFileManager(nullptr), "original FileMan initialized");
+         guiCurrentSaveGameVersion = SAVE_GAME_VERSION;
++        if (argc != 1) {
++            require(argc == 2, "nested test arguments");
++#ifdef P710_RUST_SAVE
++            substitute = !std::strcmp(argv[1], "--nested-dispatch");
++            if (!substitute)
++#endif
++                require(!std::strcmp(argv[1], "--nested-bounds"), "unknown nested test");
++            nestedBounds();
++#ifdef P710_RUST_SAVE
++            if (substitute) {
++                substitute = false;
++                nestedBounds();
++            }
++#endif
++            ShutdownFileManager();
++            if (failures) return 1;
++            std::cout << "PASS: nested save counts, cursor queries and retries\n";
++            return 0;
++        }
+         SOLDIERTYPE layout;
+         std::cout << "pointer_size=" << sizeof(void*) << " char16_size=" << sizeof(CHAR16)
+                   << " long_size=" << sizeof(long) << " pod=" << SIZEOF_SOLDIERTYPE_POD

@@ -70,6 +70,6 @@ The production-linked export check builds with `P710_MULTIPLAYER=OFF` and
 table-loader behavior, top-level failure propagation, and the Windows 1.01
 profile wire format.
 
-The 334 Debug and 336 strict sanitizer counts in [Status](STATUS.md) are from
+The 334 Debug and 336 strict sanitizer counts in [the archived native report](archive/STATUS-20261216.md#validation) are from
 the local full development suites. They are separate from these export
 checks and the hosted test counts.

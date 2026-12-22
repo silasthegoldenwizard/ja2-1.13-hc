@@ -1,0 +1,328 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -6970,6 +6970,23 @@
+         }
+         return true;
+     }
++    bool turns() {
++        static_assert(MAXMERCS == 1284 && TOTAL_SOLDIERS == 1284 && sizeof(SoldierID) == 2);
++        UINT16 raid, count, only, thrower, interrupted;
++        if (!skip(68) || !read(raid) || raid > TOTAL_SOLDIERS || !skip(132 - 70)) return false;
++        const CHAR8* order = next;
++        if (!skip(MAXMERCS * sizeof(UINT16)) || !read(count) || count >= MAXMERCS ||
++            !read(only) || !read(thrower) || !skip(2) || !read(interrupted) || !skip(16) ||
++            only > TOTAL_SOLDIERS || thrower > TOTAL_SOLDIERS || interrupted > TOTAL_SOLDIERS)
++            return false;
++        // Only occupied slots are references. Resolve them against the new roster later.
++        for (UINT16 i = 1; i <= count; ++i) {
++            UINT16 id;
++            memcpy(&id, order + i * sizeof(id), sizeof(id));
++            if (id >= TOTAL_SOLDIERS) return false;
++        }
++        return true;
++    }
+     bool flight() {
+         static_assert(sizeof(BULLET) == 672 && offsetof(BULLET, ubFirerID) == 484 &&
+             offsetof(BULLET, ubTargetID) == 486 && offsetof(BULLET, usAmmoType) == 496);
+@@ -7202,6 +7219,16 @@
+ }
+ #endif
+ 
++size_t TurnSpan187(const CHAR8* start, size_t remaining) {
++    SaveSpan187 cursor{start, remaining};
++    const size_t native = cursor.turns() ? remaining - cursor.left : 0;
++#ifdef P710_RUST_SAVE
++    const auto bytes = ja2_save_turn_span_187({reinterpret_cast<const UINT8*>(start), remaining});
++    if (bytes == native) return bytes;
++#endif
++    return native;
++}
++
+ size_t FlightSpan187(const CHAR8* start, size_t remaining) {
+     SaveSpan187 cursor{start, remaining};
+     const size_t native = cursor.flight() ? remaining - cursor.left : 0;
+@@ -7299,6 +7326,10 @@
+ }
+ 
+ #if defined(P710_NATIVE_HOST)
++size_t NativeTestTurnSpan187(const CHAR8* start, size_t remaining) {
++    return TurnSpan187(start, remaining);
++}
++
+ size_t NativeTestFlightSpan187(const CHAR8* start, size_t remaining) {
+     return FlightSpan187(start, remaining);
+ }
+@@ -7660,9 +7691,10 @@
+ 			!consume(DialogueSpan187(cursor, remaining)) ||
+ 			!consume(DealerSpan187(cursor, remaining)) ||
+ 			!consume(GeneralSpan187(cursor, remaining)) ||
+-			!consume(FlightSpan187(cursor, remaining)))
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Invalid save block between soldiers and physics objects before teardown"));
++			!consume(FlightSpan187(cursor, remaining)) ||
++			!consume(TurnSpan187(cursor, remaining)))
++		{
++			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Invalid save block between soldiers and turn order before teardown"));
+ 			saveInput.FreeBuffer();
+ 			return FALSE;
+ 		}
+diff --git a/Tactical/Air Raid.cpp b/Tactical/Air Raid.cpp
+--- a/Tactical/Air Raid.cpp
++++ b/Tactical/Air Raid.cpp
+@@ -118,6 +118,9 @@
+ 	UINT8					ubFiller[ 32 ];
+ 
+ } AIR_RAID_SAVE_STRUCT;
++#if defined(P710_NATIVE_HOST)
++static_assert(sizeof(AIR_RAID_SAVE_STRUCT) == 132 && offsetof(AIR_RAID_SAVE_STRUCT, sRaidSoldierID) == 68);
++#endif
+ 
+ 
+ // END SERIALIZATION
+@@ -1376,6 +1379,15 @@
+ 
+ 
+ 	// Put all the globals into the save struct
++	// The raw save record bypasses SoldierID constructors. Even an in-range
++	// ID may have no runtime target. Fail before publishing any raid state.
++	SOLDIERTYPE* const raidSoldier = sAirRaidSaveStruct.sRaidSoldierID;
++	if (sAirRaidSaveStruct.sRaidSoldierID != NOBODY && !raidSoldier)
++	{
++		gfBufferLoadFailed = TRUE;
++		return FALSE;
++	}
++
+ 	gfInAirRaid = sAirRaidSaveStruct.fInAirRaid;
+ 	gfAirRaidScheduled = sAirRaidSaveStruct.fAirRaidScheduled;
+ 	gubAirRaidMode = sAirRaidSaveStruct.ubAirRaidMode;
+@@ -1402,9 +1414,9 @@
+ 	giNumFrames = sAirRaidSaveStruct.iNumFrames;
+ 
+ 
+-	if ( sAirRaidSaveStruct.sRaidSoldierID != NOBODY )
+-	{
+-		gpRaidSoldier = sAirRaidSaveStruct.sRaidSoldierID;
++	gpRaidSoldier = raidSoldier;
++	if (gpRaidSoldier)
++	{
+ 
+ 		gpRaidSoldier->pathing.bLevel = sAirRaidSaveStruct.bLevel;
+ 		gpRaidSoldier->bTeam = sAirRaidSaveStruct.bTeam;
+@@ -1417,8 +1429,6 @@
+ 		gpRaidSoldier->sY = sAirRaidSaveStruct.sY;
+ 		gpRaidSoldier->sGridNo = sAirRaidSaveStruct.sGridNo;
+ 	}
+-	else
+-		gpRaidSoldier = NULL;
+ 
+ 	memcpy(&gAirRaidDef, &sAirRaidSaveStruct.AirRaidDef, sizeof(AIR_RAID_DEFINITION));
+ 
+diff --git a/Tactical/TeamTurns.cpp b/Tactical/TeamTurns.cpp
+--- a/Tactical/TeamTurns.cpp
++++ b/Tactical/TeamTurns.cpp
+@@ -119,6 +119,11 @@
+ 
+ 	UINT8	ubFiller[16];
+ } TEAM_TURN_SAVE_STRUCT;
++#if defined(P710_NATIVE_HOST)
++static_assert(sizeof(TEAM_TURN_SAVE_STRUCT) == 26 && offsetof(TEAM_TURN_SAVE_STRUCT, ubOutOfTurnPersons) == 0 &&
++    offsetof(TEAM_TURN_SAVE_STRUCT, InterruptOnlyGuynum) == 2 && offsetof(TEAM_TURN_SAVE_STRUCT, sWhoThrewRock) == 4 &&
++    offsetof(TEAM_TURN_SAVE_STRUCT, ubLastInterruptedGuy) == 8);
++#endif
+ 
+ // WANNE: Moved to APBPConstants
+ //#define MIN_APS_TO_INTERRUPT 4
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -649,6 +649,13 @@
+ target_link_libraries(p710_native_explosion_queue_save_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ add_test(NAME saves.original_explosion_queue_count COMMAND p710_native_explosion_queue_save_tests)
++add_test(NAME save.turn_span_matrix COMMAND p710_native_explosion_queue_save_tests --turn-span)
++if(P710_RUST_SAVE)
++  add_dependencies(p710_native_explosion_queue_save_tests p710_rust_save_header)
++  target_compile_definitions(p710_native_explosion_queue_save_tests PRIVATE P710_RUST_SAVE)
++  target_link_options(p710_native_explosion_queue_save_tests PRIVATE "LINKER:--wrap=ja2_save_turn_span_187")
++  add_test(NAME save.turn_span_dispatch COMMAND p710_native_explosion_queue_save_tests --turn-span-dispatch)
++endif()
+ add_executable(p710_native_physics_save_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_physics_save_tests.cpp")
+ target_link_libraries(p710_native_physics_save_tests PRIVATE
+diff --git a/tests/native-core/native_explosion_queue_save_tests.cpp b/tests/native-core/native_explosion_queue_save_tests.cpp
+--- a/tests/native-core/native_explosion_queue_save_tests.cpp
++++ b/tests/native-core/native_explosion_queue_save_tests.cpp
+@@ -1,6 +1,12 @@
+ 
+ 
+ #include "FileMan.h"
++#include "Air Raid.h"
++#include <cstdio>
++extern SOLDIERTYPE* gpRaidSoldier;
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++#endif
+ #include "Explosion Control.h"
+ #include "BufferMan.h"
+ #include <vfs/Core/vfs.h>
+@@ -188,8 +194,158 @@
+     }
+ }
+ }
+-int main() {
++extern size_t NativeTestTurnSpan187(const CHAR8*, size_t);
++#ifdef P710_RUST_SAVE
++namespace {
++const UINT8* spanData;
++size_t spanLength, spanExpected, spanCalls;
++unsigned spanFault;
++}
++extern "C" decltype(ja2_save_turn_span_187) __real_ja2_save_turn_span_187;
++extern "C" size_t __wrap_ja2_save_turn_span_187(Ja2SaveBytes input) {
++    const auto bytes = __real_ja2_save_turn_span_187(input);
++    check(input.data == spanData && input.len == spanLength && bytes == spanExpected,
++          "turn span arguments and extent");
++    ++spanCalls;
++    switch (spanFault) {
++        case 1: return bytes ? 0 : 2726;
++        case 2: return bytes + 1;
++        case 3: return SIZE_MAX;
++        default: return bytes;
++    }
++}
++#endif
++namespace {
++bool record;
++void checkSpan(const Bytes& data, size_t limit, size_t expected) {
++    check(limit <= data.size(), "turn span input range");
++#ifdef P710_RUST_SAVE
++    spanData = reinterpret_cast<const UINT8*>(data.data());
++    spanLength = limit;
++    spanExpected = expected;
++    spanCalls = 0;
++#endif
++    const auto bytes = NativeTestTurnSpan187(reinterpret_cast<const CHAR8*>(data.data()), limit);
++    check(bytes == expected, "turn span extent");
++#ifdef P710_RUST_SAVE
++    check(spanCalls == 1, "one turn span call");
++    spanData = nullptr;
++#endif
++    if (record) {
++        const UINT32 pair[] = {UINT32(limit), UINT32(bytes)};
++        check(std::fwrite(pair, 4, 2, stdout) == 2, "turn record");
++    }
++}
++}
++namespace {
++using TurnBytes = std::vector<UINT8>;
++void setTurn(TurnBytes& bytes, size_t at, UINT16 value) {
++    std::memcpy(bytes.data()+at, &value, sizeof(value));
++}
++TurnBytes turnFixture() {
++    TurnBytes b(2727);
++    setTurn(b,68,1283);
++    b[76]=1; b[77]=2; b[78]=3;
++    setTurn(b,80,4); setTurn(b,82,45);
++    setTurn(b,92,77); setTurn(b,94,88);
++    setTurn(b,96,1234);
++    // Slot zero and the unused tail are not part of the interrupt order.
++    setTurn(b,132,65535);
++    setTurn(b,134,4); setTurn(b,136,5); setTurn(b,138,1283);
++    setTurn(b,140,65535); setTurn(b,2698,65535);
++    setTurn(b,2700,3);
++    setTurn(b,2702,5); setTurn(b,2704,1284); setTurn(b,2708,1283);
++    b[2707]=1;
++    b[2726]=99;
++    return b;
++}
++void turnSpans() {
++    const auto full=turnFixture();
++    const auto again=[&] { checkSpan(full,full.size(),2726); };
++    again();
++    for (size_t cut=0; cut<2726; ++cut) {
++        checkSpan(full,cut,0);
++        again();
++    }
++    auto trial=[&](size_t at, UINT16 value, bool valid) {
++        auto b=full;
++        setTurn(b,at,value);
++        checkSpan(b,2726,valid?2726:0);
++        again();
++    };
++    for(unsigned at : {68,2702,2704,2708}) {
++        for (unsigned id : {0,1283,1284,1285,65535}) trial(at,id,id<=1284);
++    }
++    for(unsigned at : {134,136,138}) {
++        for (unsigned id : {0,1283,1284,1285,65535}) trial(at,id,id<1284);
++    }
++    for (unsigned n : {0,1,2,3,4,1283,1284,65535}) trial(2700,n,n<=3);
++    TurnBytes b(2726);
++    setTurn(b,68,1284);
++    checkSpan(b,b.size(),2726);
++    setTurn(b,2700,1283);
++    setTurn(b,2698,1283);
++    checkSpan(b,b.size(),2726);
++    setTurn(b,2698,1284);
++    checkSpan(b,b.size(),0);
++    setTurn(b,2698,4);
++    checkSpan(b,b.size(),2726);
++    setTurn(b,2700,1284);
++    checkSpan(b,b.size(),0);
++    again();
++}
++}
++namespace {
++void raidTargets() {
++    static SOLDIERTYPE target;
++    target.initialize();
++    auto* previous = MercPtrs[1283];
++    auto data = turnFixture();
++    auto load = [&](UINT16 id, bool ok) {
++        setTurn(data, 68, id);
++        BufferBounds bounds(data);
++        CHAR8* cursor = gpLoadBufferStart;
++        auto* const before = gpRaidSoldier;
++        gfInAirRaid = TRUE;
++        check(bool(LoadAirRaidInfoFromSaveGame(&cursor)) == ok && bool(gfBufferLoadFailed) != ok &&
++              cursor == gpLoadBufferStart + 132, "raid load result");
++        if (!ok) {
++            check(gfInAirRaid && gpRaidSoldier == before, "failed raid load published state");
++        } else {
++            check(!gfInAirRaid && gpRaidSoldier == (id == 1284 ? nullptr : &target), "raid pointer");
++            if (gpRaidSoldier) check(target.sGridNo == 1234 && target.bTeam == 2, "raid fields");
++        }
++    };
++    MercPtrs[1283] = &target;
++    load(1283, true);
++    load(1285, false);
++    load(65535, false);
++    load(1284, true);
++    MercPtrs[1283] = nullptr;
++    load(1283, false);
++    MercPtrs[1283] = &target;
++    load(1283, true);
++    load(1284, true);
++    MercPtrs[1283] = previous;
++}
++}
++
++int main(int argc, char** argv) {
+     try {
++#ifdef P710_RUST_SAVE
++        if (argc == 2 && !std::strcmp(argv[1], "--turn-span-dispatch")) {
++            for (spanFault = 1; spanFault <= 3; ++spanFault) turnSpans();
++            std::puts("PASS: turn span substitutions and retries");
++            return 0;
++        }
++#endif
++        record = argc == 2 && !std::strcmp(argv[1], "--turn-span-record");
++        if (record || (argc == 2 && !std::strcmp(argv[1], "--turn-span"))) {
++            turnSpans();
++            if (!record) raidTargets();
++            if (!record) std::puts("PASS: turn span boundaries before teardown");
++            return std::ferror(stdout) ? 1 : 0;
++        }
+         Temporary temporary;
+         mount(temporary.root);
+         check(InitializeFileManager(nullptr), "original FileMan initialized");

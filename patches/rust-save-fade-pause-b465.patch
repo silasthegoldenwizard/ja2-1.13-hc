@@ -1,0 +1,234 @@
+diff --git a/Ja2/SaveLoadScreen.cpp b/Ja2/SaveLoadScreen.cpp
+--- a/Ja2/SaveLoadScreen.cpp
++++ b/Ja2/SaveLoadScreen.cpp
+@@ -2866,29 +2866,39 @@
+ 	gfStartedFadingOut = FALSE;
+ }
+ 
++namespace {
++enum class LoadPauseAction : UINT32 { Keep, ResumeMap, ToggleTwice };
++
++LoadPauseAction PauseAfterLoadFade(bool map, BOOLEAN paused)
++{
++#ifdef P710_RUST_SAVE
++	const auto action = ja2_save_fade_pause(map, paused);
++	if (action == 0) return LoadPauseAction::Keep;
++	if (action == 1 && map && !paused) return LoadPauseAction::ResumeMap;
++	if (action == 2 && !map && paused) return LoadPauseAction::ToggleTwice;
++#endif
++	if (map) return paused ? LoadPauseAction::Keep : LoadPauseAction::ResumeMap;
++	return paused ? LoadPauseAction::ToggleTwice : LoadPauseAction::Keep;
++}
++}
++
+ void DoneFadeInForSaveLoadScreen( void )
+ {
+-	//Leave the screen
+-	//if we are supposed to stay in tactical, due nothing,
+-	//if we are supposed to goto mapscreen, leave tactical and go to mapscreen
+-
+-	if( guiScreenToGotoAfterLoadingSavedGame == MAP_SCREEN )
+-	{
+-		if( !gfPauseDueToPlayerGamePause )
+-		{
+-			UnLockPauseState( );
+-			UnPauseGame( );
+-		}
+-	}
+-	else
+-	{
+-		//if the game is currently paused
+-		if( GamePaused() )
+-		{
+-			//need to call it twice
+-			HandlePlayerPauseUnPauseOfGame();
+-			HandlePlayerPauseUnPauseOfGame();
+-		}
++	const bool map = guiScreenToGotoAfterLoadingSavedGame == MAP_SCREEN;
++	// Only non-map targets query the clock. Sample its state once, before either toggle.
++	const BOOLEAN paused = map ? gfPauseDueToPlayerGamePause : GamePaused();
++	switch (PauseAfterLoadFade(map, paused))
++	{
++	case LoadPauseAction::ResumeMap:
++		UnLockPauseState();
++		UnPauseGame();
++		break;
++	case LoadPauseAction::ToggleTwice:
++		HandlePlayerPauseUnPauseOfGame();
++		HandlePlayerPauseUnPauseOfGame();
++		break;
++	case LoadPauseAction::Keep:
++		break;
+ 	}
+ }
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -775,6 +775,10 @@
+   "LINKER:--wrap=_Z19SetPendingNewScreenj"
+ )
+ target_link_options(p710_native_save_input_tests PRIVATE
++  "LINKER:--wrap=_Z10GamePausedv"
++  "LINKER:--wrap=_Z16UnLockPauseStatev"
++  "LINKER:--wrap=_Z11UnPauseGamev"
++  "LINKER:--wrap=_Z30HandlePlayerPauseUnPauseOfGamev"
+   "LINKER:--wrap=_Z10TrashWorldv"
+   "LINKER:--wrap=_Z11FileGetSizej"
+   "LINKER:--wrap=_Z23UsingNewInventorySystemv"
+@@ -806,6 +810,7 @@
+ add_test(NAME save.input_commit COMMAND p710_native_save_input_tests --commit)
+ add_test(NAME save.input_semantic COMMAND p710_native_save_input_tests --semantic)
+ add_test(NAME save.input_option_commit COMMAND p710_native_save_input_tests --option-commit)
++add_test(NAME save.input_fade_pause COMMAND p710_native_save_input_tests --fade-pause)
+ add_test(NAME save.input_route COMMAND p710_native_save_input_tests --route)
+ add_test(NAME save.input_completion COMMAND p710_native_save_input_tests --completion)
+ add_test(NAME save.input_load_slot COMMAND p710_native_save_input_tests --load-slot)
+@@ -830,6 +835,7 @@
+     "LINKER:--wrap=ja2_save_input_length"
+     "LINKER:--wrap=ja2_save_read"
+     "LINKER:--wrap=ja2_save_tactical_teams"
++    "LINKER:--wrap=ja2_save_fade_pause"
+     "LINKER:--wrap=ja2_save_retry_schedules"
+     "LINKER:--wrap=ja2_save_failure_route"
+     "LINKER:--wrap=ja2_save_completion"
+@@ -843,6 +849,7 @@
+   add_test(NAME save.input_dispatch COMMAND p710_native_save_input_tests --dispatch)
+   add_test(NAME save.input_effects COMMAND p710_native_save_input_tests --effects)
+   add_test(NAME save.input_semantic_effects COMMAND p710_native_save_input_tests --semantic-effects)
++  add_test(NAME save.input_fade_pause_effects COMMAND p710_native_save_input_tests --fade-pause-effects)
+   add_test(NAME save.input_route_effects COMMAND p710_native_save_input_tests --route-effects)
+   add_test(NAME save.input_completion_effects COMMAND p710_native_save_input_tests --completion-effects)
+   add_test(NAME save.input_load_slot_effects COMMAND p710_native_save_input_tests --load-slot-effects)
+diff --git a/tests/native-core/native_save_input_tests.cpp b/tests/native-core/native_save_input_tests.cpp
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -1571,6 +1571,116 @@
+     return std::ferror(stdout) ? 1 : 0;
+ }
+ 
++namespace {
++struct ResumeEffects {
++    bool active;
++    BOOLEAN paused;
++    unsigned queries, actions;
++};
++ResumeEffects resumed;
++}
++extern "C" BOOLEAN __real__Z10GamePausedv();
++extern "C" BOOLEAN __wrap__Z10GamePausedv() {
++    if (!resumed.active) return __real__Z10GamePausedv();
++    ++resumed.queries;
++    resumed.actions = 10 * resumed.actions + 1;
++    return resumed.paused;
++}
++extern "C" void __real__Z16UnLockPauseStatev();
++extern "C" void __wrap__Z16UnLockPauseStatev() {
++    if (!resumed.active) return __real__Z16UnLockPauseStatev();
++    resumed.actions = 10 * resumed.actions + 2;
++}
++extern "C" void __real__Z11UnPauseGamev();
++extern "C" void __wrap__Z11UnPauseGamev() {
++    if (!resumed.active) return __real__Z11UnPauseGamev();
++    resumed.actions = 10 * resumed.actions + 3;
++}
++extern "C" void __real__Z30HandlePlayerPauseUnPauseOfGamev();
++extern "C" void __wrap__Z30HandlePlayerPauseUnPauseOfGamev() {
++    if (!resumed.active) return __real__Z30HandlePlayerPauseUnPauseOfGamev();
++    resumed.paused = !resumed.paused;
++    resumed.actions = 10 * resumed.actions + 4;
++}
++#ifdef P710_RUST_SAVE
++namespace {
++unsigned pauseCalls;
++bool pauseMismatch, replacePause;
++UINT32 pauseReply;
++}
++extern "C" decltype(ja2_save_fade_pause) __real_ja2_save_fade_pause;
++extern "C" decltype(ja2_save_fade_pause) __wrap_ja2_save_fade_pause;
++extern "C" UINT32 __wrap_ja2_save_fade_pause(UINT8 map, UINT8 paused) {
++    const auto rc = __real_ja2_save_fade_pause(map, paused);
++    if (!resumed.active) return rc;
++    const bool targetMap = guiScreenToGotoAfterLoadingSavedGame == MAP_SCREEN;
++    const auto expected = targetMap ? gfPauseDueToPlayerGamePause : resumed.paused;
++    if (++pauseCalls != 1 || map != targetMap || paused != expected ||
++        resumed.actions != unsigned(!targetMap) || resumed.queries != unsigned(!targetMap) ||
++        rc != (targetMap ? (expected ? 0u : 1u) : (expected ? 2u : 0u))) pauseMismatch = true;
++    return replacePause ? pauseReply : rc;
++}
++static int pauseEffects() {
++    struct Case { UINT32 target; BOOLEAN player, paused; UINT32 reply, actions, follow; };
++    const Case cases[] = {
++        {MAP_SCREEN, 0, 3, 0, 0, 23}, {GAME_SCREEN, 0, 2, 0, 1, 144},
++        {MAP_SCREEN, 0, 3, 2, 23, 23}, {GAME_SCREEN, 0, 2, 1, 144, 144},
++        {MAP_SCREEN, 3, 0, 1, 0, 0}, {MAINMENU_SCREEN, 2, 0, 2, 1, 1},
++        {MAP_SCREEN, 0, 3, UINT32_MAX, 23, 23}, {0, 0, 7, UINT32_MAX, 144, 144},
++    };
++    for (const auto& test : cases) {
++        guiScreenToGotoAfterLoadingSavedGame = test.target;
++        gfPauseDueToPlayerGamePause = test.player;
++        pauseReply = test.reply;
++        for (const bool inject : {true, false}) {
++            replacePause = inject;
++            pauseCalls = 0;
++            resumed = {true, test.paused, 0, 0};
++            DoneFadeInForSaveLoadScreen();
++            resumed.active = false;
++            if (pauseMismatch || pauseCalls != 1 || resumed.actions != (inject ? test.actions : test.follow)) {
++                std::fprintf(stderr, "wrong fade pause sequence: target %u reply %u actions %u\n",
++                             test.target, test.reply, resumed.actions);
++                return 1;
++            }
++        }
++    }
++    std::puts("input: eight substituted fade pause decisions and clean follow-ups");
++    return 0;
++}
++#endif
++
++static int resumeMatrix(bool record) {
++    unsigned count = 0;
++    for (UINT32 target : {UINT32(MAP_SCREEN), UINT32(GAME_SCREEN), UINT32(MAINMENU_SCREEN),
++                          0u, 265u, 65545u, UINT32_MAX})
++    for (unsigned player = 0; player <= 255; ++player)
++    for (unsigned paused = 0; paused <= 255; ++paused) {
++        guiScreenToGotoAfterLoadingSavedGame = target;
++        guiPreviousOptionScreen = target == MAP_SCREEN ? GAME_SCREEN : MAP_SCREEN;
++        gfPauseDueToPlayerGamePause = BOOLEAN(player);
++        resumed = {true, BOOLEAN(paused), 0, 0};
++#ifdef P710_RUST_SAVE
++        pauseCalls = 0;
++#endif
++        DoneFadeInForSaveLoadScreen();
++#ifdef P710_RUST_SAVE
++        if (pauseMismatch || pauseCalls != 1) return 1;
++#endif
++        resumed.active = false;
++        const bool map = target == MAP_SCREEN;
++        const unsigned expected = map ? (player ? 0u : 23u) : (paused ? 144u : 1u);
++        if (resumed.actions != expected || resumed.queries != !map ||
++            target != guiScreenToGotoAfterLoadingSavedGame || gfPauseDueToPlayerGamePause != player ||
++            resumed.paused != (map ? paused : unsigned(paused != 0))) return 1;
++        const UINT32 row[] = {target, player | (paused << 8), resumed.actions};
++        if (record && std::fwrite(row, sizeof row, 1, stdout) != 1) return 1;
++        ++count;
++    }
++    if (!record) std::printf("input: %u fade-in pause decisions\n", count);
++    return std::ferror(stdout) ? 1 : 0;
++}
++
+ extern INT32 NativeTestSaveCompletion(int, UINT32, UINT32&);
+ namespace {
+ struct Completion { INT32 highlight; UINT32 message; };
+@@ -1691,6 +1801,11 @@
+         catch (const std::runtime_error& error) { std::fprintf(stderr, "%s\n", error.what()); return 1; }
+     }
+ #endif
++#ifdef P710_RUST_SAVE
++    if (argc == 2 && !std::strcmp(argv[1], "--fade-pause-effects")) return pauseEffects();
++#endif
++    if (argc == 2 && !std::strcmp(argv[1], "--fade-pause")) return resumeMatrix(false);
++    if (argc == 2 && !std::strcmp(argv[1], "--fade-pause-record")) return resumeMatrix(true);
+     if (argc == 2 && !std::strcmp(argv[1], "--route")) return routeMatrix(false);
+     if (argc == 2 && !std::strcmp(argv[1], "--failure-route-record")) return routeMatrix(true);
+     if (argc == 2 && !std::strcmp(argv[1], "--completion")) return completionMatrix(false);

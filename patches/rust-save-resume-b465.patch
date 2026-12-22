@@ -1,0 +1,463 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -6909,6 +6909,7 @@
+ #include "SavePostLoadRepairs.inc"
+ #include "SaveWorldRestore.inc"
+ #include "SavePilotRepairs.inc"
++#include "SaveResume.inc"
+ 
+ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ {
+@@ -7853,83 +7854,7 @@
+ 
+ 	ApplyPilotAndCampaignRepairs();
+ 
+-	gfLoadedGame = TRUE;
+-
+-	ReportLoadProgress( L"Done!", 100, TRUE );
+-
+-	RemoveLoadingScreenProgressBar();
+-
+-	//if we are in tactical
+-	if (guiScreenToGotoAfterLoadingSavedGame == GAME_SCREEN)
+-	{
+-		//Initialize the current panel
+-		InitializeCurrentPanel();
+-
+-		SelectSoldier(gusSelectedSoldier, FALSE, TRUE);
+-	}
+-
+-	// sevenfm: reset sound map
+-	ResetSoundMap();
+-
+-	//if( SaveGameHeader.fWorldLoaded )
+-	//{
+-	#ifdef NEWMUSIC
+-		if ( gMusicModeToPlay == MUSIC_TACTICAL_NOTHING && MusicSoundValues[ SECTOR( gWorldSectorX, gWorldSectorY ) ].SoundTacticalNothing[gbWorldSectorZ] != -1 )
+-			SetMusicModeID( gMusicModeToPlay, MusicSoundValues[ SECTOR( gWorldSectorX, gWorldSectorY ) ].SoundTacticalNothing[gbWorldSectorZ] );
+-		else if ( gMusicModeToPlay == MUSIC_TACTICAL_ENEMYPRESENT && MusicSoundValues[ SECTOR( gWorldSectorX, gWorldSectorY ) ].SoundTacticalTensor[gbWorldSectorZ] != -1 )
+-			SetMusicModeID( gMusicModeToPlay, MusicSoundValues[ SECTOR( gWorldSectorX, gWorldSectorY ) ].SoundTacticalTensor[gbWorldSectorZ] );
+-		else if ( gMusicModeToPlay == MUSIC_TACTICAL_BATTLE && MusicSoundValues[ SECTOR( gWorldSectorX, gWorldSectorY ) ].SoundTacticalBattle[gbWorldSectorZ] != -1 )
+-			SetMusicModeID( gMusicModeToPlay, MusicSoundValues[ SECTOR( gWorldSectorX, gWorldSectorY ) ].SoundTacticalBattle[gbWorldSectorZ] );
+-		else if ( gMusicModeToPlay == MUSIC_TACTICAL_VICTORY && MusicSoundValues[ SECTOR( gWorldSectorX, gWorldSectorY ) ].SoundTacticalVictory[gbWorldSectorZ] != -1 )
+-			SetMusicModeID( gMusicModeToPlay, MusicSoundValues[ SECTOR( gWorldSectorX, gWorldSectorY ) ].SoundTacticalVictory[gbWorldSectorZ] );
+-		else
+-	#endif
+-	SetMusicMode( gMusicModeToPlay );
+-	//}
+-	//else
+-	//{
+-	//	SetMusicMode( gMusicModeToPlay );
+-	//}
+-
+-#ifndef JA2TESTVERSION
+-	if (gGameExternalOptions.gfCheatMode)
+-		ACTIVATE_CHEAT_LEVEL();
+-	else
+-		RESET_CHEAT_LEVEL();
+-#endif
+-
+-#ifdef JA2BETAVERSION
+-	if( fDisableDueToBattleRoster || fDisableMapInterfaceDueToBattle )
+-	{
+-		gubReportMapscreenLock = 1;
+-	}
+-#endif
+-
+-	// reset once-per-convo records for everyone in the loaded sector
+-	ResetOncePerConvoRecordsForAllNPCsInLoadedSector();
+-
+-	if ( !(gTacticalStatus.uiFlags & INCOMBAT) )
+-	{
+-		// fix lingering attack busy count problem on loading saved game by resetting a.b.c
+-		// if we're not in combat.
+-		gTacticalStatus.ubAttackBusyCount = 0;
+-#ifdef DEBUG_ATTACKBUSY
+-		OutputDebugString( "Resetting attack busy due to load game.\n");
+-#endif
+-	}
+-
+-	// fix squads
+-	CheckSquadMovementGroups();
+-	
+-	// HEADROCK HAM 3.5: Tells the rest of the program whether we've got mercs working on detecting enemy units.
+-	UpdateStrategicDetectionLevel( );
+-
+-	// HEADROCK HAM 3.5: recalculate a modifier to Skyrider's costs, based on mercs working in certain facilities.
+-	UpdateSkyriderCostModifier( );
+-
+-	//The above function LightSetBaseLevel adjusts ALL the level node light values including the merc node,
+-	//we must reset the values
+-	HandlePlayerTogglingLightEffects( FALSE );
++	ResumeLoadedGame();
+ 
+ 	if(gGameExternalOptions.fEnableInventoryPoolQ)//dnl ch51 081009
+ 		if(!LoadInventoryPoolQ(ubSavedGameID))
+diff --git a/Ja2/SaveResume.inc b/Ja2/SaveResume.inc
+new file mode 100644
+--- /dev/null
++++ b/Ja2/SaveResume.inc
+@@ -0,0 +1,72 @@
++// Each phase is checked as a whole before the first side effect. Values used
++// by an action (notably the selected soldier and music) are read at that action.
++static UINT8 ResumeLoadedGame()
++{
++	UINT8 fallbacks = 0;
++	auto execute = [&](UINT8 phase, UINT32 value, std::uint64_t expected) {
++#ifdef P710_RUST_SAVE
++		const auto proposed = ja2_save_resume_plan(phase, value);
++		if (proposed != expected) fallbacks |= 1u << (phase - 1);
++		auto plan = proposed == expected ? proposed : expected;
++#else
++		(void)phase;
++		(void)value;
++		auto plan = expected;
++#endif
++		for (; plan; plan >>= 8)
++		{
++			switch (plan & 0xff)
++			{
++			case 1: gfLoadedGame = TRUE; break;
++			case 2: ReportLoadProgress(L"Done!", 100, TRUE); break;
++			case 3: RemoveLoadingScreenProgressBar(); break;
++			case 4: InitializeCurrentPanel(); break;
++			case 5: SelectSoldier(gusSelectedSoldier, FALSE, TRUE); break;
++			case 6: ResetSoundMap(); break;
++			case 7:
++#ifdef NEWMUSIC
++		if ( gMusicModeToPlay == MUSIC_TACTICAL_NOTHING && MusicSoundValues[ SECTOR( gWorldSectorX, gWorldSectorY ) ].SoundTacticalNothing[gbWorldSectorZ] != -1 )
++			SetMusicModeID( gMusicModeToPlay, MusicSoundValues[ SECTOR( gWorldSectorX, gWorldSectorY ) ].SoundTacticalNothing[gbWorldSectorZ] );
++		else if ( gMusicModeToPlay == MUSIC_TACTICAL_ENEMYPRESENT && MusicSoundValues[ SECTOR( gWorldSectorX, gWorldSectorY ) ].SoundTacticalTensor[gbWorldSectorZ] != -1 )
++			SetMusicModeID( gMusicModeToPlay, MusicSoundValues[ SECTOR( gWorldSectorX, gWorldSectorY ) ].SoundTacticalTensor[gbWorldSectorZ] );
++		else if ( gMusicModeToPlay == MUSIC_TACTICAL_BATTLE && MusicSoundValues[ SECTOR( gWorldSectorX, gWorldSectorY ) ].SoundTacticalBattle[gbWorldSectorZ] != -1 )
++			SetMusicModeID( gMusicModeToPlay, MusicSoundValues[ SECTOR( gWorldSectorX, gWorldSectorY ) ].SoundTacticalBattle[gbWorldSectorZ] );
++		else if ( gMusicModeToPlay == MUSIC_TACTICAL_VICTORY && MusicSoundValues[ SECTOR( gWorldSectorX, gWorldSectorY ) ].SoundTacticalVictory[gbWorldSectorZ] != -1 )
++			SetMusicModeID( gMusicModeToPlay, MusicSoundValues[ SECTOR( gWorldSectorX, gWorldSectorY ) ].SoundTacticalVictory[gbWorldSectorZ] );
++		else
++	#endif
++	SetMusicMode( gMusicModeToPlay );
++				break;
++#ifndef JA2TESTVERSION
++			case 8: ACTIVATE_CHEAT_LEVEL(); break;
++			case 9: RESET_CHEAT_LEVEL(); break;
++#endif
++			case 10:
++				gTacticalStatus.ubAttackBusyCount = 0;
++#ifdef DEBUG_ATTACKBUSY
++				OutputDebugString("Resetting attack busy due to load game.\n");
++#endif
++				break;
++			case 11: CheckSquadMovementGroups(); break;
++			case 12: UpdateStrategicDetectionLevel(); break;
++			case 13: UpdateSkyriderCostModifier(); break;
++			case 14: HandlePlayerTogglingLightEffects(FALSE); break;
++			}
++		}
++	};
++	execute(1, 0, 0x030201);
++	const UINT32 screen = guiScreenToGotoAfterLoadingSavedGame;
++	execute(2, screen, screen == GAME_SCREEN ? 0x07060504 : 0x0706);
++#ifndef JA2TESTVERSION
++	const BOOLEAN cheats = gGameExternalOptions.gfCheatMode;
++	execute(3, cheats, cheats ? 8 : 9);
++#endif
++#ifdef JA2BETAVERSION
++	if (fDisableDueToBattleRoster || fDisableMapInterfaceDueToBattle)
++		gubReportMapscreenLock = 1;
++#endif
++	ResetOncePerConvoRecordsForAllNPCsInLoadedSector();
++	const UINT32 flags = gTacticalStatus.uiFlags;
++	execute(4, flags, (flags & INCOMBAT) ? 0x0e0d0c0b : 0x0e0d0c0b0a);
++	return fallbacks;
++}
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -754,6 +754,35 @@
+     "LINKER:--wrap=ja2_save_speck_payments"
+     "LINKER:--wrap=ja2_save_raid_start")
+   add_test(NAME save.pilot_dispatch COMMAND p710_native_pilot_save_tests --pilot-dispatch)
++endif()
++
++add_executable(p710_native_resume_save_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_resume_save_tests.cpp")
++target_link_libraries(p710_native_resume_save_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++add_test(NAME save.resume_matrix COMMAND p710_native_resume_save_tests --resume)
++if(P710_RUST_SAVE)
++  add_dependencies(p710_native_resume_save_tests p710_rust_save_header)
++  target_compile_definitions(p710_native_resume_save_tests PRIVATE P710_RUST_SAVE)
++  target_link_options(p710_native_resume_save_tests PRIVATE
++    "LINKER:--wrap=ja2_save_resume_plan")
++  add_test(NAME save.resume_dispatch COMMAND p710_native_resume_save_tests --resume-dispatch)
++endif()
++
++# Give the second compile of the same matrix a distinct name in compile_commands.json.
++configure_file("${P710_ENGINE_ROOT}/tests/native-core/native_resume_save_tests.cpp"
++  "${CMAKE_CURRENT_BINARY_DIR}/native_resume_modes_tests.cpp" COPYONLY)
++add_executable(p710_native_resume_modes_tests "${CMAKE_CURRENT_BINARY_DIR}/native_resume_modes_tests.cpp")
++target_compile_definitions(p710_native_resume_modes_tests PRIVATE
++  NEWMUSIC JA2BETAVERSION JA2TESTVERSION DEBUG_ATTACKBUSY)
++target_link_libraries(p710_native_resume_modes_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++add_test(NAME save.resume_modes COMMAND p710_native_resume_modes_tests --resume-modes)
++if(P710_RUST_SAVE)
++  add_dependencies(p710_native_resume_modes_tests p710_rust_save_header)
++  target_compile_definitions(p710_native_resume_modes_tests PRIVATE P710_RUST_SAVE)
++  target_link_options(p710_native_resume_modes_tests PRIVATE "LINKER:--wrap=ja2_save_resume_plan")
++  add_test(NAME save.resume_modes_dispatch COMMAND p710_native_resume_modes_tests --resume-modes-dispatch)
+ endif()
+ 
+ add_executable(p710_native_final_save_tests
+diff --git a/tests/native-core/native_resume_save_tests.cpp b/tests/native-core/native_resume_save_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_resume_save_tests.cpp
+@@ -0,0 +1,246 @@
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <cwchar>
++#include <cstdint>
++#include <vector>
++namespace {
++using UINT8=std::uint8_t;
++using BOOLEAN=UINT8;
++using UINT16=std::uint16_t;
++using UINT32=std::uint32_t;
++using Words=std::vector<UINT32>;
++struct SoldierID{UINT16 i;};
++constexpr BOOLEAN TRUE=1,FALSE=0;
++constexpr UINT32 GAME_SCREEN=5, INCOMBAT=0x40000;
++BOOLEAN gfLoadedGame,gMusicModeToPlay;
++UINT8 gubCheatLevel;
++UINT32 guiScreenToGotoAfterLoadingSavedGame;
++SoldierID gusSelectedSoldier;
++struct Options { BOOLEAN gfCheatMode; } gGameExternalOptions;
++struct Tactical { UINT32 uiFlags;UINT8 ubAttackBusyCount; } gTacticalStatus;
++#define ACTIVATE_CHEAT_LEVEL() (gubCheatLevel=6)
++#define RESET_CHEAT_LEVEL() (gubCheatLevel=0)
++Words data;
++bool record;
++Words trace;
++unsigned cases,changeAt,reply;
++void check(bool good,const char* why){
++    if(good)return;
++    std::fprintf(stderr,"FAIL: resume case %u: %s\n",cases,why);std::exit(1);
++}
++#ifdef JA2BETAVERSION
++BOOLEAN fDisableDueToBattleRoster,fDisableMapInterfaceDueToBattle;
++UINT8 gubReportMapscreenLock;
++UINT8 expectedLock;
++void musicLockChange(){
++    // Cross all four incoming combinations with all four outgoing ones.
++    const unsigned after = (cases / 4) % 4;
++    fDisableDueToBattleRoster = (after & 1) ? 2 : 0;
++    fDisableMapInterfaceDueToBattle = (after & 2) ? 255 : 0;
++    expectedLock = after ? 1 : 99;
++}
++#endif
++#ifdef DEBUG_ATTACKBUSY
++unsigned output;
++void OutputDebugString(const char* line){
++    check(!gTacticalStatus.ubAttackBusyCount && !std::strcmp(line,"Resetting attack busy due to load game.\n"),"debug");++output;
++}
++#endif
++void note(unsigned id,UINT32 value=0){
++    data.insert(data.end(),{id,value,gfLoadedGame,guiScreenToGotoAfterLoadingSavedGame,gusSelectedSoldier.i,
++        gMusicModeToPlay,gGameExternalOptions.gfCheatMode,gubCheatLevel,gTacticalStatus.uiFlags,gTacticalStatus.ubAttackBusyCount});
++#ifdef JA2BETAVERSION
++    if(id==6)musicLockChange();
++#endif
++    if(changeAt!=id)return;
++    guiScreenToGotoAfterLoadingSavedGame=guiScreenToGotoAfterLoadingSavedGame==GAME_SCREEN?9:GAME_SCREEN;
++    gusSelectedSoldier.i^=0x8181;
++    gMusicModeToPlay^=0xfc;
++    gGameExternalOptions.gfCheatMode=gGameExternalOptions.gfCheatMode?0:255;
++    gTacticalStatus.uiFlags^=INCOMBAT;
++    gTacticalStatus.ubAttackBusyCount^=0xa5;
++}
++void ReportLoadProgress(const wchar_t* label,UINT32 value,BOOLEAN absolute){
++    check(!std::wcscmp(label,L"Done!") && value==100 && absolute==TRUE,"progress");note(1,value);
++}
++void RemoveLoadingScreenProgressBar(){note(2);}
++BOOLEAN InitializeCurrentPanel(){note(3);return reply;}
++void SelectSoldier(SoldierID selected,BOOLEAN acknowledge,BOOLEAN force){
++    check(!acknowledge && force==TRUE,"selection flags");note(4,selected.i);
++}
++#ifdef NEWMUSIC
++constexpr UINT8 MUSIC_TACTICAL_NOTHING=3,MUSIC_TACTICAL_ENEMYPRESENT=4,MUSIC_TACTICAL_BATTLE=5,MUSIC_TACTICAL_VICTORY=6;
++int gWorldSectorX,gWorldSectorY,gbWorldSectorZ;
++int SECTOR(int x,int y){check(x==2 && y==3,"sector");return 0;}
++struct Sounds{int SoundTacticalNothing[2],SoundTacticalTensor[2],SoundTacticalBattle[2],SoundTacticalVictory[2];};
++Sounds MusicSoundValues[1]={{{30,-1},{40,-1},{50,-1},{60,-1}}};
++unsigned customModes,normalModes;
++BOOLEAN SetMusicModeID(UINT8 mode,int id){
++    check(!gbWorldSectorZ && mode==gMusicModeToPlay && mode>=3 && mode<=6 && id==mode*10,"custom music");
++    customModes|=1u<<(mode-3);
++    note(6,mode+256*id);return reply;
++}
++void ResetSoundMap(){note(5);gWorldSectorX=2;gWorldSectorY=3;gbWorldSectorZ^=1;}
++#else
++void ResetSoundMap(){note(5);}
++#endif
++BOOLEAN SetMusicMode(UINT8 mode){
++    check(mode==gMusicModeToPlay,"music mode");
++#ifdef NEWMUSIC
++    if(mode>=3 && mode<=6){
++        check(gbWorldSectorZ==1,"missing custom music");
++        normalModes|=1u<<(mode-3);
++    }
++#endif
++    note(6,mode);return reply;
++}
++void ResetOncePerConvoRecordsForAllNPCsInLoadedSector(){
++#ifdef JA2BETAVERSION
++    check(gubReportMapscreenLock==expectedLock,"battle lock before reset");
++#endif
++    note(7);
++}
++void CheckSquadMovementGroups(){note(8);}
++void UpdateStrategicDetectionLevel(){note(9);}
++void UpdateSkyriderCostModifier(){note(10);}
++void HandlePlayerTogglingLightEffects(BOOLEAN value){check(!value,"lights");note(11);}
++}
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++namespace {
++unsigned substitute,brokenMask,phaseBits;
++}
++extern "C" std::uint64_t __real_ja2_save_resume_plan(UINT8,UINT32);
++extern "C" std::uint64_t __wrap_ja2_save_resume_plan(UINT8 phase,UINT32 value){
++    check(phase>=1 && phase<=4,"phase");
++    unsigned prior=(1u<<(phase-1))-1;
++#ifdef JA2TESTVERSION
++    check(phase!=3,"test mode");prior&=~4u;
++#endif
++    check(phaseBits==prior,"phase order");phaseBits|=1u<<(phase-1);
++    const auto last=data.empty()?0:data[data.size()-10];
++    std::uint64_t expected=0;
++    switch(phase){
++    case 1:
++        check(!last && !value && !gfLoadedGame,"before progress");expected=0x030201;break;
++    case 2:
++        check(last==2 && value==guiScreenToGotoAfterLoadingSavedGame,"after progress");
++        expected=value==5?0x07060504:0x0706;break;
++    case 3:
++        check(last==6 && value==gGameExternalOptions.gfCheatMode,"after music");expected=value?8:9;break;
++    case 4:
++        check(last==7 && value==gTacticalStatus.uiFlags,"after conversations");
++        expected=value&0x40000?0x0e0d0c0b:0x0e0d0c0b0a;break;
++    }
++    const auto word=__real_ja2_save_resume_plan(phase,value);
++    check(word==expected,"action sequence");
++    if(!(brokenMask & (1u<<(phase-1))))return word;
++    if(substitute==1)return 0;
++    if(substitute==2)return word^(std::uint64_t{1}<<63);
++    if(substitute==3)return (word&~std::uint64_t{255})|((word&255)==8?9:8);
++    if(substitute==4)return (word&~std::uint64_t{255})|255;
++    return word;
++}
++#endif
++namespace {
++#include "SaveResume.inc"
++void isolated(){
++#ifdef P710_RUST_SAVE
++    phaseBits=0;
++#endif
++    const auto rejected=ResumeLoadedGame();
++#ifdef P710_RUST_SAVE
++#ifdef JA2TESTVERSION
++    check(phaseBits==11,"test phase count");
++#else
++    check(phaseBits==15,"phase count");
++#endif
++    check(rejected==(substitute?brokenMask:0u),"fallback");
++#else
++    check(!rejected,"native");
++#endif
++}
++void run(UINT32 screen,UINT16 selected,UINT8 mode,UINT8 cheat,UINT32 flags,UINT8 busy,UINT8 ok,unsigned change){
++    ++cases;data.clear();changeAt=change;reply=ok;gfLoadedGame=0;guiScreenToGotoAfterLoadingSavedGame=screen;
++#ifdef NEWMUSIC
++    gWorldSectorX=1;gWorldSectorY=1;gbWorldSectorZ=screen!=5;
++#endif
++    gusSelectedSoldier.i=selected;gMusicModeToPlay=mode;gubCheatLevel=99;
++    gGameExternalOptions.gfCheatMode=cheat;gTacticalStatus={flags,busy};
++#ifdef JA2BETAVERSION
++    fDisableDueToBattleRoster=cases%2?0:2;
++    fDisableMapInterfaceDueToBattle=cases%4<2?0:255;
++    expectedLock=0;gubReportMapscreenLock=99;
++#endif
++#ifdef DEBUG_ATTACKBUSY
++    output=0;
++#endif
++    isolated();
++#ifdef JA2BETAVERSION
++    check(gubReportMapscreenLock==expectedLock,"battle lock");
++#endif
++#ifdef JA2TESTVERSION
++    check(gubCheatLevel==99,"preserve cheats");
++#endif
++#ifdef DEBUG_ATTACKBUSY
++    const unsigned before=data.size()==110?7:5;
++    check(output==unsigned(!(data[before*10+8]&INCOMBAT)),"debug count");
++#endif
++    note(12);
++    check(gfLoadedGame==TRUE && (data.size()==120 || data.size()==100),"completion");
++    if(!record)trace.insert(trace.end(),data.begin(),data.end());
++    if(record && !data.empty())check(std::fwrite(data.data(),4,data.size(),stdout)==data.size(),"write");
++}
++void matrix(){
++#ifdef NEWMUSIC
++    customModes=normalModes=0;
++#endif
++    trace.clear();cases=0;
++    for(unsigned n=0;n<256;n++)for(auto screen:{5,9})run(screen,n*257,n,n,UINT32_MAX*n,n,n,0);
++    for(unsigned at=0;at<12;at++)for(auto screen:{0u,4u,5u,6u,261u,UINT32_MAX})
++        for(auto f:{0u,INCOMBAT,UINT32_MAX-INCOMBAT,UINT32_MAX})for(auto v:{0,2}){
++            run(screen,65535,255,v,f,255,v,at);
++            run(5,0,3,1,INCOMBAT,2,1,0);
++        }
++#ifdef NEWMUSIC
++    check(customModes==15 && normalModes==15,"music coverage");
++#endif
++}
++}
++int main(int argc,char** argv){
++#if defined(NEWMUSIC) && defined(JA2BETAVERSION) && defined(JA2TESTVERSION) && defined(DEBUG_ATTACKBUSY)
++    if(argc==2 && !std::strcmp(argv[1],"--resume-modes-record")){
++        record=true;matrix();return std::ferror(stdout);
++    }
++    if(argc==2 && !std::strcmp(argv[1],"--resume-modes")){
++        matrix();std::puts("PASS: resume music, beta, test and debug modes");return 0;
++    }
++#ifdef P710_RUST_SAVE
++    const bool modes=argc==2 && !std::strcmp(argv[1],"--resume-modes-dispatch");
++#endif
++#elif defined(P710_RUST_SAVE)
++    const bool modes=false;
++#endif
++#ifdef P710_RUST_SAVE
++    if(modes || (argc==2 && !std::strcmp(argv[1],"--resume-dispatch"))){
++        matrix();const auto reference=trace;
++        for(unsigned mask=1;mask<=15;mask++){
++#ifdef JA2TESTVERSION
++            if(mask&4)continue;
++#endif
++            brokenMask=mask;
++            for(unsigned bad=1;bad<=4;bad++){
++                substitute=bad;matrix();check(trace==reference,"substitution trace");
++                substitute=0;matrix();check(trace==reference,"follow-up trace");
++            }
++        }
++        std::puts("PASS: resume substitutions and clean follow-ups");
++        return 0;
++    }
++#endif
++    record=argc==2 && !std::strcmp(argv[1],"--resume-record");
++    if(!record && (argc!=2 || std::strcmp(argv[1],"--resume")))return 2;
++    matrix();if(!record)std::printf("PASS: %u resume sequences\n",cases);
++    return std::ferror(stdout);
++}

@@ -1,0 +1,254 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -35,6 +35,7 @@
+ #include "LaptopSave.h"
+ #include "Queen Command.h"
+ #include "SaveLoadGame.h"
++#include "MapLBERollback.h"
+ #ifdef P710_RUST_SAVE
+ #include "ja2_save.h"
+ #include "vfs/Core/vfs.h"
+@@ -607,21 +608,8 @@
+ 
+ //if all that sounds compilcated, it is
+ 
+-extern int gLastLBEUniqueID;
+-
+ namespace {
+ 
+-struct MapLBERollback {
+-	std::size_t count = LBEArray.size();
+-	int lastID = gLastLBEUniqueID;
+-	bool committed = false;
+-	~MapLBERollback() {
+-		if (!committed) {
+-			while (LBEArray.size() > count) LBEArray.pop_back();
+-			gLastLBEUniqueID = lastID;
+-		}
+-	}
+-};
+ struct MapObjectDepth {
+ 	static thread_local unsigned depth;
+ 	MapObjectDepth() { ++depth; }
+diff --git a/Ja2/MapLBERollback.h b/Ja2/MapLBERollback.h
+new file mode 100644
+--- /dev/null
++++ b/Ja2/MapLBERollback.h
+@@ -0,0 +1,19 @@
++#pragma once
++
++#include <cstddef>
++#include "Item Types.h"
++
++extern int gLastLBEUniqueID;
++
++// Nested readers only append nodes. Commit the outer read after all its children.
++struct MapLBERollback {
++	std::size_t count = LBEArray.size();
++	int lastID = gLastLBEUniqueID;
++	bool committed = false;
++	~MapLBERollback() {
++		if (!committed) {
++			while (LBEArray.size() > count) LBEArray.pop_back();
++			gLastLBEUniqueID = lastID;
++		}
++	}
++};
+diff --git a/Strategic/Map Screen Interface Map Inventory.cpp b/Strategic/Map Screen Interface Map Inventory.cpp
+--- a/Strategic/Map Screen Interface Map Inventory.cpp	
++++ b/Strategic/Map Screen Interface Map Inventory.cpp	
+@@ -3,6 +3,7 @@
+ #include <new>
+ #include "GameVersion.h"
+ #include "FileManIO.h"
++#include "MapLBERollback.h"
+ #ifdef P710_RUST_SAVE
+ #include "ja2_save.h"
+ #endif
+@@ -4044,6 +4045,10 @@
+ 		return(TRUE);
+ 	
+ 	MemFreeInventoryPoolQ();
++	struct PoolLoad {
++		MapLBERollback lbe;
++		~PoolLoad() { if (!lbe.committed) DiscardInventoryPoolQ(); }
++	} load;
+ 	try
+ 	{
+ 		ret = ReadInventoryPoolQ(hFile);
+@@ -4054,13 +4059,11 @@
+ 	}
+ 	catch (...)
+ 	{
+-		DiscardInventoryPoolQ();
+ 		FileClose(hFile);
+ 		throw;
+ 	}
+-	if(ret == FALSE)
+-		DiscardInventoryPoolQ();
+ 	FileClose(hFile);
++	load.lbe.committed = ret != FALSE;
+ 	return(ret);
+ }
+ 
+diff --git a/tests/native-core/native_inventory_pool_save_tests.cpp b/tests/native-core/native_inventory_pool_save_tests.cpp
+--- a/tests/native-core/native_inventory_pool_save_tests.cpp
++++ b/tests/native-core/native_inventory_pool_save_tests.cpp
+@@ -7,6 +7,9 @@
+ #include "Map Screen Interface Map Inventory.h"
+ #include "SaveLoadGame.h"
+ #include "World Items.h"
++#include "Items.h"
++
++extern int gLastLBEUniqueID;
+ #include "mapscreen.h"
+ 
+ #include <vfs/Core/vfs.h>
+@@ -33,8 +36,10 @@
+ #endif
+ 
+ namespace {
+-enum class Fault { None, NoMemory, ReadError };
++enum class Fault { None, NoMemory, ReadError, CloseError };
+ Fault inject;
++int nextPoolOffset = -1;
++bool registered;
+ HWFILE faultFile;
+ unsigned faultClose;
+ unsigned headerReads;
+@@ -49,7 +54,12 @@
+ extern "C" void __real__Z9FileClosej(HWFILE);
+ extern "C" BOOLEAN __wrap__Z8FileReadjPvjPj(HWFILE file, PTR data, UINT32 size, UINT32* actual) {
+     if (size == 18) ++headerReads;
+-    if (inject != Fault::None && size == sizeof(INT32)) {
++    const bool nextPool = nextPoolOffset >= 0 && size == sizeof(INT32) && FileGetPos(file) == nextPoolOffset;
++    if (nextPool) {
++        registered = LBEArray.size() == 2 && LBEArray.back().uniqueID == 100 && gLastLBEUniqueID == 101;
++        faultFile = file;
++    }
++    if (inject != Fault::None && inject != Fault::CloseError && size == sizeof(INT32) && (nextPoolOffset < 0 || nextPool)) {
+         const auto fault = inject;
+         inject = Fault::None;
+         faultFile = file;
+@@ -62,6 +72,10 @@
+ extern "C" void __wrap__Z9FileClosej(HWFILE file) {
+     if (file && file == faultFile) ++faultClose;
+     __real__Z9FileClosej(file);
++    if (inject == Fault::CloseError && file && file == faultFile) {
++        inject = Fault::None;
++        throw ReadError{};
++    }
+ }
+ 
+ #ifdef P710_RUST_SAVE
+@@ -398,6 +412,63 @@
+ #endif
+ }
+ 
++void lbeRollback(const fs::path& path) {
++    select(modes[3]);
++    check(LBEArray.empty(), "Test benötigt eine leere LBE-Liste");
++    Item[7].usItemClass = IC_LBEGEAR;
++    LBEArray.emplace_back();
++    auto* const previous = &LBEArray.back();
++    previous->uniqueID = 19;
++    LBEArray.emplace_back();
++    LBEArray.back().uniqueID = 100;
++    gLastLBEUniqueID = 101;
++    auto& pool = pInventoryPoolListQ[1];
++    pool.resize(1);
++    pool.front().fExists = TRUE;
++    auto& object = pool.front().object;
++    object.initialize();
++    object.usItem = 7;
++    object.ubNumberOfObjects = 1;
++    object[0]->data.lbe.bLBE = -1;
++    object[0]->data.lbe.uniqueID = 100;
++    check(object.GetLBEPointer(0) == &LBEArray.back() && SaveInventoryPoolQ(slot), "Aktive LBE speichern");
++    MemFreeInventoryPoolQ();
++    LBEArray.pop_back();
++    gLastLBEUniqueID = 20;
++    // Only the eight remaining empty-pool counts follow the first pool.
++    const auto length = fs::file_size(path);
++    check(length > 108 && length < INT32_MAX, "IPQ mit genau einem Objekt");
++    nextPoolOffset = static_cast<int>(length) - 8 * sizeof(INT32);
++    for (auto fault : {Fault::NoMemory, Fault::ReadError, Fault::CloseError, Fault::None}) {
++        if (fault == Fault::None) fs::resize_file(path, length - 1);
++        registered = false;
++        faultClose = 0;
++        faultFile = 0;
++        inject = fault;
++        bool thrown = false;
++        BOOLEAN ok = FALSE;
++        try {
++            ok = LoadInventoryPoolQ(slot);
++        } catch (const ReadError&) {
++            thrown = true;
++        }
++        check(registered && inject == Fault::None && !ok &&
++              thrown == (fault == Fault::ReadError || fault == Fault::CloseError),
++              "Fehler erst nach vollständiger LBE-Registrierung");
++        check(faultClose == 1 && pool.empty(), "Pool und Handle nach spätem Fehler freigeben");
++        check(LBEArray.size() == 1 && &LBEArray.front() == previous && previous->uniqueID == 19 &&
++              gLastLBEUniqueID == 20, "Später Poolfehler muss LBE-Liste und ID zurücksetzen");
++    }
++    // Restore the final zero byte of the empty ninth pool count.
++    fs::resize_file(path, length);
++    registered = false;
++    faultClose = 0;
++    check(LoadInventoryPoolQ(slot) && registered && faultClose == 1 && !pool.empty() &&
++          LBEArray.size() == 2 && &LBEArray.front() == previous && previous->uniqueID == 19 &&
++          pool.front().object.GetLBEPointer(0) == &LBEArray.back() && LBEArray.back().uniqueID == 100 &&
++          gLastLBEUniqueID == 101, "Erfolgreiches Nachladen muss genau eine LBE übernehmen");
++}
++
+ void run(const fs::path& path) {
+     constexpr Pool guard{2, 4, 3};
+     State cleared{};
+@@ -455,13 +526,14 @@
+     try {
+         recording = argc == 2 && std::strcmp(argv[1], "--inventory-record") == 0;
+         const bool old = argc == 2 && std::strcmp(argv[1], "--legacy") == 0;
++        const bool lbe = argc == 2 && std::strcmp(argv[1], "--lbe") == 0;
+         const bool limits = argc == 2 && std::strcmp(argv[1], "--bounds") == 0;
+ #ifdef P710_RUST_SAVE
+         const bool dispatch = argc == 2 && std::strcmp(argv[1], "--dispatch") == 0;
+ #else
+         constexpr bool dispatch = false;
+ #endif
+-        check(argc == 1 || recording || old || limits || dispatch, "Unerwartete Testoption");
++        check(argc == 1 || recording || old || limits || lbe || dispatch, "Unerwartete Testoption");
+         Temporary temporary;
+         fs::current_path(temporary.root);
+         fs::create_directory(temporary.root / "saves");
+@@ -483,6 +555,7 @@
+             const auto path = temporary.root / (save.string() + ".IPQ");
+             if (old) legacy(path);
+             else if (limits) bounds(path);
++            else if (lbe) lbeRollback(path);
+             else run(path);
+         }
+         if (old) {
+@@ -490,6 +563,10 @@
+             check(slotCalls == 5 && plans == std::array<unsigned, 4>{0, 16, 2, 1}, "Version 101 und Rust-Aufrufe");
+ #endif
+             std::puts("PASS: 3 inventory files with version 101");
++            return 0;
++        }
++        if (lbe) {
++            std::puts("PASS: IPQ LBE rollback on 4 late failures and successful retry");
+             return 0;
+         }
+         if (limits) {
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -681,6 +681,7 @@
+   "LINKER:--wrap=_Z8FileReadjPvjPj" "LINKER:--wrap=_Z9FileClosej")
+ add_test(NAME save.inventory_pool_matrix COMMAND p710_native_inventory_pool_save_tests)
+ add_test(NAME save.inventory_pool_bounds COMMAND p710_native_inventory_pool_save_tests --bounds)
++add_test(NAME save.inventory_pool_lbe COMMAND p710_native_inventory_pool_save_tests --lbe)
+ add_test(NAME save.inventory_pool_legacy COMMAND p710_native_inventory_pool_save_tests --legacy)
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_inventory_pool_save_tests p710_rust_save_header)

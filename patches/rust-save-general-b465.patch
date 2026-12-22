@@ -1,0 +1,377 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -10904,29 +10904,54 @@
+ extern UINT32 guiRainLoop;
+ //end rain
+ 
+-static void EnsureValidLoadScreen( UINT32* puiScreen )
+-{
+-	if (!puiScreen)
+-		return;
+-	
+-	switch(*puiScreen)
+-	{
+-	case GAME_SCREEN:
+-	case MAP_SCREEN:
+-	case LAPTOP_SCREEN:
+-		// These are valid screens
+-		break;
+-
+-	default:
+-		// By default go to the strategic map if not a valid screen otherwise
+-		*puiScreen = MAP_SCREEN;
+-		break;
+-	}
+-}
+-
+-
+-BOOLEAN LoadGeneralInfo(CHAR8** ppBuffer)
+-{
++namespace {
++struct GeneralBlockLayout {
++	bool extended;
++	UINT8 refuelSites, logicalGap;
++	bool fromRust = false;
++};
++
++GeneralBlockLayout SavedGeneralLayout(UINT32 version)
++{
++	static_assert(NEW_GENERAL_SAVE_INFO_DATA == 116 && INCREASED_REFUEL_SITES == 155);
++	static_assert(MAX_NUMBER_OF_REFUEL_SITES == 30 && sizeof(BOOLEAN) == 1);
++	const UINT8 sites = version < INCREASED_REFUEL_SITES ? 2 : MAX_NUMBER_OF_REFUEL_SITES;
++	const GeneralBlockLayout expected{version >= NEW_GENERAL_SAVE_INFO_DATA, sites,
++		static_cast<UINT8>(MAX_NUMBER_OF_REFUEL_SITES - sites)};
++#ifdef P710_RUST_SAVE
++	const auto plan = ja2_save_general_layout(version);
++	if (plan.extended == expected.extended && plan.refuel_sites == expected.refuelSites &&
++		plan.logical_gap == expected.logicalGap)
++		return {plan.extended != 0, plan.refuel_sites, plan.logical_gap, true};
++#endif
++	return expected;
++}
++
++struct GeneralBlockRestore {
++	UINT32 screen, meanwhileFlags;
++	bool fromRust = false;
++};
++
++GeneralBlockRestore RestoreGeneralBlock(UINT32 version, const GENERAL_SAVE_INFO& info)
++{
++	static_assert(GAME_SCREEN == 5 && MAP_SCREEN == 9 && LAPTOP_SCREEN == 10);
++	const UINT32 screen = info.uiCurrentScreen;
++	const GeneralBlockRestore expected{
++		screen == GAME_SCREEN || screen == LAPTOP_SCREEN ? screen : MAP_SCREEN,
++		version < 71 ? info.usOldMeanWhileFlags : info.uiMeanWhileFlags};
++#ifdef P710_RUST_SAVE
++	const auto plan = ja2_save_general_restore(version, screen, info.usOldMeanWhileFlags, info.uiMeanWhileFlags);
++	if (plan.screen == expected.screen && plan.meanwhile_flags == expected.meanwhileFlags)
++		return {plan.screen, plan.meanwhile_flags, true};
++#endif
++	return expected;
++}
++}
++
++static BOOLEAN ReadGeneralInfo(CHAR8** ppBuffer, UINT8* dispatch)
++{
++	const auto layout = SavedGeneralLayout(guiCurrentSaveGameVersion);
++	if (dispatch) *dispatch = layout.fromRust ? 1 : 0;
+ 	INT32	numBytesRead = 0;
+ 	UINT8	filler = 0;
+ 
+@@ -10946,7 +10971,7 @@
+ 	numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &sGeneralInfo.fShowTeamFlag, sizeof(sGeneralInfo.fShowTeamFlag), sizeof(BOOLEAN), numBytesRead);
+ 	numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &sGeneralInfo.fShowMineFlag, sizeof(sGeneralInfo.fShowMineFlag), sizeof(BOOLEAN), numBytesRead);
+ 	numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &sGeneralInfo.usMapDisplayColourMode, sizeof(sGeneralInfo.usMapDisplayColourMode), sizeof(UINT8), numBytesRead);
+-	if ( guiCurrentSaveGameVersion >= NEW_GENERAL_SAVE_INFO_DATA )
++	if ( layout.extended )
+ 		numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &sGeneralInfo.filler1, sizeof(sGeneralInfo.filler1), sizeof(BOOLEAN), numBytesRead);
+ 	numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &sGeneralInfo.fHelicopterAvailable, sizeof(sGeneralInfo.fHelicopterAvailable), sizeof(BOOLEAN), numBytesRead);
+ 	numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &sGeneralInfo.iHelicopterVehicleId, sizeof(sGeneralInfo.iHelicopterVehicleId), sizeof(INT32), numBytesRead);
+@@ -10990,26 +11015,10 @@
+ 	numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &sGeneralInfo.fShowCambriaHospitalHighLight, sizeof(sGeneralInfo.fShowCambriaHospitalHighLight), sizeof(BOOLEAN), numBytesRead);
+ 	numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &sGeneralInfo.fSkyRiderSetUp, sizeof(sGeneralInfo.fSkyRiderSetUp), sizeof(BOOLEAN), numBytesRead);
+ 
+-	if ( guiCurrentSaveGameVersion >= INCREASED_REFUEL_SITES )
+-	{
+-		numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &sGeneralInfo.fRefuelingSiteAvailable, sizeof(sGeneralInfo.fRefuelingSiteAvailable), sizeof(BOOLEAN), numBytesRead);
+-	}
+-	else
+-	{
+-		// Flugente: MAX_NUMBER_OF_REFUEL_SITES was 2, so we have to fill up the array
+-		for ( UINT16 i = 0; i < MAX_NUMBER_OF_REFUEL_SITES; ++i )
+-			sGeneralInfo.fRefuelingSiteAvailable[i] = FALSE;
+-
+-		numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &sGeneralInfo.fRefuelingSiteAvailable, 2 * sizeof(BOOLEAN), sizeof(BOOLEAN), numBytesRead);
+-
+-		INT32 buffer = 0;
+-		for ( int i = 0; i < sizeof(BOOLEAN) * (MAX_NUMBER_OF_REFUEL_SITES - 2); ++i )
+-			buffer++;
+-		while ( (buffer % 4) > 0 )
+-			buffer++;
+-
+-		numBytesRead += buffer;
+-	}
++	// Missing sites stay zero. Only the logical field offset includes them.
++	numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &sGeneralInfo.fRefuelingSiteAvailable,
++		layout.refuelSites * sizeof(BOOLEAN), sizeof(BOOLEAN), numBytesRead);
++	numBytesRead += layout.logicalGap;
+ 
+ 	numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &sGeneralInfo.gCurrentMeanwhileDef, sizeof(sGeneralInfo.gCurrentMeanwhileDef), sizeof(UINT8), numBytesRead);
+ 	numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &sGeneralInfo.ubPlayerProgressSkyriderLastCommentedOn, sizeof(sGeneralInfo.ubPlayerProgressSkyriderLastCommentedOn), sizeof(BOOLEAN), numBytesRead);
+@@ -11110,7 +11119,7 @@
+ 	numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &sGeneralInfo.ubFiller4, sizeof(sGeneralInfo.ubFiller4), sizeof(INT8), numBytesRead);
+ 
+ #endif	
+-	if ( guiCurrentSaveGameVersion >= NEW_GENERAL_SAVE_INFO_DATA )
++	if ( layout.extended )
+ 	{
+ 		numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &sGeneralInfo.ubFiller1, sizeof(sGeneralInfo.ubFiller1), sizeof(UINT8), numBytesRead);
+ 		numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &sGeneralInfo.HiddenNames, sizeof(sGeneralInfo.HiddenNames), sizeof(BOOLEAN), numBytesRead);
+@@ -11138,13 +11147,14 @@
+ 	}
+ 
+ 	// Sometimes autosaves have invalid screens references esp. when generated on assert
+-	EnsureValidLoadScreen(&sGeneralInfo.uiCurrentScreen);
++	const auto restore = RestoreGeneralBlock(guiCurrentSaveGameVersion, sGeneralInfo);
++	if (dispatch && restore.fromRust) *dispatch |= 2;
+ 
+ 	gMusicModeToPlay = sGeneralInfo.ubMusicMode;
+ 
+ 	guiCurrentUniqueSoldierId = sGeneralInfo.uiCurrentUniqueSoldierId;
+ 
+-	guiScreenToGotoAfterLoadingSavedGame = sGeneralInfo.uiCurrentScreen;
++	guiScreenToGotoAfterLoadingSavedGame = restore.screen;
+ 
+ 	gusSelectedSoldier = sGeneralInfo.usSelectedSoldier;
+ 
+@@ -11291,14 +11301,7 @@
+ 	gubScreenCount = sGeneralInfo.gubScreenCount;
+ 
+ 	//used for the mean while screen
+-	if ( guiCurrentSaveGameVersion < 71 )
+-	{
+-		uiMeanWhileFlags = sGeneralInfo.usOldMeanWhileFlags;
+-	}
+-	else
+-	{
+-		uiMeanWhileFlags = sGeneralInfo.uiMeanWhileFlags;
+-	}
++	uiMeanWhileFlags = restore.meanwhileFlags;
+ 
+ 	//Imp portrait number
+ 	iPortraitNumber = sGeneralInfo.iPortraitNumber;
+@@ -11460,6 +11463,18 @@
+ 
+ 	return(TRUE);
+ }
++
++BOOLEAN LoadGeneralInfo(CHAR8** ppBuffer)
++{
++	return ReadGeneralInfo(ppBuffer, nullptr);
++}
++
++#if defined(P710_NATIVE_HOST) && defined(P710_RUST_SAVE)
++BOOLEAN NativeTestLoadGeneralInfo(CHAR8** ppBuffer, UINT8& dispatch)
++{
++	return ReadGeneralInfo(ppBuffer, &dispatch);
++}
++#endif
+ 
+ BOOLEAN SavePreRandomNumbersToSaveGameFile( HWFILE hFile )
+ {
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -700,6 +700,26 @@
+   target_compile_definitions(p710_native_npc_script_save_tests PRIVATE P710_RUST_SAVE)
+   target_link_options(p710_native_npc_script_save_tests PRIVATE "LINKER:--wrap=ja2_save_expand_npc_script")
+   add_test(NAME save.scripts_dispatch COMMAND p710_native_npc_script_save_tests --scripts-dispatch)
++endif()
++
++add_executable(p710_native_general_save_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_general_save_tests.cpp")
++target_link_libraries(p710_native_general_save_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++target_link_options(p710_native_general_save_tests PRIVATE
++  "LINKER:--wrap=_Z18LoadDataFromBufferPvRPciPKc"
++  "LINKER:--wrap=_Z20ShutdownCurrentPanelv"
++  "LINKER:--wrap=_Z25ResetJA2ClockGlobalTimersv"
++  "LINKER:--wrap=_Z21SetEnemyEncounterCodeh"
++  "LINKER:--wrap=_Z29SetExplicitEnemyEncounterCodeh"
++  "LINKER:--wrap=_Z9SoundStopj")
++add_test(NAME save.general_matrix COMMAND p710_native_general_save_tests --general)
++if(P710_RUST_SAVE)
++  add_dependencies(p710_native_general_save_tests p710_rust_save_header)
++  target_compile_definitions(p710_native_general_save_tests PRIVATE P710_RUST_SAVE)
++  target_link_options(p710_native_general_save_tests PRIVATE
++    "LINKER:--wrap=ja2_save_general_layout" "LINKER:--wrap=ja2_save_general_restore")
++  add_test(NAME save.general_dispatch COMMAND p710_native_general_save_tests --general-dispatch)
+ endif()
+ 
+ add_executable(p710_native_dealer_layout_save_tests
+diff --git a/tests/native-core/native_general_save_tests.cpp b/tests/native-core/native_general_save_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_general_save_tests.cpp
+@@ -0,0 +1,160 @@
++#include "types.h"
++#include "BufferMan.h"
++#include "SaveLoadGame.h"
++#include "Interface.h"
++#include "Map Screen Helicopter.h"
++#include "Meanwhile.h"
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <vector>
++extern UINT32 guiBaseJA2Clock,guiRainLoop;
++extern INT32 giTotalEarnedForFacilityOperationsToday;
++BOOLEAN LoadGeneralInfo(CHAR8**);
++namespace {
++using Words=std::vector<UINT32>;
++using Bytes=std::vector<CHAR8>;
++Words reads,actions;
++bool record;
++Words trace;
++unsigned cases;
++void check(bool valid,const char* why){
++    if(!valid){std::fprintf(stderr,"FAIL: general case %u: %s\n",cases,why);std::exit(1);}
++}
++void emit(const Words& data){
++    if(!record)trace.insert(trace.end(),data.begin(),data.end());
++    if(record && !data.empty())check(std::fwrite(data.data(),4,data.size(),stdout)==data.size(),"record");
++}
++}
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++BOOLEAN NativeTestLoadGeneralInfo(CHAR8**,UINT8&);
++namespace { bool observe; }
++namespace {
++unsigned substitute,plans,restores,inputScreen;
++}
++extern "C" Ja2SaveGeneralLayout __real_ja2_save_general_layout(UINT32);
++extern "C" Ja2SaveGeneralRestore __real_ja2_save_general_restore(UINT32,UINT32,UINT16,UINT32);
++extern "C" Ja2SaveGeneralLayout __wrap_ja2_save_general_layout(UINT32 v){
++    check(v==guiCurrentSaveGameVersion && !plans++ && reads.empty() && actions.empty(),"layout order");
++    auto p=__real_ja2_save_general_layout(v);
++    check(p.extended==(v>=116) && p.refuel_sites==(v<155?2:30) && p.logical_gap==(v<155?28:0),"layout");
++    if(substitute==1)p.extended^=1;
++    if(substitute==2)p.refuel_sites=v<155?30:2;
++    if(substitute==3)p.logical_gap=v<155?0:28;
++    return p;
++}
++extern "C" Ja2SaveGeneralRestore __wrap_ja2_save_general_restore(UINT32 v,UINT32 screen,UINT16 oldFlags,UINT32 flags){
++    check(v==guiCurrentSaveGameVersion && plans==1 && !restores++ && !reads.empty() &&
++          !gfBufferLoadFailed && actions.empty() && guiScreenToGotoAfterLoadingSavedGame==57,"restore order");
++    check(screen==inputScreen && oldFlags==0x7812 && flags==0xb9a65533,"restore input");
++    auto p=__real_ja2_save_general_restore(v,screen,oldFlags,flags);
++    check(p.screen==((screen==5 || screen==10)?screen:9) && p.meanwhile_flags==(v<71?oldFlags:flags),"restore");
++    if(substitute==4)p.screen=p.screen==5?9:5;
++    if(substitute==5)p.meanwhile_flags^=0x80000000;
++    return p;
++}
++#endif
++extern "C" BOOLEAN __real__Z18LoadDataFromBufferPvRPciPKc(void*,CHAR8*&,INT32,const char*);
++extern "C" BOOLEAN __wrap__Z18LoadDataFromBufferPvRPciPKc(void* dest,CHAR8*& p,INT32 n,const char* label){
++    const bool pad=!std::strcmp(label,"field padding");
++    check(pad || !std::strcmp(label,"field by field data"),"field label");
++    UINT32 offset=p-gpLoadBufferStart;
++    auto ok=__real__Z18LoadDataFromBufferPvRPciPKc(dest,p,n,label);
++    reads.insert(reads.end(),{offset,UINT32(n),pad,ok,gfBufferLoadFailed});return ok;
++}
++extern "C" BOOLEAN __wrap__Z9SoundStopj(UINT32 id){actions.insert(actions.end(),{1,id});return TRUE;}
++extern "C" void __wrap__Z25ResetJA2ClockGlobalTimersv(){actions.insert(actions.end(),{2,guiBaseJA2Clock});}
++extern "C" void __wrap__Z20ShutdownCurrentPanelv(){actions.push_back(3);}
++extern "C" void __wrap__Z21SetEnemyEncounterCodeh(UINT8 id){actions.insert(actions.end(),{4,id});}
++extern "C" void __wrap__Z29SetExplicitEnemyEncounterCodeh(UINT8 id){actions.insert(actions.end(),{5,id});}
++namespace {
++Bytes fixture(unsigned v,unsigned screen){
++    Bytes b(2689,0);const unsigned extra=v>=155?28:0;
++    auto store=[&](unsigned index,UINT32 value,unsigned n=4){std::memcpy(&b[index],&value,n);};
++    store(0,screen);
++    for(auto offset:{10u,74u,602u})store(offset,1284,2);
++    b[v>=116?23:22]=1;store(596,1234567);
++    for(unsigned i=0;i<2+extra;i++)b[646+i]=i%3==0;
++    store(1472+extra,0x7812,2);store(1584+extra,0xb9a65533);
++    b[1575+extra]=1;b[1576+extra]=2;
++    for(unsigned i=0;i<500;i++)b[(v<116?1624:1880)+extra+i]=i%5==1;
++    if(v>=116){b[2380+extra]=29;store(2388+extra,95431);}
++    return b;
++}
++void run(unsigned v,unsigned screen,unsigned limit){
++    ++cases;reads.clear();actions.clear();guiCurrentSaveGameVersion=v;
++    auto data=fixture(v,screen);check(limit<=data.size(),"range");
++    fHelicopterAvailable=FALSE;guiRainLoop=39;guiBaseJA2Clock=47;uiMeanWhileFlags=17;guiScreenToGotoAfterLoadingSavedGame=57;
++    giTotalEarnedForFacilityOperationsToday=-42;gubHelicopterHoursToRepair=83;
++    for(auto& site:fRefuelingSiteAvailable)site=TRUE;
++    for(auto& entry:zHiddenNames)entry.Hidden=TRUE;
++    auto* p=gpLoadBufferStart=data.data();giLoadBufferSize=limit;gfBufferLoadFailed=FALSE;
++#ifdef P710_RUST_SAVE
++    plans=restores=0;inputScreen=screen;
++#endif
++    const bool success=limit>=(v<155?2660u:2688u);
++#ifdef P710_RUST_SAVE
++    UINT8 dispatch=255;
++    auto ok=observe ? NativeTestLoadGeneralInfo(&p,dispatch) : LoadGeneralInfo(&p);
++    if(observe){
++        const bool layoutRust=substitute==0 || substitute>=4;
++        const bool restoreRust=success && substitute<4;
++        check(dispatch==(unsigned(layoutRust)+2u*restoreRust),"selected adapter branches");
++    }
++#else
++    auto ok=LoadGeneralInfo(&p);
++#endif
++    check(ok==success && gfBufferLoadFailed==!success,"read");
++#ifdef P710_RUST_SAVE
++    check(plans==1 && restores==unsigned(success),"calls");
++#endif
++    emit({v,screen,limit,ok,gfBufferLoadFailed,UINT32(p-data.data()),UINT32(reads.size()),UINT32(actions.size())});
++    emit(reads);emit(actions);
++    emit({guiScreenToGotoAfterLoadingSavedGame,guiRainLoop,guiBaseJA2Clock,uiMeanWhileFlags,
++          UINT32(giTotalEarnedForFacilityOperationsToday),gubHelicopterHoursToRepair,fHelicopterAvailable});
++    Words sites,names;
++    for(auto site:fRefuelingSiteAvailable)sites.push_back(site);
++    for(auto& name:zHiddenNames)names.push_back(name.Hidden);
++    emit(sites);emit(names);
++    if(success){
++        check(p-data.data()==(v<155?2660:2688) && actions==Words{1,39,2,1234567,3,4,1,5,2},"apply");
++        check(guiScreenToGotoAfterLoadingSavedGame==((screen==5 || screen==10)?screen:9u) &&
++              uiMeanWhileFlags==(v<71?0x7812u:0xb9a65533u),"screen or meanwhile");
++        check(fHelicopterAvailable && gubHelicopterHoursToRepair==(v<116?0:29) &&
++              giTotalEarnedForFacilityOperationsToday==(v<116?0:95431),"extended data");
++        for(unsigned i=0;i<30;i++)check(sites[i]==(i%3==0 && (i<2 || v>=155)),"sites");
++        for(unsigned i=0;i<500;i++)check(names[i]==(i%5!=1),"hidden names");
++    }else check(actions.empty() && uiMeanWhileFlags==17 && guiScreenToGotoAfterLoadingSavedGame==57 &&
++               giTotalEarnedForFacilityOperationsToday==-42 && gubHelicopterHoursToRepair==83 &&
++               !fHelicopterAvailable && sites==Words(30,1) && names==Words(500,1),"premature apply");
++    gpLoadBufferStart=nullptr;giLoadBufferSize=0;gfBufferLoadFailed=FALSE;
++}
++}
++static void matrix(){
++    cases=0;trace.clear();
++    for(unsigned v:{0u,70u,71u,115u,116u,125u,126u,154u,155u,187u,UINT32_MAX}){
++        unsigned span=v<155?2660:2688,names=v<116?1624:v<155?1880:1908;
++        for(unsigned n:{0u,3u,23u,647u,names+499,span-1,span,span+1})run(v,0xabcdef,n);
++        for(unsigned screen:{5u,9u,10u})run(v,screen,span);
++    }
++}
++int main(int argc,char** argv){
++#ifdef P710_RUST_SAVE
++    if(argc==2 && !std::strcmp(argv[1],"--general-dispatch")){
++        matrix();const auto reference=trace;
++        observe=true;matrix();check(reference==trace,"observed trace");
++        for(unsigned bad=1;bad<=5;bad++){
++            substitute=bad;matrix();check(reference==trace,"substitution trace");
++            substitute=0;matrix();check(reference==trace,"follow-up trace");
++        }
++        std::puts("PASS: general substitutions and clean follow-ups");
++        return 0;
++    }
++#endif
++    record=argc==2 && !std::strcmp(argv[1],"--general-record");
++    if(!record && (argc!=2 || std::strcmp(argv[1],"--general")))return 2;
++    matrix();
++    if(!record)std::printf("PASS: %u general sequences\n",cases);
++    return std::ferror(stdout)?1:0;
++}

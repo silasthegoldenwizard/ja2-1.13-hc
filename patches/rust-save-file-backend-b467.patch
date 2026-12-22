@@ -1,0 +1,306 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -9589,6 +9589,42 @@
+ 	return TRUE;
+ }
+ 
++namespace {
++enum class RestorePhase : UINT8 { Prefix, Payload, Write, Close };
++enum class RestoreAction : UINT8 { Reject, ReadPayload, WritePayload, CloseTarget, Accept };
++
++RestoreAction NextRestoreAction(RestorePhase phase, UINT32 size, bool success)
++{
++	using Phase = RestorePhase;
++	using Action = RestoreAction;
++	Action expected = Action::Reject;
++	if (success)
++	{
++		switch (phase)
++		{
++			case Phase::Prefix: expected = size ? Action::ReadPayload : Action::CloseTarget; break;
++			case Phase::Payload: if (size) expected = Action::WritePayload; break;
++			case Phase::Write: if (size) expected = Action::CloseTarget; break;
++			case Phase::Close: expected = Action::Accept; break;
++		}
++	}
++#ifdef P710_RUST_SAVE
++	const auto result = ja2_save_restore_next(static_cast<UINT8>(phase), size, success);
++	if (result == static_cast<UINT8>(expected)) return static_cast<Action>(result);
++#endif
++	return expected;
++}
++
++// Only the destination belongs to the loader. Never turn an exception on
++// the caller's save stream into a successful or retryable write.
++bool CloseRestoredFile(SaveInputGuard& owner) noexcept
++{
++	try { owner.Close(); }
++	catch (...) { return false; }
++	return true;
++}
++}
++
+ BOOLEAN LoadFilesFromSavedGame(STR pSrcFileName, CHAR8** ppBuffer)
+ {
+ 	using Event = EmbeddedEvent;
+@@ -9600,37 +9636,37 @@
+ 	const HWFILE target = FileOpen(pSrcFileName, FILE_ACCESS_WRITE | FILE_CREATE_ALWAYS, FALSE);
+ 	if (!target) return FALSE;
+ 	SaveInputGuard owner(target);
++	using Phase = RestorePhase;
++	using Action = RestoreAction;
+ 	UINT32 size = 0;
+-	if (!LoadDataFromBuffer(&size, *ppBuffer, sizeof(size), "Temp file size"))
+-	{
+-		owner.Close();
+-		return FALSE;
+-	}
+-	const auto next = NextEmbeddedStep(Event::PrefixRead, size);
+-	if (next != Step::Allocate)
+-	{
+-		owner.Close();
+-		return next == Step::Done;
+-	}
+-	auto* data = owner.Allocate(size);
+-	if (!data || !LoadDataFromBuffer(data, *ppBuffer, static_cast<INT32>(size), "Temp file data"))
+-	{
+-		owner.FreeBuffer();
+-		owner.Close();
+-		return FALSE;
+-	}
+-	UINT32 written = 0;
+-	FileWrite(target, data, size, &written);
+-	if (NextEmbeddedStep(Event::DataWritten, size, written) != Step::Done)
+-	{
+-		owner.Close();
+-		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("FAILED to Write to the %s File", pSrcFileName));
+-		owner.FreeBuffer();
+-		return FALSE;
+-	}
++	const bool prefix = LoadDataFromBuffer(&size, *ppBuffer, sizeof(size), "Temp file size");
++	const bool ready = prefix && NextEmbeddedStep(Event::PrefixRead, size) != Step::Fail;
++	auto action = NextRestoreAction(Phase::Prefix, size, ready);
++	CHAR8* data = nullptr;
++	if (action == Action::ReadPayload)
++	{
++		data = owner.Allocate(size);
++		const bool read = data && LoadDataFromBuffer(data, *ppBuffer, static_cast<INT32>(size), "Temp file data");
++		action = NextRestoreAction(Phase::Payload, size, read);
++	}
++	if (action == Action::WritePayload)
++	{
++		UINT32 written = 0;
++		bool returned = true;
++		try { FileWrite(target, data, size, &written); }
++		catch (...) { returned = false; }
++		const bool complete = returned && NextEmbeddedStep(Event::DataWritten, size, written) == Step::Done;
++		action = NextRestoreAction(Phase::Write, size, complete);
++		if (returned && action == Action::Reject)
++		{
++			// A count mismatch historically closes before releasing the bytes.
++			CloseRestoredFile(owner);
++			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("FAILED to Write to the %s File", pSrcFileName));
++		}
++	}
++	if (action != Action::CloseTarget) return FALSE;
+ 	owner.FreeBuffer();
+-	owner.Close();
+-	return TRUE;
++	return NextRestoreAction(Phase::Close, size, CloseRestoredFile(owner)) == Action::Accept;
+ }
+ 
+ 
+diff --git a/tests/native-core/native_save_header_tests.cpp b/tests/native-core/native_save_header_tests.cpp
+--- a/tests/native-core/native_save_header_tests.cpp
++++ b/tests/native-core/native_save_header_tests.cpp
+@@ -422,6 +422,111 @@
+     bool closedWithBuffer;
+ };
+ Probe p;
++namespace destination {
++enum Failure : unsigned { Good, Missing, Write, Close, Both, Short, ShortClose, Excess, ExcessClose };
++struct Target {
++    Failure fault;
++    bool active;
++    unsigned opens, writes, closes;
++    UINT32 bytes;
++    bool invalid;
++};
++Target target;
++#ifdef P710_RUST_SAVE
++struct Decision { UINT8 phase; UINT32 size; UINT8 ok, action; };
++std::array<Decision,4> decisions;
++unsigned calls, total;
++int replacement=-1;
++extern "C" decltype(ja2_save_restore_next) __real_ja2_save_restore_next;
++extern "C" UINT8 __wrap_ja2_save_restore_next(UINT8 phase, UINT32 size, UINT8 ok) {
++    const auto action=__real_ja2_save_restore_next(phase,size,ok);
++    if (!target.active) return action;
++    check(calls<total,"extra restore action");
++    const auto want=decisions[calls++];
++    check(phase==want.phase && size==want.size && ok==want.ok && action==want.action,
++          "restore phase, size, status or reply");
++    return replacement<0 ? action : UINT8(replacement);
++}
++#endif
++
++void close(void*) {
++    ++target.closes;
++    const auto f=target.fault;
++    if (f==Close || f==Both || f==ShortClose || f==ExcessClose) throw Close;
++}
++std::size_t write(void*, const void* data, UINT32 bytes) {
++    ++target.writes;
++    const auto f=target.fault;
++    if (f==Write || f==Both) throw Write;
++    const auto* src=static_cast<const unsigned char*>(data);
++    for (unsigned i=0;i<bytes;++i) if (src[i]!=UINT8(i*29)) target.invalid=true;
++    target.bytes=bytes;
++    if (f==Short || f==ShortClose) --target.bytes;
++    if (f==Excess || f==ExcessClose) ++target.bytes;
++    return target.bytes;
++}
++fileman::BackendFile open(const fileman::OpenRequest& request) {
++    if (!request.write || request.filename!=name) target.invalid=true;
++    ++target.opens;
++    if (target.fault==Missing) throw Missing;
++    static constexpr fileman::Operations ops{close,nullptr,
++        [](void*,bool){return std::uint64_t{0};},nullptr,nullptr,write,nullptr};
++    return {&target,&ops};
++}
++void run(Failure fault, UINT32 bytes, unsigned cut) {
++    std::array<CHAR8,4+size> input{};
++    std::memcpy(input.data(),&bytes,4);
++    for (unsigned i=0;i<bytes;++i) input[i+4]=CHAR8(i*29);
++    p={};p.load=true;
++    target={};target.fault=fault;
++    CHAR8* cursor=gpLoadBufferStart=input.data();
++    giLoadBufferSize=4+bytes-cut;
++    gfBufferLoadFailed=FALSE;
++    const bool opened=fault!=Missing;
++    const bool prefix=opened && cut<=bytes;
++    const bool writing=prefix && bytes && !cut;
++    const bool returned=writing && fault!=Write && fault!=Both;
++    const bool shortCount=fault==Short || fault==ShortClose;
++    const bool extraCount=fault==Excess || fault==ExcessClose;
++    const bool complete=returned && !shortCount && !extraCount;
++    const bool closing=(prefix && !bytes) || complete;
++    const bool closed=fault!=Close && fault!=Both && fault!=ShortClose && fault!=ExcessClose;
++    const bool allocated=prefix && bytes==size;
++#ifdef P710_RUST_SAVE
++    calls=total=0;
++    if (opened) decisions[total++]={0,prefix?bytes:0,prefix,UINT8(!prefix?0:bytes?1:3)};
++    if (prefix && bytes) decisions[total++]={1,bytes,writing,UINT8(writing?2:0)};
++    if (writing) decisions[total++]={2,bytes,complete,UINT8(complete?3:0)};
++    if (closing) decisions[total++]={3,bytes,closed,UINT8(closed?4:0)};
++#endif
++    target.active=p.active=true;
++    const auto result=LoadFilesFromSavedGame(name,&cursor);
++    target.active=p.active=false;
++    const bool live=p.file && FileGetPos(p.file)>=0;
++    check(!target.invalid && result==int(closing && closed),"restore result or data");
++    check(cursor-input.data()==4*prefix+bytes*writing && bool(gfBufferLoadFailed)==(opened && cut),
++          "restore cursor and flag");
++    check(target.opens==1 && target.writes==writing && target.closes==opened &&
++          target.bytes==(returned?bytes-shortCount+extraCount:0),"restore backend operations");
++    check(p.allocated==allocated && p.freed==allocated && !p.buffer && !live && p.closes==opened &&
++          p.closedWithBuffer==(allocated && writing && shortCount),"restore ownership");
++#ifdef P710_RUST_SAVE
++    check(calls==total,"missing restore action");
++#endif
++    const unsigned row[]={fault,bytes,cut,unsigned(result),unsigned(cursor-input.data()),gfBufferLoadFailed,
++        target.opens,target.writes,target.closes,target.bytes,p.allocated,p.freed,p.closes,p.closedWithBuffer,live,p.buffer!=nullptr};
++    for (auto v:row) record32(v);
++    gpLoadBufferStart=nullptr;giLoadBufferSize=0;gfBufferLoadFailed=FALSE;
++}
++void matrix() {
++    for (auto f:{Good,Missing,Write,Close,Both,Short,ShortClose,Excess,ExcessClose})
++        for (auto n:{0u,1u,size})
++            for (auto cut:{0u,1u,n+1}) {
++                run(f,n,cut);
++                run(Good,size,0);
++            }
++}
++}
+ struct StreamError {};
+ struct Backend {
+     bool opening;
+@@ -554,7 +659,7 @@
+ extern "C" UINT32 __real_ja2_save_embedded_step(UINT8,UINT32,UINT32);
+ extern "C" UINT32 __wrap_ja2_save_embedded_step(UINT8 event, UINT32 bytes, UINT32 count) {
+     const auto result = __real_ja2_save_embedded_step(event, bytes, count);
+-    if (!p.active) return result;
++    if (!p.active || destination::target.active) return result;
+     if (calls >= total) throw std::runtime_error("unexpected embedded call");
+     const auto& want = expected[calls++];
+     if (event != want.event || bytes != want.bytes || count != want.count || result != want.step)
+@@ -631,7 +736,7 @@
+                        fault == F::Write || fault == F::ExtraWrite || (load ?
+                        fault == F::Open || fault == F::Delete : fault == F::Empty ||
+                        fault == F::ShortClose || fault == F::ExtraHeader || fault == F::ExtraRead);
+-    check(result == (throws ? -1 : int(!error)), "embedded result or exception");
++    check(result == (throws ? (load ? 0 : -1) : int(!error)), "embedded result or exception");
+     const bool noPrefix = !load || fault == F::Delete || fault == F::Open || fault == F::Header;
+     const bool prefixOnly = fault == F::Read || fault == F::Empty || fault == F::Memory;
+     check(consumed == (noPrefix ? 0 : prefixOnly ? 4 : 4 + size) &&
+@@ -4793,6 +4898,24 @@
+             return std::cout ? 0 : 1;
+         }
+ #endif
++#ifdef P710_RUST_SAVE
++        if (argc==2 && !std::strcmp(argv[1],"--restore-dispatch")) {
++            for (int action:{0,1,2,3,4,255,-1}) {
++                embedded::destination::replacement=action;
++                embedded::destination::matrix();
++            }
++            cleanup();
++            std::cout << "PASS: restore substitutions and clean retries\n";
++            return std::cout ? 0 : 1;
++        }
++#endif
++        recording=argc==2 && !std::strcmp(argv[1],"--restore-record");
++        if (recording || (argc==2 && !std::strcmp(argv[1],"--restore"))) {
++            embedded::destination::matrix();
++            cleanup();
++            if (!recording) std::cout << "PASS: restore backend failures and retries\n";
++            return std::cout ? 0 : 1;
++        }
+         recording = argc == 2 && !std::strcmp(argv[1], "--embedded-record");
+         if (recording || (argc == 2 && !std::strcmp(argv[1], "--embedded"))) {
+             embeddedMatrix();
+@@ -5137,5 +5260,6 @@
+ fileman::BackendFile wrapBackend(const fileman::OpenRequest&)
+     asm("__wrap__ZN7fileman11OpenBackendERKNS_11OpenRequestE");
+ fileman::BackendFile wrapBackend(const fileman::OpenRequest& request) {
++    if (embedded::destination::target.active) return embedded::destination::open(request);
+     return embedded::backend.opening ? embedded::openStream(request) : realBackend(request);
+ }
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1116,6 +1116,7 @@
+   target_link_options(p710_native_save_header_tests PRIVATE "LINKER:--wrap=${symbol}")
+ endforeach()
+ add_test(NAME save.embedded_matrix COMMAND p710_native_save_header_tests --embedded)
++add_test(NAME save.restore_matrix COMMAND p710_native_save_header_tests --restore)
+ add_test(NAME save.soldiers_matrix COMMAND p710_native_save_header_tests --soldiers)
+ add_test(NAME save.soldier_span_matrix COMMAND p710_native_save_header_tests --soldier-span)
+ add_test(NAME save.soldier_paths_matrix COMMAND p710_native_save_header_tests --soldier-paths)
+@@ -1150,7 +1151,7 @@
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_save_header_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_save_header_tests PRIVATE P710_RUST_SAVE)
+-  foreach(symbol IN ITEMS embedded_step soldier_slot soldier_keys soldier_span_187 soldier_path_count soldier_waypoint profile_items profile_item opinion_columns expand_opinion profile_prefix profile_span profile_count profile_action header_route quick_load slot hint navigate shortcut turn layout select filename header version field read elements
++  foreach(symbol IN ITEMS embedded_step restore_next soldier_slot soldier_keys soldier_span_187 soldier_path_count soldier_waypoint profile_items profile_item opinion_columns expand_opinion profile_prefix profile_span profile_count profile_action header_route quick_load slot hint navigate shortcut turn layout select filename header version field read elements
+       history_encode history_decode finance_encode finance_decode
+       history_page finance_page ledger_count ledger_last
+       finance_scan finance_sum finance_debits posting cash_pack cash_unpack
+@@ -1158,6 +1159,7 @@
+     target_link_options(p710_native_save_header_tests PRIVATE "LINKER:--wrap=ja2_save_${symbol}")
+   endforeach()
+   add_test(NAME save.embedded_dispatch COMMAND p710_native_save_header_tests --embedded-dispatch)
++  add_test(NAME save.restore_dispatch COMMAND p710_native_save_header_tests --restore-dispatch)
+   add_test(NAME save.soldiers_dispatch COMMAND p710_native_save_header_tests --soldiers-dispatch)
+   add_test(NAME save.soldier_span_dispatch COMMAND p710_native_save_header_tests --soldier-span-dispatch)
+   add_test(NAME save.soldier_paths_dispatch COMMAND p710_native_save_header_tests --soldier-paths-dispatch)

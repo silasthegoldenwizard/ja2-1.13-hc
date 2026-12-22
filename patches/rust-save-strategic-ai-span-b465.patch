@@ -1,0 +1,388 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -85,6 +85,7 @@
+ #include "PreBattle Interface.h"
+ #include "Boxing.h"
+ #include "Strategic AI.h"
++extern INT32 iOrigGarrisonArraySize;
+ #include "Map Screen Interface Map.h"
+ #include "Meanwhile.h"
+ #include "Dialogue Control.h"
+@@ -6967,6 +6968,29 @@
+                     !read(slots) || slots < 0 || slots > MAX_ITEMS_IN_LBE) return false;
+                 for (int k = 0; k < slots; ++k) if (!object(depth + 1, rules)) return false;
+             }
++        }
++        return true;
++    }
++    bool strategicAi(INT32 initial, UINT8 definitions) {
++        static_assert(sizeof(STRATEGIC_STATUS) == 16124);
++        static_assert(sizeof(ARMY_COMPOSITION) == 20 && MAX_ARMY_COMPOSITIONS == 60);
++        static_assert(sizeof(PATROL_GROUP) == 20 && MAX_PATROL_GROUPS == 50);
++        static_assert(sizeof(GARRISON_GROUP) == 14 && MAX_GARRISON_GROUPS == 256 &&
++                      offsetof(GARRISON_GROUP, ubComposition) == 1);
++        INT32 count, patrols;
++        if (!skip(17 + sizeof(STRATEGIC_STATUS)) || !skip(4) || !read(count) ||
++            !read(patrols) || !skip(132) ||
++            count < 0 || patrols < 0 || patrols > MAX_PATROL_GROUPS ||
++            definitions > MAX_ARMY_COMPOSITIONS) return false;
++        if (count < initial || count == 0) count = initial;
++        if (count > MAX_GARRISON_GROUPS) count = MAX_GARRISON_GROUPS;
++        if (count < 1 || !skip(MAX_ARMY_COMPOSITIONS * sizeof(ARMY_COMPOSITION)) ||
++            !skip(MAX_PATROL_GROUPS * sizeof(PATROL_GROUP))) return false;
++        const CHAR8* rows = next;
++        if (!skip(MAX_GARRISON_GROUPS * sizeof(GARRISON_GROUP)) || !skip(patrols + count)) return false;
++        for (int i = 0; i < count; ++i) {
++            if (static_cast<UINT8>(rows[i * sizeof(GARRISON_GROUP) + 1]) >= MAX_ARMY_COMPOSITIONS)
++                return false;
+         }
+         return true;
+     }
+@@ -7235,6 +7259,19 @@
+ }
+ #endif
+ 
++size_t StrategicAiSpan187(const CHAR8* start, size_t remaining) {
++    SaveSpan187 cursor{start, remaining};
++    const auto initial = iOrigGarrisonArraySize;
++    const auto definitions = NUM_ARMY_COMPOSITIONS;
++    const size_t native = cursor.strategicAi(initial, definitions) ? remaining - cursor.left : 0;
++#ifdef P710_RUST_SAVE
++    const auto bytes = ja2_save_strategic_ai_span_187(
++        {reinterpret_cast<const UINT8*>(start), remaining}, initial, definitions);
++    if (bytes == native) return bytes;
++#endif
++    return native;
++}
++
+ size_t ExplosionSpan187(const CHAR8* start, size_t remaining) {
+     SaveSpan187 cursor{start, remaining};
+     const size_t native = cursor.explosions() ? remaining - cursor.left : 0;
+@@ -7352,6 +7389,10 @@
+ }
+ 
+ #if defined(P710_NATIVE_HOST)
++size_t NativeTestStrategicAiSpan187(const CHAR8* start, size_t remaining) {
++    return StrategicAiSpan187(start, remaining);
++}
++
+ size_t NativeTestExplosionSpan187(const CHAR8* start, size_t remaining) {
+     return ExplosionSpan187(start, remaining);
+ }
+@@ -7723,9 +7764,10 @@
+ 			!consume(GeneralSpan187(cursor, remaining)) ||
+ 			!consume(FlightSpan187(cursor, remaining)) ||
+ 			!consume(TurnSpan187(cursor, remaining)) ||
+-			!consume(ExplosionSpan187(cursor, remaining)))
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Invalid save block between soldiers and explosions before teardown"));
++			!consume(ExplosionSpan187(cursor, remaining)) ||
++			!consume(StrategicAiSpan187(cursor, remaining)))
++		{
++			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Invalid save block between soldiers and strategic AI before teardown"));
+ 			saveInput.FreeBuffer();
+ 			return FALSE;
+ 		}
+diff --git a/Strategic/Strategic AI.cpp b/Strategic/Strategic AI.cpp
+--- a/Strategic/Strategic AI.cpp
++++ b/Strategic/Strategic AI.cpp
+@@ -3864,6 +3864,16 @@
+ 	{
+ 		return FALSE;
+ 	}
++	// The old N7 fix rewrites only one row, conditionally, and
++	// some revisions use the table before reaching that fix.
++	for (INT32 row = 0; row < iGarrisonArraySize; ++row)
++	{
++		if (savedGarrisonGroup[row].ubComposition >= MAX_ARMY_COMPOSITIONS)
++		{
++			gfBufferLoadFailed = TRUE;
++			return FALSE;
++		}
++	}
+ 	memcpy(loadedArmyComp, savedArmyComp,
+ 		NUM_ARMY_COMPOSITIONS * sizeof(ARMY_COMPOSITION));
+ 
+diff --git a/Strategic/Creature Spreading.cpp b/Strategic/Creature Spreading.cpp
+--- a/Strategic/Creature Spreading.cpp
++++ b/Strategic/Creature Spreading.cpp
+@@ -2183,6 +2183,31 @@
+ 	}
+ 	else if ( giLairID <= __min(NUMBER_OF_INFECTIBLE_SITES, iNumMinesInfectibleLUA) )
+ 	{
++		// InitLair links the queen and every valid habitat to the loaded
++		// underground list. Check the same sector IDs before creating any node.
++		if (giLairID > MAX_NUMBER_OF_INFECTIBLE_SITES)
++		{
++			gfBufferLoadFailed = TRUE;
++			return FALSE;
++		}
++		const auto& site = gCreaturePlacements[giLairID];
++		auto present = [](INT16 x, INT16 y, UINT8 z) {
++			const UINT8 id = SECTOR(x, y);
++			return FindUnderGroundSector(SECTORX(id), SECTORY(id), z) != nullptr;
++		};
++		if (!present(site.sQueenX, site.sQueenY, site.ubQueenZ))
++		{
++			gfBufferLoadFailed = TRUE;
++			return FALSE;
++		}
++		for (const auto& habitat : site.Habitat)
++		{
++			if (habitat.fValid && !present(habitat.sX, habitat.sY, habitat.ubZ))
++			{
++				gfBufferLoadFailed = TRUE;
++				return FALSE;
++			}
++		}
+ 		InitLair(giLairID);
+ 	}
+ 	else
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -701,6 +701,13 @@
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ add_test(NAME saves.original_strategic_ai_bounds
+   COMMAND p710_native_strategic_ai_save_tests)
++add_test(NAME save.strategic_ai_span_matrix COMMAND p710_native_strategic_ai_save_tests --strategic-ai-span)
++if(P710_RUST_SAVE)
++  add_dependencies(p710_native_strategic_ai_save_tests p710_rust_save_header)
++  target_compile_definitions(p710_native_strategic_ai_save_tests PRIVATE P710_RUST_SAVE)
++  target_link_options(p710_native_strategic_ai_save_tests PRIVATE "LINKER:--wrap=ja2_save_strategic_ai_span_187")
++  add_test(NAME save.strategic_ai_span_dispatch COMMAND p710_native_strategic_ai_save_tests --strategic-ai-span-dispatch)
++endif()
+ add_executable(p710_native_npc_script_save_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_npc_script_save_tests.cpp")
+ target_link_libraries(p710_native_npc_script_save_tests PRIVATE
+diff --git a/tests/native-core/native_strategic_ai_save_tests.cpp b/tests/native-core/native_strategic_ai_save_tests.cpp
+--- a/tests/native-core/native_strategic_ai_save_tests.cpp
++++ b/tests/native-core/native_strategic_ai_save_tests.cpp
+@@ -2,6 +2,10 @@
+ #include "BufferMan.h"
+ #include "MemMan.h"
+ #include "Strategic AI.h"
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++#endif
++#include <cstdio>
+ 
+ #include <cstring>
+ #include <iostream>
+@@ -188,8 +192,214 @@
+ 
+ }
+ 
+-int main() {
++extern size_t NativeTestStrategicAiSpan187(const CHAR8*, size_t);
++#ifdef P710_RUST_SAVE
++namespace {
++const UINT8* strategyData;
++size_t strategyLength, strategyExpected, strategyCalls;
++unsigned strategyFault;
++}
++extern "C" decltype(ja2_save_strategic_ai_span_187) __real_ja2_save_strategic_ai_span_187;
++extern "C" size_t __wrap_ja2_save_strategic_ai_span_187(Ja2SaveBytes input, int32_t initial, uint8_t definitions) {
++    const auto bytes = __real_ja2_save_strategic_ai_span_187(input, initial, definitions);
++    check(initial == iOrigGarrisonArraySize && definitions == NUM_ARMY_COMPOSITIONS,
++          "strategic AI span configuration");
++    check(input.data == strategyData && input.len == strategyLength && bytes == strategyExpected,
++          "strategic AI span arguments and extent");
++    ++strategyCalls;
++    switch (strategyFault) {
++        case 1: return bytes ? 0 : 22070;
++        case 2: return bytes + 1;
++        case 3: return SIZE_MAX;
++        default: return bytes;
++    }
++}
++#endif
++namespace {
++bool strategyRecord;
++void strategyRegion(const Bytes& data, size_t limit, INT32 initial, UINT8 definitions, size_t expected) {
++    iOrigGarrisonArraySize = initial;
++    NUM_ARMY_COMPOSITIONS = definitions;
++    check(limit <= data.size(), "strategic AI span input range");
++#ifdef P710_RUST_SAVE
++    strategyData = reinterpret_cast<const UINT8*>(data.data());
++    strategyLength = limit;
++    strategyExpected = expected;
++    strategyCalls = 0;
++#endif
++    const auto bytes = NativeTestStrategicAiSpan187(reinterpret_cast<const CHAR8*>(data.data()), limit);
++    check(bytes == expected, "strategic AI span extent");
++#ifdef P710_RUST_SAVE
++    check(strategyCalls == 1, "one strategic AI span call");
++    strategyData = nullptr;
++#endif
++    if (strategyRecord) {
++        const UINT32 row[] = {UINT32(limit), UINT32(initial), definitions, UINT32(bytes)};
++        check(std::fwrite(row, 4, 4, stdout) == 4, "strategic AI record");
++    }
++}
++}
++namespace {
++constexpr size_t aiStart = 17 + 16124;
++constexpr size_t garrisonStart = aiStart + 144 + 60 * 20 + 50 * 20;
++constexpr size_t deniedStart = garrisonStart + 256 * 14;
++Bytes strategyFixture(INT32 garrisons, INT32 patrols) {
++    Bytes data(aiStart);
++    data[17 + 16054] = 1; // no VIP sector setup in the isolated reader
++    auto header = strategicHeader(garrisons, patrols, 1234);
++    check(header.size() == 144, "AI header width");
++    data.insert(data.end(), header.begin(), header.end());
++    data.resize(deniedStart + 50 + 256 + 1);
++    for (unsigned i = 0; i < 256; ++i) data[garrisonStart + 14 * i + 1] = i % 60;
++    data.back() = 0xa5;
++    return data;
++}
++void strategySpans() {
++    const auto full = strategyFixture(256, 50);
++    const auto again = [&] { strategyRegion(full, full.size(), 57, 60, 22375); };
++    again();
++    for (size_t cut = 0; cut < 22375; ++cut) {
++        strategyRegion(full, cut, 57, 60, 0);
++        again();
++    }
++    for (INT32 g : {-1, 0, 1, 56, 57, 58, 255, 256, 257, INT32_MAX}) {
++        for (INT32 p : {-1, 0, 1, 49, 50, 51, INT32_MAX}) {
++            auto data = strategyFixture(g, p);
++            for (INT32 initial : {0, 1, 57, 256, 257}) {
++                INT32 slots = g < initial ? initial : g;
++                if (slots > 256) slots = 256;
++                const bool valid = g >= 0 && p >= 0 && p <= 50 && slots > 0;
++                const size_t n = valid ? 22069 + slots + p : 0;
++                strategyRegion(data, data.size(), initial, 1, n);
++                if (valid) {
++                    strategyRegion(data, n - 1, initial, 1, 0);
++                    strategyRegion(data, n, initial, 1, n);
++                }
++                again();
++            }
++        }
++    }
++    for (unsigned definitions : {0, 1, 59, 60, 61, 255}) {
++        strategyRegion(full, full.size(), 57, definitions, definitions > 60 ? 0 : 22375);
++        again();
++    }
++    for (unsigned version : {26, 27, 29, 255}) {
++        for (unsigned slot : {0, 1, 55, 56, 57, 255}) {
++            for (unsigned type : {0, 59, 60, 255}) {
++                auto data = strategyFixture(1, 0);
++                data[aiStart + 38] = version;
++                data[garrisonStart + slot * 14 + 1] = type;
++                const bool bad = slot < 57 && type >= 60;
++                strategyRegion(data, data.size(), 57, 1, bad ? 0 : 22126);
++                again();
++            }
++        }
++    }
++}
++}
++#include "Strategic Mines.h"
++#include "Campaign Types.h"
++#include "Creature Spreading.h"
++extern void DeleteCreatureDirectives();
++namespace {
++void lairTargets() {
++    check(!gpUndergroundSectorInfoHead && gMineStatus.empty(), "empty sector and mine seed");
++    UNDERGROUND_SECTORINFO queen{}, chamber{};
++    queen.ubSectorX = 7; queen.ubSectorY = 3; queen.ubSectorZ = 1;
++    chamber.ubSectorX = 8; chamber.ubSectorY = 4; chamber.ubSectorZ = 2;
++    auto& site = gCreaturePlacements[1];
++    site = {};
++    site.sQueenX = 7; site.sQueenY = 3; site.ubQueenZ = 1;
++    site.Habitat[254] = {8, 4, 2, 4, TRUE};
++    gMineStatus.resize(1);
++    MAX_NUMBER_OF_MINES = NUMBER_OF_INFECTIBLE_SITES = 1;
++    gMineStatus[0].fInfectible = TRUE;
++    auto load = [&](INT32 id, bool ok, bool active) {
++        Bytes data(18);
++        std::memcpy(data.data()+8, &id, 4);
++        data.back() = 0xa5;
++        BufferBounds bounds(data);
++        auto cursor = gpLoadBufferStart;
++        queen.ubNumCreatures = queen.ubCreatureHabitat = chamber.ubCreatureHabitat = 0;
++        check(bool(LoadCreatureDirectives(&cursor, 187)) == ok && bool(gfBufferLoadFailed) != ok &&
++              cursor == gpLoadBufferStart + 17, "lair target result");
++        check(queen.ubNumCreatures == (active ? 1 : 0) && chamber.ubCreatureHabitat == (active ? 4 : 0),
++              "lair publication");
++        DeleteCreatureDirectives();
++    };
++    load(2, true, false);
++    load(-1, true, false);
++    gMineStatus[0].fInfectible = FALSE;
++    load(1, true, false);
++    gMineStatus[0].fInfectible = TRUE;
++    load(1, false, false);
++    gpUndergroundSectorInfoHead = &queen;
++    load(1, false, false);
++    queen.next = &chamber;
++    load(1, true, true);
++    gpUndergroundSectorInfoHead = nullptr;
++    gMineStatus.clear();
++    MAX_NUMBER_OF_MINES = NUMBER_OF_INFECTIBLE_SITES = 0;
++    site = {};
++}
++}
++namespace {
++void rejectInvalidComposition() {
++    // Legacy revisions: exercise every effective row, including those
++    // added by the mod floor, through both the span and the actual reader.
++    auto legacy = strategyFixture(1, 0);
++    for (unsigned revision = 0; revision < 27; ++revision) {
++        legacy[aiStart + 38] = revision;
++        for (unsigned row = 0; row < 256; ++row) {
++            auto& composition = legacy[garrisonStart + row * 14 + 1];
++            composition = row % 2 ? 255 : 60;
++            strategyRegion(legacy, legacy.size(), 256, 60, 0);
++            seedPublishedState();
++            iOrigGarrisonArraySize = 256;
++            BufferBounds bounds(legacy);
++            auto cursor = gpLoadBufferStart + aiStart;
++            check(!LoadStrategicAI(&cursor) && gfBufferLoadFailed &&
++                      cursor == gpLoadBufferStart + deniedStart + 256,
++                  "legacy composition rejected before repair");
++            checkPublishedStateUnchanged("legacy rejection preserves strategic AI");
++            cleanupAfterFailedLoad();
++            composition = row % 60;
++        }
++        strategyRegion(legacy, legacy.size(), 256, 60, deniedStart + 256);
++    }
++    for (int initial : {1, 57, 256}) {
++        auto bytes = strategyFixture(1, 0);
++        bytes[garrisonStart + (initial - 1) * 14 + 1] = 60;
++        seedPublishedState();
++        iOrigGarrisonArraySize = initial;
++        BufferBounds bounds(bytes);
++        auto cursor = gpLoadBufferStart + aiStart;
++        check(!LoadStrategicAI(&cursor) && gfBufferLoadFailed &&
++                  cursor == gpLoadBufferStart + deniedStart + initial,
++              "invalid composition at last effective garrison");
++        checkPublishedStateUnchanged("invalid composition preserves strategic AI");
++        cleanupAfterFailedLoad();
++    }
++}
++}
++
++int main(int argc, char** argv) {
+     try {
++#ifdef P710_RUST_SAVE
++        if (argc == 2 && !std::strcmp(argv[1], "--strategic-ai-span-dispatch")) {
++            for (strategyFault = 1; strategyFault <= 3; ++strategyFault) strategySpans();
++            std::puts("PASS: strategic AI span substitutions and retries");
++            return 0;
++        }
++#endif
++        strategyRecord = argc == 2 && !std::strcmp(argv[1], "--strategic-ai-span-record");
++        if (strategyRecord || (argc == 2 && !std::strcmp(argv[1], "--strategic-ai-span"))) {
++            strategySpans();
++            if (!strategyRecord) { lairTargets(); rejectInvalidComposition(); }
++            if (!strategyRecord) std::puts("PASS: strategic AI span boundaries before teardown");
++            return std::ferror(stdout) ? 1 : 0;
++        }
++
+         rejectOversizedPatrolCount();
+         rejectNegativeCounts();
+         rejectTruncatedHeader();

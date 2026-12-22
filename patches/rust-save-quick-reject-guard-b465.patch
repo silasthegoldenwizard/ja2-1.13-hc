@@ -1,0 +1,24 @@
+diff --git a/Ja2/SaveLoadScreen.cpp b/Ja2/SaveLoadScreen.cpp
+--- a/Ja2/SaveLoadScreen.cpp
++++ b/Ja2/SaveLoadScreen.cpp
+@@ -3084,7 +3084,7 @@
+ {
+ #ifdef P710_RUST_SAVE
+ 	const auto action = ja2_save_quick_load(occupied, tactical);
+-	if (action == 0) return QuickLoadAction::Reject;
++	if (!occupied && action == 0) return QuickLoadAction::Reject;
+ 	if (occupied && action == 1 && !tactical) return QuickLoadAction::Start;
+ 	if (occupied && action == 2 && tactical) return QuickLoadAction::ResumeTimer;
+ #endif
+diff --git a/tests/native-core/native_save_header_tests.cpp b/tests/native-core/native_save_header_tests.cpp
+--- a/tests/native-core/native_save_header_tests.cpp
++++ b/tests/native-core/native_save_header_tests.cpp
+@@ -460,7 +460,7 @@
+             quick = {true, false, 0, NO_SAMPLE, FALSE, FALSE};
+             const BOOLEAN result = DoQuickLoad();
+             quick.active = false;
+-            const bool start = test.valid && !(inject && !test.reply);
++            const bool start = test.valid;
+             check(result == start && quickDecisions == 1 && gbSelectedSaveLocation == (start ? 0 : -1),
+                   "quick substituted decision controls entry");
+             check(quick.actions == (!start ? 0u : test.screen == GAME_SCREEN ? 123u : 23u) &&

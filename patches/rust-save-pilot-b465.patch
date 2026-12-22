@@ -1,0 +1,380 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -6908,6 +6908,7 @@
+ #include "SaveFinalBlocks.inc"
+ #include "SavePostLoadRepairs.inc"
+ #include "SaveWorldRestore.inc"
++#include "SavePilotRepairs.inc"
+ 
+ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ {
+@@ -7850,94 +7851,7 @@
+ 	if (RestoreLoadedWorld(SaveGameHeader.fWorldLoaded, ubSavedGameID, worldFallbacks) == WorldRestore::ExitDialog)
+ 		return TRUE;
+ 
+-	// ATE: if we are within this window where skyridder was foobared, fix!
+-	if ( guiCurrentSaveGameVersion >= 61 && guiCurrentSaveGameVersion <= 65 )
+-	{
+-		SOLDIERTYPE				*pSoldier;
+-		MERCPROFILESTRUCT *pProfile;
+-
+-		if ( !fSkyRiderSetUp )
+-		{
+-			// see if we can find him and remove him if so....
+-			pSoldier = FindSoldierByProfileID( SKYRIDER, FALSE );
+-
+-			if ( pSoldier != NULL )
+-			{
+-				TacticalRemoveSoldier( pSoldier->ubID );
+-			}
+-
+-			// add the pilot at a random location!
+-			pProfile = &(gMercProfiles[ SKYRIDER ]);
+-			switch( Random( 4 ) )
+-			{
+-				case 0:
+-					pProfile->sSectorX = 15;
+-					pProfile->sSectorY = MAP_ROW_B;
+-					pProfile->bSectorZ = 0;
+-					break;
+-				case 1:
+-					pProfile->sSectorX = 14;
+-					pProfile->sSectorY = MAP_ROW_E;
+-					pProfile->bSectorZ = 0;
+-					break;
+-				case 2:
+-					pProfile->sSectorX = 12;
+-					pProfile->sSectorY = MAP_ROW_D;
+-					pProfile->bSectorZ = 0;
+-					break;
+-				case 3:
+-					pProfile->sSectorX = 16;
+-					pProfile->sSectorY = MAP_ROW_C;
+-					pProfile->bSectorZ = 0;
+-					break;
+-			}
+-		}
+-	}
+-	
+-	if ( guiCurrentSaveGameVersion < 73 )
+-	{
+-		if ( guiCurrentSaveGameVersion < 68 )
+-		{
+-			// correct bVehicleUnderRepairID for all mercs
+-			for ( UINT16 ubID = 0; ubID < MAXMERCS; ++ubID )
+-			{
+-				Menptr[ubID].bVehicleUnderRepairID = -1;
+-			}
+-		}
+-
+-		if( LaptopSaveInfo.fMercSiteHasGoneDownYet )
+-			LaptopSaveInfo.fFirstVisitSinceServerWentDown = 2;
+-	}
+-
+-
+-	//Update the MERC merc contract lenght.	Before save version 77 the data was stored in the SOLDIERTYPE, 
+-	//after 77 the data is stored in the profile
+-	if ( guiCurrentSaveGameVersion < 77 )
+-	{
+-		UpdateMercMercContractInfo();
+-	}
+-
+-
+-	if ( guiCurrentSaveGameVersion <= 89 )
+-	{
+-		// ARM: A change was made in version 89 where refuel site availability now also depends on whether the player has
+-		// airspace control over that sector.	To update the settings immediately, must call it here.
+-		UpdateRefuelSiteAvailability();
+-	}
+-
+-	HandleHelicopterOnGroundGraphic();
+-
+-	if( guiCurrentSaveGameVersion < 91 )
+-	{
+-		//update the amount of money that has been paid to speck
+-		CalcAproximateAmountPaidToSpeck();
+-	}
+-
+-	// Flugente: if we load an old savegame, this event has to be added
+-	if ( guiCurrentSaveGameVersion < RAID_EVENTS )
+-	{
+-		AddEveryDayStrategicEvent( EVENT_DAILY_RAID_EVENTS, (7*60), 0 );
+-	}
++	ApplyPilotAndCampaignRepairs();
+ 
+ 	gfLoadedGame = TRUE;
+ 
+diff --git a/Ja2/SavePilotRepairs.inc b/Ja2/SavePilotRepairs.inc
+new file mode 100644
+--- /dev/null
++++ b/Ja2/SavePilotRepairs.inc
+@@ -0,0 +1,84 @@
++// Call only after a normal world restore. Engine callbacks can change the
++// active version, so decide each subsequent repair at its consumption site.
++static UINT8 ApplyPilotAndCampaignRepairs()
++{
++	UINT8 fallbacks = 0;
++#ifdef P710_RUST_SAVE
++	auto select = [&](UINT8 bit, auto proposed, auto expected) {
++		if (proposed == expected) return proposed;
++		fallbacks |= bit;
++		return static_cast<decltype(proposed)>(expected);
++	};
++#endif
++	const UINT32 pilotVersion = guiCurrentSaveGameVersion;
++	const BOOLEAN setUp = pilotVersion >= 61 && pilotVersion <= 65 ? fSkyRiderSetUp : FALSE;
++	bool relocate = pilotVersion >= 61 && pilotVersion <= 65 && !setUp;
++#ifdef P710_RUST_SAVE
++	relocate = select(1, ja2_save_relocate_pilot(pilotVersion, setUp), relocate);
++#endif
++	if (relocate)
++	{
++		SOLDIERTYPE* soldier = FindSoldierByProfileID(SKYRIDER, FALSE);
++		if (soldier) TacticalRemoveSoldier(soldier->ubID);
++
++		auto& profile = gMercProfiles[SKYRIDER];
++		const UINT32 draw = Random(4);
++		UINT16 location = 0;
++		switch (draw)
++		{
++		case 0: location = 15 | (MAP_ROW_B << 8); break;
++		case 1: location = 14 | (MAP_ROW_E << 8); break;
++		case 2: location = 12 | (MAP_ROW_D << 8); break;
++		case 3: location = 16 | (MAP_ROW_C << 8); break;
++		}
++#ifdef P710_RUST_SAVE
++		location = select(2, ja2_save_pilot_location(draw), location);
++#endif
++		if (location)
++		{
++			profile.sSectorX = location & 0xff;
++			profile.sSectorY = location >> 8;
++			profile.bSectorZ = 0;
++		}
++	}
++
++	const UINT32 mercVersion = guiCurrentSaveGameVersion;
++	const BOOLEAN down = mercVersion < 73 ? LaptopSaveInfo.fMercSiteHasGoneDownYet : FALSE;
++	UINT8 repairs = 0;
++	if (mercVersion < 68) repairs |= 1;
++	if (down) repairs |= 2;
++	if (mercVersion < 77) repairs |= 4;
++#ifdef P710_RUST_SAVE
++	repairs = select(4, ja2_save_legacy_mercs(mercVersion, down), repairs);
++#endif
++	if (repairs & 1)
++	{
++		for (UINT16 id = 0; id < MAXMERCS; ++id)
++			Menptr[id].bVehicleUnderRepairID = -1;
++	}
++	if (repairs & 2) LaptopSaveInfo.fFirstVisitSinceServerWentDown = 2;
++	if (repairs & 4) UpdateMercMercContractInfo();
++
++	const UINT32 fuelVersion = guiCurrentSaveGameVersion;
++	bool refuel = fuelVersion <= 89;
++#ifdef P710_RUST_SAVE
++	refuel = select(8, ja2_save_refuel_sites(fuelVersion), refuel);
++#endif
++	if (refuel) UpdateRefuelSiteAvailability();
++	HandleHelicopterOnGroundGraphic();
++
++	const UINT32 paymentsVersion = guiCurrentSaveGameVersion;
++	bool estimate = paymentsVersion < 91;
++#ifdef P710_RUST_SAVE
++	estimate = select(16, ja2_save_speck_payments(paymentsVersion), estimate);
++#endif
++	if (estimate) CalcAproximateAmountPaidToSpeck();
++
++	const UINT32 raidVersion = guiCurrentSaveGameVersion;
++	UINT16 minutes = raidVersion < RAID_EVENTS ? 7 * 60 : UINT16_MAX;
++#ifdef P710_RUST_SAVE
++	minutes = select(32, ja2_save_raid_start(raidVersion), minutes);
++#endif
++	if (minutes != UINT16_MAX) AddEveryDayStrategicEvent(EVENT_DAILY_RAID_EVENTS, minutes, 0);
++	return fallbacks;
++}
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -736,6 +736,24 @@
+     "LINKER:--wrap=ja2_save_restore_visibility"
+     "LINKER:--wrap=ja2_save_pending_teams")
+   add_test(NAME save.world_dispatch COMMAND p710_native_world_save_tests --world-dispatch)
++endif()
++
++add_executable(p710_native_pilot_save_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_pilot_save_tests.cpp")
++target_link_libraries(p710_native_pilot_save_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++add_test(NAME save.pilot_matrix COMMAND p710_native_pilot_save_tests --pilot)
++if(P710_RUST_SAVE)
++  add_dependencies(p710_native_pilot_save_tests p710_rust_save_header)
++  target_compile_definitions(p710_native_pilot_save_tests PRIVATE P710_RUST_SAVE)
++  target_link_options(p710_native_pilot_save_tests PRIVATE
++    "LINKER:--wrap=ja2_save_relocate_pilot"
++    "LINKER:--wrap=ja2_save_pilot_location"
++    "LINKER:--wrap=ja2_save_legacy_mercs"
++    "LINKER:--wrap=ja2_save_refuel_sites"
++    "LINKER:--wrap=ja2_save_speck_payments"
++    "LINKER:--wrap=ja2_save_raid_start")
++  add_test(NAME save.pilot_dispatch COMMAND p710_native_pilot_save_tests --pilot-dispatch)
+ endif()
+ 
+ add_executable(p710_native_final_save_tests
+diff --git a/tests/native-core/native_pilot_save_tests.cpp b/tests/native-core/native_pilot_save_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_pilot_save_tests.cpp
+@@ -0,0 +1,151 @@
++#include "types.h"
++#include "GameVersion.h"
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <vector>
++namespace {
++using Words=std::vector<UINT32>;
++Words actions;
++bool record;
++Words trace;
++unsigned cases,moment,replacement;
++constexpr unsigned MAXMERCS=1284,SKYRIDER=97,EVENT_DAILY_RAID_EVENTS=106;
++constexpr INT16 MAP_ROW_B=2,MAP_ROW_C=3,MAP_ROW_D=4,MAP_ROW_E=5;
++struct SOLDIERTYPE{UINT16 ubID;INT8 bVehicleUnderRepairID;};
++SOLDIERTYPE Menptr[MAXMERCS+1];
++struct MERCPROFILESTRUCT{INT16 sSectorX,sSectorY;INT8 bSectorZ;};
++MERCPROFILESTRUCT gMercProfiles[255];
++struct { BOOLEAN fMercSiteHasGoneDownYet,fFirstVisitSinceServerWentDown; } LaptopSaveInfo;
++UINT32 guiCurrentSaveGameVersion,number;
++BOOLEAN fSkyRiderSetUp,exists,result;
++void check(bool valid,const char* why){
++    if(!valid){std::fprintf(stderr,"FAIL: pilot case %u: %s\n",cases,why);std::exit(1);}
++}
++void emit(const Words& data){
++    if(!record)trace.insert(trace.end(),data.begin(),data.end());
++    if(record && !data.empty())check(std::fwrite(data.data(),4,data.size(),stdout)==data.size(),"record");
++}
++unsigned changed(){
++    unsigned n=0;
++    for(unsigned i=0;i<=MAXMERCS;i++){
++        const auto& m=Menptr[i];check(m.ubID==i,"id");
++        if(i<MAXMERCS && m.bVehicleUnderRepairID==-1)++n;
++        else check(m.bVehicleUnderRepairID==INT8(i%127),"repair");
++    }
++    return n;
++}
++void visit(unsigned k,unsigned arg=0){
++    auto& p=gMercProfiles[97];
++    actions.insert(actions.end(),{k,arg,guiCurrentSaveGameVersion,UINT32(p.sSectorX),UINT32(p.sSectorY),
++        UINT32(p.bSectorZ),LaptopSaveInfo.fFirstVisitSinceServerWentDown,changed()});
++    if(k==moment)guiCurrentSaveGameVersion=replacement;
++}
++SOLDIERTYPE* FindSoldierByProfileID(UINT8 id,BOOLEAN only){check(!only,"filter");visit(1,id);return exists?&Menptr[519]:nullptr;}
++BOOLEAN TacticalRemoveSoldier(UINT16 id){visit(2,id);return result;}
++UINT32 Random(UINT32 limit){visit(3,limit);return number;}
++void UpdateMercMercContractInfo(){visit(4);}
++void UpdateRefuelSiteAvailability(){visit(5);}
++void HandleHelicopterOnGroundGraphic(){visit(6);}
++void CalcAproximateAmountPaidToSpeck(){visit(7);}
++BOOLEAN AddEveryDayStrategicEvent(UINT8 type,UINT32 start,UINT32 parameter){check(type==106 && !parameter,"event");visit(8,start);return result;}
++}
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++namespace {
++unsigned plans,substitute;
++UINT8 rejected;
++template<class T> T propose(unsigned id,T value,UINT32 expected){
++    check(id==plans+1 || (id==3 && plans==1),"order");plans=id;
++    check(value==expected,"Rust decision");
++    if(!substitute)return value;
++    rejected|=1u<<(id-1);
++    if(substitute==1)return value^1u;
++    if(substitute==2)return value^T(-1);
++    return value^(sizeof(T)==1?128u:0x8000u);
++}
++}
++extern "C" UINT8 __real_ja2_save_relocate_pilot(UINT32,UINT8);
++extern "C" UINT8 __wrap_ja2_save_relocate_pilot(UINT32 v,UINT8 setup){
++    check(actions.empty() && v==guiCurrentSaveGameVersion && setup==(v>60 && v<66?fSkyRiderSetUp:0),"setup");
++    return propose(1,__real_ja2_save_relocate_pilot(v,setup),v>60 && v<66 && !setup);
++}
++extern "C" UINT16 __real_ja2_save_pilot_location(UINT32);
++extern "C" UINT16 __wrap_ja2_save_pilot_location(UINT32 draw){
++    check(actions.size()>=8 && actions[actions.size()-8]==3 && draw==number,"draw");
++    const UINT16 targets[]={527,1294,1036,784};
++    return propose(2,__real_ja2_save_pilot_location(draw),draw<4?targets[draw]:0);
++}
++extern "C" UINT8 __real_ja2_save_legacy_mercs(UINT32,UINT8);
++extern "C" UINT8 __wrap_ja2_save_legacy_mercs(UINT32 v,UINT8 down){
++    check(v==guiCurrentSaveGameVersion && down==(v<=72?LaptopSaveInfo.fMercSiteHasGoneDownYet:0),"site");
++    check((plans==2)==(!actions.empty()),"conditional draw");
++    return propose(3,__real_ja2_save_legacy_mercs(v,down),(v<=67?1:0)+(down?2:0)+(v<=76?4:0));
++}
++extern "C" UINT8 __real_ja2_save_refuel_sites(UINT32);
++extern "C" UINT8 __wrap_ja2_save_refuel_sites(UINT32 v){
++    check(v==guiCurrentSaveGameVersion,"refuel version");return propose(4,__real_ja2_save_refuel_sites(v),v<90);
++}
++extern "C" UINT8 __real_ja2_save_speck_payments(UINT32);
++extern "C" UINT8 __wrap_ja2_save_speck_payments(UINT32 v){
++    check(v==guiCurrentSaveGameVersion && actions.size()>=8 && actions[actions.size()-8]==6,"helicopter");
++    return propose(5,__real_ja2_save_speck_payments(v),v<=90);
++}
++extern "C" UINT16 __real_ja2_save_raid_start(UINT32);
++extern "C" UINT16 __wrap_ja2_save_raid_start(UINT32 v){
++    check(v==guiCurrentSaveGameVersion,"raid version");return propose(6,__real_ja2_save_raid_start(v),v<=177?420:65535);
++}
++#endif
++namespace {
++#include "SavePilotRepairs.inc"
++void isolated(){
++#ifdef P710_RUST_SAVE
++    plans=rejected=0;
++#endif
++    const auto mask=ApplyPilotAndCampaignRepairs();
++#ifdef P710_RUST_SAVE
++    check(plans==6,"plan count");
++    check(mask==rejected,"selected adapter branches");
++#else
++    check(!mask,"native selection");
++#endif
++}
++void run(UINT32 v,BOOLEAN setup,BOOLEAN found,UINT32 draw,BOOLEAN down,UINT32 at=0,UINT32 to=0,BOOLEAN rc=0){
++    ++cases;actions.clear();moment=at;replacement=to;result=rc;
++    guiCurrentSaveGameVersion=v;fSkyRiderSetUp=setup;exists=found;number=draw;
++    LaptopSaveInfo={down,7};auto& p=gMercProfiles[97];p={9,1,2};
++    for(UINT16 i=0;i<=MAXMERCS;i++)Menptr[i]={i,INT8(i%127)};
++    isolated();
++    emit({v,setup,found,draw,down,at,to,rc,guiCurrentSaveGameVersion,UINT32(p.sSectorX),UINT32(p.sSectorY),
++          UINT32(p.bSectorZ),LaptopSaveInfo.fFirstVisitSinceServerWentDown,changed(),UINT32(actions.size())});
++    emit(actions);
++}
++void matrix(){
++    trace.clear();cases=0;
++    for(unsigned v=0;v<=188;v++)for(auto setup:{0,1})run(v==188?UINT32_MAX:v,setup,1,1,1);
++    const UINT32 draws[]={0,1,2,3,4,UINT32_MAX};
++    for(auto v:{60,61,65,66})for(auto setup:{0,2,255})for(auto found:{0,2})for(auto draw:draws)run(v,setup,found,draw,0);
++    const UINT32 versions[]={0,61,68,73,77,90,91,178,UINT32_MAX},later[]={0,68,77,90,178,UINT32_MAX};
++    for(unsigned at=1;at<=8;at++)for(auto v:versions)for(auto to:later)run(v,0,1,3,255,at,to,1);
++    // These are modern/invalid inputs whose low 16 bits would trigger repairs.
++    run(0x1003d,0,1,1,1);
++    run(61,0,1,0x10000,1);
++}
++}
++int main(int argc,char** argv){
++#ifdef P710_RUST_SAVE
++    if(argc==2 && !std::strcmp(argv[1],"--pilot-dispatch")){
++        matrix();const auto reference=trace;
++        for(unsigned bad=1;bad<=3;bad++){
++            substitute=bad;matrix();check(trace==reference,"substitution trace");
++            substitute=0;matrix();check(trace==reference,"follow-up trace");
++        }
++        std::puts("PASS: pilot substitutions and clean follow-ups");
++        return 0;
++    }
++#endif
++    record=argc==2 && !std::strcmp(argv[1],"--pilot-record");
++    if(!record && (argc!=2 || std::strcmp(argv[1],"--pilot")))return 2;
++    matrix();if(!record)std::printf("PASS: %u pilot sequences\n",cases);
++    return std::ferror(stdout)?1:0;
++}

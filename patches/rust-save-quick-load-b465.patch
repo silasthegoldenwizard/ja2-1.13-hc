@@ -1,0 +1,258 @@
+diff --git a/Ja2/SaveLoadScreen.cpp b/Ja2/SaveLoadScreen.cpp
+--- a/Ja2/SaveLoadScreen.cpp
++++ b/Ja2/SaveLoadScreen.cpp
+@@ -3077,23 +3077,30 @@
+ 	return( TRUE );
+ }
+ 
++namespace {
++enum class QuickLoadAction : UINT32 { Reject, Start, ResumeTimer };
++
++QuickLoadAction BeginQuickLoad(BOOLEAN occupied, bool tactical)
++{
++#ifdef P710_RUST_SAVE
++	const auto action = ja2_save_quick_load(occupied, tactical);
++	if (action == 0) return QuickLoadAction::Reject;
++	if (occupied && action == 1 && !tactical) return QuickLoadAction::Start;
++	if (occupied && action == 2 && tactical) return QuickLoadAction::ResumeTimer;
++#endif
++	if (!occupied) return QuickLoadAction::Reject;
++	return tactical ? QuickLoadAction::ResumeTimer : QuickLoadAction::Start;
++}
++}
++
+ BOOLEAN DoQuickLoad()
+ {
+-	//Build the save game array
+ 	InitSaveGameArray();
+-
+-	//if there is no save in the quick save slot
+-	if( !gbSaveGameArray[ 0 ] )
+-		return( FALSE );
+-
+-	//Set the selection to be the quick save slot
++	const auto action = BeginQuickLoad(gbSaveGameArray[0], guiCurrentScreen == GAME_SCREEN);
++	if (action == QuickLoadAction::Reject) return FALSE;
++
+ 	gbSelectedSaveLocation = 0;
+-
+-	//if the game is paused, and we are in tactical, unpause
+-	if( guiCurrentScreen == GAME_SCREEN )
+-	{
+-		PauseTime( FALSE );
+-	}
++	if (action == QuickLoadAction::ResumeTimer) PauseTime(FALSE);
+ 
+ 	// Remove sound
+ 	if (uiSoundSample != NO_SAMPLE)
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -722,6 +722,11 @@
+ target_link_libraries(p710_native_save_header_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ add_test(NAME saves.original_header_boundaries COMMAND p710_native_save_header_tests)
++target_link_options(p710_native_save_header_tests PRIVATE
++  "LINKER:--wrap=_Z9PauseTimeh"
++  "LINKER:--wrap=_Z9SoundStopj"
++  "LINKER:--wrap=_Z16FadeOutNextFramev")
++add_test(NAME save.quick_load_matrix COMMAND p710_native_save_header_tests --quick-load)
+ add_test(NAME save.hint_matrix COMMAND p710_native_save_header_tests --hints)
+ add_test(NAME save.navigation_matrix COMMAND p710_native_save_header_tests --navigation)
+ target_link_options(p710_native_save_header_tests PRIVATE "LINKER:--wrap=DequeueSpecificEvent")
+@@ -742,13 +747,14 @@
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_save_header_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_save_header_tests PRIVATE P710_RUST_SAVE)
+-  foreach(symbol IN ITEMS slot hint navigate shortcut turn layout select filename header version field read elements
++  foreach(symbol IN ITEMS quick_load slot hint navigate shortcut turn layout select filename header version field read elements
+       history_encode history_decode finance_encode finance_decode
+       history_page finance_page ledger_count ledger_last
+       finance_scan finance_sum finance_debits posting cash_pack cash_unpack
+       dossier_encode dossier_decode dossier_unread)
+     target_link_options(p710_native_save_header_tests PRIVATE "LINKER:--wrap=ja2_save_${symbol}")
+   endforeach()
++  add_test(NAME save.quick_load_dispatch COMMAND p710_native_save_header_tests --quick-load-dispatch)
+   add_test(NAME save.hint_dispatch COMMAND p710_native_save_header_tests --hints-dispatch)
+   add_test(NAME save.navigation_dispatch COMMAND p710_native_save_header_tests --navigation-dispatch)
+   add_test(NAME save.shortcut_dispatch COMMAND p710_native_save_header_tests --shortcut-dispatch)
+diff --git a/tests/native-core/native_save_header_tests.cpp b/tests/native-core/native_save_header_tests.cpp
+--- a/tests/native-core/native_save_header_tests.cpp
++++ b/tests/native-core/native_save_header_tests.cpp
+@@ -124,6 +124,10 @@
+ extern MOUSE_REGION gSelectedSaveRegion[];
+ extern NativeFileDateTime gstSaveGameCreationTimeArray[];
+ extern bool gSaveGameModificationTimeValid[];
++#include "Fade Screen.h"
++#include "soundman.h"
++extern BOOLEAN gfStartedFadingOut, gfDoingQuickLoad;
++extern UINT32 guiCurrentScreen, uiSoundSample;
+ namespace fs = std::filesystem;
+ namespace {
+ unsigned checks = 0;
+@@ -382,6 +386,143 @@
+     return hint;
+ }
+ #endif
++
++struct QuickCalls {
++    bool active, replaceSound;
++    unsigned actions;
++    UINT32 sample;
++    BOOLEAN started, doing;
++};
++QuickCalls quick;
++void quickStep(unsigned action) {
++    check(!gbSelectedSaveLocation && gbSaveGameArray[0], "quick selection before actions");
++    check(gfStartedFadingOut == quick.started && gfDoingQuickLoad == quick.doing,
++          "quick flags not set until fade queued");
++    check(gFadeOutDoneCallback == (action == 3 ? DoneFadeOutForSaveLoadScreen : nullptr),
++          "quick fade callback installed at queue");
++    quick.actions = quick.actions * 10 + action;
++}
++extern "C" void __real__Z9PauseTimeh(BOOLEAN);
++extern "C" void __wrap__Z9PauseTimeh(BOOLEAN paused) {
++    if (!quick.active) return __real__Z9PauseTimeh(paused);
++    check(!paused, "quick clears tactical timer pause");
++    quickStep(1);
++    if (quick.replaceSound) uiSoundSample = uiSoundSample == NO_SAMPLE ? 7u : NO_SAMPLE;
++}
++extern "C" BOOLEAN __real__Z9SoundStopj(UINT32);
++extern "C" BOOLEAN __wrap__Z9SoundStopj(UINT32 sample) {
++    if (!quick.active) return __real__Z9SoundStopj(sample);
++    quickStep(2);
++    quick.sample = sample;
++    return FALSE;
++}
++extern "C" void __real__Z16FadeOutNextFramev();
++extern "C" void __wrap__Z16FadeOutNextFramev() {
++    if (!quick.active) return __real__Z16FadeOutNextFramev();
++    quickStep(3);
++}
++
++#ifdef P710_RUST_SAVE
++unsigned quickDecisions;
++UINT32 quickOverride = UINT32_MAX;
++bool replaceQuick;
++extern "C" UINT32 __real_ja2_save_quick_load(UINT8, UINT8);
++extern "C" UINT32 __wrap_ja2_save_quick_load(UINT8 occupied, UINT8 tactical) {
++    const auto rc = __real_ja2_save_quick_load(occupied, tactical);
++    if (!quick.active) return rc;
++    if (++quickDecisions != 1 || quick.actions || gbSelectedSaveLocation != -1 ||
++        gbSaveGameArray[253] || occupied != gbSaveGameArray[0] ||
++        tactical != (guiCurrentScreen == GAME_SCREEN))
++        throw std::runtime_error("quick decision after refresh, before actions");
++    if (rc != (occupied ? (tactical ? 2u : 1u) : 0u)) throw std::runtime_error("quick Rust decision");
++    return replaceQuick ? quickOverride : rc;
++}
++void quickDispatch() {
++    const auto good = validHeader();
++    NUM_SLOT = 19;
++    VAL_SLOT_START = 0;
++    struct Case { bool valid; UINT32 screen, reply; };
++    for (Case test : {Case{false, MAP_SCREEN, 1}, Case{false, GAME_SCREEN, 2},
++                      Case{true, MAP_SCREEN, 0}, Case{true, GAME_SCREEN, 0},
++                      Case{true, GAME_SCREEN, 1}, Case{true, MAP_SCREEN, 2},
++                      Case{true, MAP_SCREEN, UINT32_MAX}, Case{true, GAME_SCREEN, UINT32_MAX}}) {
++        writeFixture(0, &good, sizeof good - !test.valid);
++        guiCurrentScreen = test.screen;
++        quickOverride = test.reply;
++        for (bool inject : {true, false}) {
++            replaceQuick = inject;
++            gbSaveGameArray[253] = 2;
++            gbSelectedSaveLocation = -1;
++            uiSoundSample = 3;
++            gFadeOutDoneCallback = nullptr;
++            gfStartedFadingOut = gfDoingQuickLoad = FALSE;
++            quickDecisions = 0;
++            quick = {true, false, 0, NO_SAMPLE, FALSE, FALSE};
++            const BOOLEAN result = DoQuickLoad();
++            quick.active = false;
++            const bool start = test.valid && !(inject && !test.reply);
++            check(result == start && quickDecisions == 1 && gbSelectedSaveLocation == (start ? 0 : -1),
++                  "quick substituted decision controls entry");
++            check(quick.actions == (!start ? 0u : test.screen == GAME_SCREEN ? 123u : 23u) &&
++                  gfDoingQuickLoad == start && gfStartedFadingOut == start &&
++                  gFadeOutDoneCallback == (start ? DoneFadeOutForSaveLoadScreen : nullptr),
++                  "quick substituted decision keeps timer, sound and fade order");
++        }
++    }
++}
++#endif
++
++void quickMatrix() {
++    const auto good = validHeader();
++    auto bad = good;
++    std::memset(bad.zGameVersionNumber, 'x', sizeof bad.zGameVersionNumber);
++    writeFixture(19, &good, sizeof good);
++    for (unsigned kind : {0u, 1u, 2u, 3u}) {
++        if (kind) writeFixture(0, kind == 2 ? &bad : &good, sizeof good - (kind == 1));
++        for (unsigned width : {11u, 19u}) {
++            for (unsigned start : {0u, 19u})
++            for (UINT32 screen : {0u, UINT32(GAME_SCREEN), UINT32(MAP_SCREEN), 261u, 65541u, UINT32_MAX})
++            for (UINT32 sample : {0u, 3u, UINT32_MAX - 1, UINT32_MAX})
++            for (bool change : {false, true})
++            for (BOOLEAN old : {BOOLEAN(0), BOOLEAN(2)}) {
++                NUM_SLOT = width;
++                VAL_SLOT_START = start;
++                gbSaveGameArray[0] = kind == 3 && !start ? 0 : 2;
++                gbSaveGameArray[19] = 0;
++                gbSaveGameArray[253] = 2;
++                gbSelectedSaveLocation = -1;
++                guiCurrentScreen = screen;
++                uiSoundSample = sample;
++                gFadeOutDoneCallback = nullptr;
++                gfStartedFadingOut = old;
++                gfDoingQuickLoad = !old;
++                quick = {true, change, 0, NO_SAMPLE, old, BOOLEAN(!old)};
++#ifdef P710_RUST_SAVE
++                quickDecisions = 0;
++#endif
++                const BOOLEAN result = DoQuickLoad();
++#ifdef P710_RUST_SAVE
++                if (quickDecisions != 1) throw std::runtime_error("quick decision missing");
++#endif
++                quick.active = false;
++                const bool valid = !start && kind == 3;
++                const bool unpause = valid && screen == GAME_SCREEN;
++                const auto sound = unpause && change ? (sample == NO_SAMPLE ? 7u : NO_SAMPLE) : sample;
++                const bool stop = valid && sound != NO_SAMPLE;
++                const unsigned actions = !valid ? 0 : (unpause ? (stop ? 123 : 13) : (stop ? 23 : 3));
++                check(!gbSaveGameArray[253] && gbSaveGameArray[0] == valid &&
++                      gbSaveGameArray[19] == (start == 19), "quick refreshes current page");
++                check(result == valid && gbSelectedSaveLocation == (valid ? 0 : -1), "quick result and selection");
++                check(quick.actions == actions && quick.sample == (stop ? sound : NO_SAMPLE), "quick action sequence");
++                check(gFadeOutDoneCallback == (valid ? DoneFadeOutForSaveLoadScreen : nullptr) &&
++                      gfDoingQuickLoad == (valid ? TRUE : !old) && gfStartedFadingOut == (valid ? TRUE : old),
++                      "quick fade and request flags");
++                record32(kind); record32(width); record32(start); record32(screen); record32(sample);
++                record32(change); record32(old); record32(result); record32(quick.actions); record32(quick.sample);
++            }
++        }
++    }
++}
+ 
+ void hintMatrix(bool dispatch=false) {
+     // Der Testprozess hat keine echte Oberfläche. Die produktive Region besitzt den Text.
+@@ -2657,6 +2798,21 @@
+                 return std::cout ? 0 : 1;
+             }
+ #endif
++#ifdef P710_RUST_SAVE
++            if (argc == 2 && !std::strcmp(argv[1], "--quick-load-dispatch")) {
++                quickDispatch();
++                cleanup();
++                std::cout << "PASS: eight quick load substitutions and clean follow-ups\n";
++                return std::cout ? 0 : 1;
++            }
++#endif
++            recording = argc == 2 && !std::strcmp(argv[1], "--quick-load-record");
++            if (recording || (argc == 2 && !std::strcmp(argv[1], "--quick-load"))) {
++                quickMatrix();
++                cleanup();
++                if (!recording) std::cout << "PASS: " << checks << " quick load checks\n";
++                return std::cout ? 0 : 1;
++            }
+             recording = argc == 2 && !std::strcmp(argv[1], "--hints-record");
+             if (recording || (argc == 2 && !std::strcmp(argv[1], "--hints"))) {
+                 hintMatrix();

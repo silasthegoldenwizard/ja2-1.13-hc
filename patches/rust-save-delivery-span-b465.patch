@@ -1,0 +1,314 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -74,6 +74,7 @@
+ #include "Strategic Town Loyalty.h"
+ #include "Vehicles.h"
+ #include "Merc Contract.h"
++extern std::vector<CONTRACT_NEWAL_LIST_NODE> ContractRenewalList;
+ #include "Bullets.h"
+ #include "Air Raid.h"
+ #include "physics.h"
+@@ -6971,6 +6972,30 @@
+             }
+         }
+         return true;
++    }
++    bool delivery(UINT16 slots, size_t capacity) {
++        constexpr size_t lists = CODE_MAXIMUM_NUMBER_OF_PLAYER_SLOTS;
++        static_assert(MAX_VEHICLES == 10 && sizeof(CONTRACT_NEWAL_LIST_NODE) == 4 && lists == 260 &&
++            sizeof(BOOLEAN) == 1 && NUM_PROFILES == 255 && sizeof(NewBobbyRayOrderStruct) == 824);
++        UINT8 renewals;
++        if (slots > capacity || !skip(MAX_VEHICLES * sizeof(INT8)) ||
++            !skip(slots * sizeof(CONTRACT_NEWAL_LIST_NODE)) || !read(renewals) || renewals > slots) return false;
++        for (size_t i = 0; i < lists; ++i) {
++            BOOLEAN present;
++            if (!read(present)) return false;
++            if (!present) continue;
++            UINT32 count;
++            if (present != TRUE || !read(count) || count == 0 || count > 1000) return false;
++            for (UINT32 j = 0; j < count; ++j) if (!object(1, ObjectRules::Standalone)) return false;
++        }
++        // Even empty lists have a saved owner.
++        for (size_t i = 0; i < lists; ++i) {
++            UINT32 owner;
++            if (!read(owner) || owner >= NUM_PROFILES) return false;
++        }
++        INT32 orders;
++        return read(orders) && orders >= 0 && static_cast<size_t>(orders) <= left / sizeof(NewBobbyRayOrderStruct) &&
++            skip(orders * sizeof(NewBobbyRayOrderStruct));
+     }
+     bool cursorItems() {
+         static_assert(TOTAL_SOLDIERS == 1284 && NUM_WATCHED_LOCS == 3 && NUM_CIV_QUOTES == 1040);
+@@ -7285,6 +7310,19 @@
+ }
+ #endif
+ 
++size_t DeliverySpan187(const CHAR8* start, size_t remaining, UINT16 slots, size_t capacity) {
++    SaveSpan187 cursor{start, remaining};
++    const size_t native = cursor.delivery(slots, capacity) ? remaining - cursor.left : 0;
++#ifdef P710_RUST_SAVE
++    UINT8 classes[MAXITEMS];
++    SaveItemClasses187(classes);
++    const auto bytes = ja2_save_delivery_span_187(
++        {reinterpret_cast<const UINT8*>(start), remaining}, {classes, sizeof(classes)}, slots, capacity);
++    if (bytes == native) return bytes;
++#endif
++    return native;
++}
++
+ size_t BackupSpan187(const CHAR8* start, size_t remaining, BOOLEAN retry) {
+     SaveSpan187 cursor{start, remaining};
+     const size_t native = cursor.backup(retry) ? remaining - cursor.left : 0;
+@@ -7439,6 +7477,10 @@
+ }
+ 
+ #if defined(P710_NATIVE_HOST)
++size_t NativeTestDeliverySpan187(const CHAR8* start, size_t remaining, UINT16 slots) {
++    return DeliverySpan187(start, remaining, slots, ContractRenewalList.size());
++}
++
+ size_t NativeTestBackupSpan187(const CHAR8* start, size_t remaining, BOOLEAN retry) {
+     return BackupSpan187(start, remaining, retry);
+ }
+@@ -7825,9 +7867,10 @@
+ 			!consume(ExplosionSpan187(cursor, remaining)) ||
+ 			!consume(StrategicAiSpan187(cursor, remaining)) ||
+ 			!consume(CursorSpan187(cursor, remaining)) ||
+-			!consume(BackupSpan187(cursor, remaining, gfSchedulesHosed)))
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Invalid save block between soldiers and schedules before teardown"));
++			!consume(BackupSpan187(cursor, remaining, gfSchedulesHosed)) ||
++			!consume(DeliverySpan187(cursor, remaining, giMAXIMUM_NUMBER_OF_PLAYER_SLOTS, ContractRenewalList.size())))
++		{
++			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Invalid save block between soldiers and mail orders before teardown"));
+ 			saveInput.FreeBuffer();
+ 			return FALSE;
+ 		}
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1784,6 +1784,13 @@
+   add_test(NAME save.patrol_dispatch COMMAND p710_native_militia_movement_save_tests --patrol-dispatch)
+ endif()
+ add_test(NAME saves.original_leave_item_lifecycle COMMAND p710_native_leave_item_save_tests)
++add_test(NAME save.delivery_span_matrix COMMAND p710_native_leave_item_save_tests --delivery-span)
++if(P710_RUST_SAVE)
++  add_dependencies(p710_native_leave_item_save_tests p710_rust_save_header)
++  target_compile_definitions(p710_native_leave_item_save_tests PRIVATE P710_RUST_SAVE)
++  target_link_options(p710_native_leave_item_save_tests PRIVATE "LINKER:--wrap=ja2_save_delivery_span_187")
++  add_test(NAME save.delivery_span_dispatch COMMAND p710_native_leave_item_save_tests --delivery-span-dispatch)
++endif()
+ add_test(NAME saves.original_item_cursor_lifecycle COMMAND p710_native_item_cursor_save_tests)
+ add_test(NAME save.cursor_span_matrix COMMAND p710_native_item_cursor_save_tests --cursor-span)
+ if(P710_RUST_SAVE)
+diff --git a/tests/native-core/native_leave_item_save_tests.cpp b/tests/native-core/native_leave_item_save_tests.cpp
+--- a/tests/native-core/native_leave_item_save_tests.cpp
++++ b/tests/native-core/native_leave_item_save_tests.cpp
+@@ -166,8 +166,206 @@
+ }
+ }
+ 
++#include "Merc Contract.h"
++#include "BobbyRMailOrder.h"
++#include "Vehicles.h"
++#include "Items.h"
++#include <cstdio>
++#include <cstdlib>
++extern std::vector<CONTRACT_NEWAL_LIST_NODE> ContractRenewalList;
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++#endif
++extern size_t NativeTestDeliverySpan187(const CHAR8*, size_t, UINT16);
++#ifdef P710_RUST_SAVE
++namespace {
++const UINT8* spanData;
++size_t spanLength, spanExpected, spanCalls;
++unsigned spanFault;
++UINT16 expectedSlots;
++UINT8 spanClasses[MAXITEMS];
++}
++extern "C" decltype(ja2_save_delivery_span_187) __real_ja2_save_delivery_span_187;
++extern "C" size_t __wrap_ja2_save_delivery_span_187(Ja2SaveBytes input, Ja2SaveBytes flags, UINT16 slots, size_t capacity) {
++    const auto bytes = __real_ja2_save_delivery_span_187(input, flags, slots, capacity);
++    check(slots == expectedSlots && capacity == ContractRenewalList.size(), "delivery table size");
++    check(flags.data && flags.len == MAXITEMS && !std::memcmp(flags.data, spanClasses, MAXITEMS),
++          "delivery class view");
++    check(input.data == spanData && input.len == spanLength && bytes == spanExpected,
++          "delivery span arguments and extent");
++    ++spanCalls;
++    switch (spanFault) {
++        case 1: return bytes ? 0 : 1315;
++        case 2: return bytes + 1;
++        case 3: return SIZE_MAX;
++        default: return bytes;
++    }
++}
++#endif
++namespace {
++bool record;
++void region(const Bytes& data, size_t limit, UINT16 slots, size_t expected) {
++    check(limit <= data.size(), "delivery span input range");
++#ifdef P710_RUST_SAVE
++    spanData = reinterpret_cast<const UINT8*>(data.data());
++    spanLength = limit;
++    expectedSlots = slots;
++    spanExpected = expected;
++    spanCalls = 0;
++#endif
++    const auto bytes = NativeTestDeliverySpan187(reinterpret_cast<const CHAR8*>(data.data()), limit, slots);
++    check(bytes == expected, "delivery span extent");
++#ifdef P710_RUST_SAVE
++    check(spanCalls == 1, "one delivery span call");
++    spanData = nullptr;
++#endif
++    if (failures) std::exit(1);
++    if (record) {
++        const UINT32 triple[] = {UINT32(limit), slots, UINT32(bytes)};
++        check(std::fwrite(triple, 4, 3, stdout) == 3, "delivery record");
++    }
++}
++}
++namespace {
++constexpr unsigned deliverySlots = CODE_MAXIMUM_NUMBER_OF_PLAYER_SLOTS;
++constexpr size_t orderBytes = 824;
++static_assert(deliverySlots == 260 && MAX_VEHICLES == 10 && sizeof(CONTRACT_NEWAL_LIST_NODE) == 4 &&
++              sizeof(NewBobbyRayOrderStruct) == orderBytes);
++size_t leaveOffset(unsigned slots) { return 11 + 4 * slots; }
++Bytes deliveryFixture(unsigned slots, unsigned orders) {
++    Bytes data(leaveOffset(slots));
++    for (size_t i = 0; i + 1 < data.size(); ++i) data[i] = UINT8(70 + 37 * i);
++    data.back() = UINT8(slots);
++    const auto empty = table();
++    data.insert(data.end(), empty.begin(), empty.end());
++    append(data, INT32(orders));
++    for (size_t i = 0; i < orders * orderBytes; ++i) data.push_back(UINT8(i + 23));
++    return data;
++}
++template<class T> void put(Bytes& bytes, size_t at, T value) {
++    check(at + sizeof(value) <= bytes.size(), "delivery fixture offset");
++    std::memcpy(bytes.data() + at, &value, sizeof(value));
++}
++Bytes deliveryBag() {
++    Bytes b(207);
++    const size_t bag = 0, gun = bag + 85, trigger = gun + 61;
++    for (auto off : {bag, gun, trigger}) {
++        b[off+2] = 1;
++        put(b, off+5, 1);
++    }
++    put(b, bag, UINT16(1));
++    b[bag+11] = 255;
++    put(b, bag+73, 72);
++    put(b, bag+81, 1);
++    put(b, gun, UINT16(16000));
++    put(b, gun+15, UINT16(16000));
++    put(b, gun+57, 1);
++    put(b, trigger, UINT16(234));
++    put(b, trigger+13, UINT16(16000));
++    b[trigger+19] = 3;
++    return b;
++}
++void setupDeliverySpan() {
++    guiCurrentSaveGameVersion = 187;
++    Item[1].usItemClass = IC_LBEGEAR;
++    Item[16000].usItemClass = IC_GUN;
++    gMAXITEMS_READ = 15;
++#ifdef P710_RUST_SAVE
++    for (unsigned i = 0; i < MAXITEMS; ++i) {
++        const auto type = Item[i].usItemClass;
++        spanClasses[i] = unsigned(type == IC_LBEGEAR) + 2 * bool(type & (IC_GUN | IC_LAUNCHER));
++    }
++#endif
++}
++void occupied(Bytes& data, size_t at, const Bytes& items, UINT32 count) {
++    data.at(at) = 1;
++    Bytes extra;
++    append(extra, count);
++    extra.insert(extra.end(), items.begin(), items.end());
++    data.insert(data.begin()+at+1, extra.begin(), extra.end());
++}
++void deliveryMatrix() {
++    setupDeliverySpan();
++    const auto empty = deliveryFixture(deliverySlots, 0);
++    const auto again = [&] { region(empty, empty.size(), deliverySlots, empty.size()); };
++    again();
++    const size_t first = leaveOffset(deliverySlots), last = first + deliverySlots - 1;
++    auto full = deliveryFixture(deliverySlots, 2);
++    const auto bag = deliveryBag();
++    occupied(full, last, bag, 1);
++    Bytes pair(18);
++    occupied(full, first, pair, 2);
++    for (size_t cut = 0; cut < full.size(); ++cut) {
++        region(full, cut, deliverySlots, 0);
++        again();
++    }
++    region(full, full.size(), deliverySlots, full.size());
++    full.push_back(1);
++    region(full, full.size(), deliverySlots, full.size()-1);
++    for (unsigned slots = 0; slots <= deliverySlots; ++slots) {
++        auto data = deliveryFixture(slots, 0);
++        for (unsigned n : {0u, slots, slots+1, 255u}) {
++            data[leaveOffset(slots)-1] = UINT8(n);
++            region(data, data.size(), UINT16(slots), UINT8(n) <= slots ? data.size() : 0);
++        }
++    }
++    for (unsigned slots : {261u, 65535u}) region(empty, empty.size(), UINT16(slots), 0);
++    for (auto at : {first, last}) {
++        for (unsigned flag = 0; flag <= 255; ++flag) {
++            auto data = empty;
++            if (flag == 1) occupied(data, at, bag, 1);
++            else data[at] = UINT8(flag);
++            region(data, data.size(), deliverySlots, flag < 2 ? data.size() : 0);
++        }
++        for (UINT32 count : {0u, 1u, 999u, 1000u, 1001u, UINT32_MAX}) {
++            auto data = empty;
++            occupied(data, at, Bytes(count <= 1001 ? 9 * count : 0), count);
++            region(data, data.size(), deliverySlots, count && count <= 1000 ? data.size() : 0);
++        }
++        for (size_t offset : {0u, 85u, 100u, 146u, 159u}) {
++            auto data = empty, bad = bag;
++            put(bad, offset, UINT16(16001));
++            occupied(data, at, bad, 1);
++            region(data, data.size(), deliverySlots, 0);
++        }
++        for (size_t offset : {5u, 57u, 73u, 81u, 90u, 142u, 151u, 203u}) {
++            auto data = empty, bad = bag;
++            put(bad, offset, INT32(-1));
++            occupied(data, at, bad, 1);
++            region(data, data.size(), deliverySlots, 0);
++        }
++    }
++    for (unsigned i = 0; i < deliverySlots; ++i) {
++        for (auto owner : {0u, 200u, 254u, 255u, UINT32_MAX}) {
++            auto data = empty;
++            put(data, first + deliverySlots + 4*i, owner);
++            region(data, data.size(), deliverySlots, owner < NUM_PROFILES ? data.size() : 0);
++        }
++    }
++    for (INT32 count : {INT32_MIN, -1, 0, 1, 2, 3, 65536, INT32_MAX}) {
++        auto data = deliveryFixture(deliverySlots, 2);
++        put(data, empty.size()-4, count);
++        region(data, data.size(), deliverySlots, count>=0 && count<=2 ? empty.size()+orderBytes*count : 0);
++    }
++    again();
++}
++}
++
+ int main(int argc, char** argv)
+ {
++#ifdef P710_RUST_SAVE
++    if (argc == 2 && !std::strcmp(argv[1], "--delivery-span-dispatch")) {
++        for (spanFault = 1; spanFault <= 3; ++spanFault) deliveryMatrix();
++        std::puts("PASS: delivery span substitutions and retries");
++        return 0;
++    }
++#endif
++    record = argc == 2 && !std::strcmp(argv[1], "--delivery-span-record");
++    if (record || (argc == 2 && !std::strcmp(argv[1], "--delivery-span"))) {
++        deliveryMatrix();
++        if (!record) std::puts("PASS: delivery span boundaries before teardown");
++        return std::ferror(stdout) ? 1 : 0;
++    }
+     guiCurrentSaveGameVersion = SAVE_GAME_VERSION;
+     InitLeaveList();
+ 

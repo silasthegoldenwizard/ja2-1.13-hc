@@ -1,0 +1,342 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -6771,6 +6771,34 @@
+ #endif
+ }
+ 
++static INT32 SaveFixedSpan(UINT32 version)
++{
++    constexpr INT32 oldTacticalTailBytes =
++        sizeof(gTacticalStatus.ubLastRequesterSurgeryTargetID) +
++        sizeof(gTacticalStatus.ubInterruptPending) +
++        sizeof(gTacticalStatus.ubDisablePlayerInterrupts);
++    constexpr INT32 sectorBytes =
++        sizeof(gWorldSectorX) + sizeof(gWorldSectorY) + sizeof(gbWorldSectorZ);
++    constexpr INT32 modern = sizeof(TacticalStatusType) + sectorBytes + GAME_CLOCK_WIRE_BYTES;
++    static_assert(BUGFIX_NPC_DATA_FOR_BIG_MAPS == 110 && oldTacticalTailBytes == 4);
++    const INT32 expected = modern - (version < BUGFIX_NPC_DATA_FOR_BIG_MAPS ? oldTacticalTailBytes : 0);
++#ifdef P710_RUST_SAVE
++    const auto span = ja2_save_fixed_span(version, sizeof(TacticalStatusType),
++        sectorBytes, GAME_CLOCK_WIRE_BYTES);
++    // A valid width for the other version would shift every following reader.
++    return span == expected ? span : 0;
++#else
++    return expected;
++#endif
++}
++
++#if defined(P710_NATIVE_HOST)
++INT32 NativeTestSaveFixedSpan(UINT32 version)
++{
++    return SaveFixedSpan(version);
++}
++#endif
++
+ static std::size_t SaveEventSpan(std::size_t available, UINT32 count)
+ {
+ #ifdef P710_RUST_SAVE
+@@ -6961,18 +6989,9 @@
+ 		saveInput.FreeBuffer();
+ 		return(FALSE);
+ 	}
+-	constexpr INT32 oldTacticalTailBytes =
+-		sizeof(gTacticalStatus.ubLastRequesterSurgeryTargetID) +
+-		sizeof(gTacticalStatus.ubInterruptPending) +
+-		sizeof(gTacticalStatus.ubDisablePlayerInterrupts);
+-	static_assert(oldTacticalTailBytes == 4);
+-	constexpr INT32 sectorBytes =
+-		sizeof(gWorldSectorX) + sizeof(gWorldSectorY) + sizeof(gbWorldSectorZ);
+-	const INT32 tacticalBytes = sizeof(TacticalStatusType) + sectorBytes -
+-		(SaveGameHeader.uiSavedGameVersion < BUGFIX_NPC_DATA_FOR_BIG_MAPS
+-			? oldTacticalTailBytes : 0);
+-	if (!ValidateDataInBuffer(validatedBuffer, gpLoadBufferStart,
+-		giLoadBufferSize, tacticalBytes + GAME_CLOCK_WIRE_BYTES))
++	const INT32 fixedSpan = SaveFixedSpan(SaveGameHeader.uiSavedGameVersion);
++	if (!fixedSpan || !ValidateDataInBuffer(validatedBuffer, gpLoadBufferStart,
++		giLoadBufferSize, fixedSpan))
+ 	{
+ 		DebugMsg(TOPIC_JA2, DBG_LEVEL_3,
+ 			String("Loading tactical status and game clock would exceed the save buffer"));
+@@ -7008,7 +7027,7 @@
+ 
+ 	// The fixed-span preflight above already bounds the cursor through the clock.
+ 	// Inspect the event block without advancing the real load cursor or allocating.
+-	const CHAR8* eventBuffer = validatedBuffer + tacticalBytes + GAME_CLOCK_WIRE_BYTES;
++	const CHAR8* eventBuffer = validatedBuffer + fixedSpan;
+ 	const auto eventBytes = static_cast<std::size_t>(giLoadBufferSize - (eventBuffer - gpLoadBufferStart));
+ 	UINT32 eventCount = 0;
+ 	if (eventBytes < sizeof(eventCount))
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -797,6 +797,7 @@
+ add_test(NAME save.input_preflight COMMAND p710_native_save_input_tests --preflight)
+ add_test(NAME save.input_commit COMMAND p710_native_save_input_tests --commit)
+ add_test(NAME save.input_semantic COMMAND p710_native_save_input_tests --semantic)
++add_test(NAME save.input_fixed_span COMMAND p710_native_save_input_tests --fixed-span)
+ add_test(NAME save.input_tactical_span COMMAND p710_native_save_input_tests --tactical-span)
+ add_test(NAME save.input_tactical_reject COMMAND p710_native_save_input_tests --tactical-reject)
+ add_test(NAME save.input_tactical_team_reject COMMAND p710_native_save_input_tests --tactical-team-reject)
+@@ -816,6 +817,7 @@
+     "LINKER:--wrap=ja2_save_input_length"
+     "LINKER:--wrap=ja2_save_read"
+     "LINKER:--wrap=ja2_save_tactical_teams"
++    "LINKER:--wrap=ja2_save_fixed_span"
+     "LINKER:--wrap=ja2_save_event_span"
+     "LINKER:--wrap=ja2_save_laptop_span"
+     "LINKER:--wrap=ja2_save_load_preflight"
+@@ -823,6 +825,7 @@
+   add_test(NAME save.input_dispatch COMMAND p710_native_save_input_tests --dispatch)
+   add_test(NAME save.input_effects COMMAND p710_native_save_input_tests --effects)
+   add_test(NAME save.input_semantic_effects COMMAND p710_native_save_input_tests --semantic-effects)
++  add_test(NAME save.input_fixed_effect COMMAND p710_native_save_input_tests --fixed-effect)
+   add_test(NAME save.input_event_effects COMMAND p710_native_save_input_tests --event-effects)
+   add_test(NAME save.input_laptop_effects COMMAND p710_native_save_input_tests --laptop-effects)
+ endif()
+diff --git a/tests/native-core/native_save_input_tests.cpp b/tests/native-core/native_save_input_tests.cpp
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -24,6 +24,7 @@
+ #include <cstdio>
+ #include <cstring>
+ 
++extern INT32 NativeTestSaveFixedSpan(UINT32);
+ extern std::size_t NativeTestSaveEventSpan(std::size_t,UINT32);
+ extern bool is_networked;
+ extern CHAR8* gpLoadBufferStart;
+@@ -125,6 +126,9 @@
+ unsigned tacticalCalls, tacticalRustCalls, directTacticalRustCalls;
+ unsigned teamRustCalls, laptopRustCalls;
+ bool directTactical;
++unsigned fixedCalls;
++bool fixedEffect, swapFixed;
++UINT32 fixedVersion;
+ unsigned eventSpanCalls, eventEffect;
+ bool eventCases, laptopCases, laptopEffect;
+ constexpr unsigned laptopAbsentCase = 8;
+@@ -188,7 +192,7 @@
+     if (scenario == Scenario::TacticalTeamReject)
+         saved.Team[ENEMY_TEAM].bLastID.i = 25;
+     std::memcpy(output + offset, &saved, bytes);
+-    const auto countOffset = eventOffset - (oldVersion ? sizeof(GAME_OPTIONS) + 4 : 0);
++    const auto countOffset = eventOffset - (oldVersion ? sizeof(GAME_OPTIONS) + (fixedVersion == 110 ? 0 : 4) : 0);
+     if (countOffset <= count && sizeof(UINT32) <= count - countOffset) {
+         const UINT32 events = eventCases ? 1 : 0;
+         std::memcpy(output + countOffset, &events, sizeof(events));
+@@ -473,8 +477,8 @@
+                 scenario == Scenario::TacticalShort110 || scenario == Scenario::TacticalEntry ||
+                 scenario == Scenario::ClockShort109 || scenario == Scenario::ClockShort110 ||
+                 scenario == Scenario::ClockEntry)
+-                emit(Tactical);
+-            if ((scenario == Scenario::Commit && !eventShort) || scenario == Scenario::OldCommit) {
++                if (!swapFixed) emit(Tactical);
++            if ((scenario == Scenario::Commit && !eventShort) || (scenario == Scenario::OldCommit && !swapFixed)) {
+                 emit(1);
+                 expectedOutcome = AtCommit;
+             } else if (scenario == Scenario::TacticalEntry) {
+@@ -495,7 +499,7 @@
+         release();
+     }();
+ 
+-    const bool committed = (scenario == Scenario::Commit && !eventShort) || scenario == Scenario::OldCommit ||
++    const bool committed = (scenario == Scenario::Commit && !eventShort) || (scenario == Scenario::OldCommit && !swapFixed) ||
+         scenario == Scenario::TacticalEntry || scenario == Scenario::ClockEntry;
+     const unsigned expectedWorld = scenario == Scenario::TacticalEntry || scenario == Scenario::ClockEntry
+         ? 12u : (committed ? 1u : 0u);
+@@ -551,24 +555,24 @@
+         scenario == Scenario::TacticalShort110 || scenario == Scenario::TacticalEntry ||
+         scenario == Scenario::ClockShort109 || scenario == Scenario::ClockShort110 ||
+         scenario == Scenario::ClockEntry ? 1u : 0u;
+-    check(tacticalCalls == expectedTactical);
++    check(tacticalCalls == (swapFixed ? 0u : expectedTactical));
+ #ifdef P710_RUST_SAVE
+-    check(tacticalRustCalls == expectedTactical);
++    check(tacticalRustCalls == tacticalCalls && fixedCalls == expectedTactical);
+ #else
+-    check(tacticalRustCalls == 0);
++    check(tacticalRustCalls == 0 && fixedCalls == 0);
+ #endif
+ #ifdef P710_RUST_SAVE
+     const unsigned expectedTeamCalls = scenario == Scenario::ClockEntry ? 2u :
+         (scenario == Scenario::Commit || scenario == Scenario::OldCommit ||
+          scenario == Scenario::TacticalTeamReject || scenario == Scenario::TacticalEntry ? 1u : 0u);
+-    check(teamRustCalls == expectedTeamCalls);
++    check(teamRustCalls == (swapFixed ? 0u : expectedTeamCalls));
+ #else
+     check(teamRustCalls == 0);
+ #endif
+     if (headerPasses) {
+         const LOAD_SAVED_GAME_ATTEMPT attempt = LastLoadAttemptState();
+         UINT32 expectedVersion = MOVED_GENERAL_INFO;
+-        if (scenario == Scenario::Version || scenario == Scenario::OldCommit) expectedVersion = 64;
++        if (scenario == Scenario::Version || scenario == Scenario::OldCommit) expectedVersion = fixedEffect ? fixedVersion : 64;
+         if (scenario == Scenario::TacticalShort109) expectedVersion = 109;
+         if (scenario == Scenario::TacticalShort110) expectedVersion = 110;
+         if (scenario == Scenario::ClockShort109) expectedVersion = 109;
+@@ -609,7 +613,7 @@
+         return value;
+     }
+     if (p.active) {
+-        const bool oldVersion = scenario == Scenario::OldCommit ||
++        const bool oldVersion = (scenario == Scenario::OldCommit && fixedVersion != 110) ||
+             scenario == Scenario::TacticalShort109 || scenario == Scenario::ClockShort109;
+         const int expected = static_cast<int>(sizeof(TacticalStatusType) +
+             2 * sizeof(INT16) + sizeof(INT8) -
+@@ -684,7 +688,7 @@
+               && profile == 1 && cheat == 0);
+     else if (scenario == Scenario::Version || scenario == Scenario::OldCommit)
+         check(inventory == INVENTORY_OLD && attachment == ATTACHMENT_OLD && squad == 6
+-              && version == 64 && resolution == _1024x768 && profile == 1
++              && version == (fixedEffect ? fixedVersion : 64) && resolution == _1024x768 && profile == 1
+               && cheat == (scenario == Scenario::OldCommit));
+     else if (scenario == Scenario::TacticalShort109 || scenario == Scenario::TacticalShort110 ||
+              scenario == Scenario::ClockShort109 || scenario == Scenario::ClockShort110)
+@@ -716,10 +720,30 @@
+     if (semanticMutation) { ++semanticInjections; ++totalSemanticInjections; return (value + 1) % 4; }
+     return value;
+ }
++extern "C" decltype(ja2_save_fixed_span) __real_ja2_save_fixed_span;
++extern "C" decltype(ja2_save_fixed_span) __wrap_ja2_save_fixed_span;
++extern "C" int32_t __wrap_ja2_save_fixed_span(uint32_t version, std::size_t status,
++                                              std::size_t sector, std::size_t clock) {
++    const auto span = __real_ja2_save_fixed_span(version, status, sector, clock);
++    if (!p.active) return span;
++    ++fixedCalls;
++    const UINT32 expected = fixedEffect ? fixedVersion : scenario == Scenario::OldCommit ? 64 :
++        scenario == Scenario::TacticalShort109 || scenario == Scenario::ClockShort109 ? 109 :
++        scenario == Scenario::TacticalShort110 || scenario == Scenario::ClockShort110 ? 110 : MOVED_GENERAL_INFO;
++    check(p.headerReached && gameStatePreserved() && p.world == 0 && !tacticalCalls);
++    check(version == expected && status == sizeof(TacticalStatusType) && sector == 5 && clock == 62);
++    check(span == (expected < 110 ? 819 : 823));
++    return swapFixed ? (span == 819 ? 823 : 819) : span;
++}
+ extern "C" decltype(ja2_save_event_span) __real_ja2_save_event_span;
+ extern "C" decltype(ja2_save_event_span) __wrap_ja2_save_event_span;
+ extern "C" std::size_t __wrap_ja2_save_event_span(std::size_t available, uint32_t count, std::size_t width) {
+     const auto span = __real_ja2_save_event_span(available, count, width);
++    if (fixedEffect) {
++        ++eventSpanCalls;
++        check(p.active && !swapFixed && !p.world && tacticalCalls == 1 && count == 0 && span == 4);
++        check(available == p.logical - headerBytes - (fixedVersion == 109 ? 819 : 823));
++    }
+     if (eventCases) {
+         ++eventSpanCalls;
+         constexpr auto full = sizeof(UINT32) + sizeof(STRATEGICEVENT);
+@@ -781,7 +805,7 @@
+     CHAR8* cursor, CHAR8* start, INT32 total, INT32 size) {
+     if (!p.active)
+         return __real__Z20ValidateDataInBufferPcS_ii(cursor, start, total, size);
+-    const bool oldVersion = scenario == Scenario::OldCommit ||
++    const bool oldVersion = (scenario == Scenario::OldCommit && fixedVersion != 110) ||
+         scenario == Scenario::TacticalShort109 || scenario == Scenario::ClockShort109;
+     const bool optionsInFront = scenario == Scenario::Commit ||
+         scenario == Scenario::TacticalReject || scenario == Scenario::TacticalTeamReject ||
+@@ -1057,11 +1081,11 @@
+             std::memset(destination, 0, headerBytes);
+             auto* header = static_cast<SAVED_GAME_HEADER*>(destination);
+             header->uiSavedGameVersion = scenario == Scenario::Version || scenario == Scenario::OldCommit
+-                ? 64 : (scenario == Scenario::TacticalShort109 || scenario == Scenario::ClockShort109
++                ? (fixedEffect ? fixedVersion : 64) : (scenario == Scenario::TacticalShort109 || scenario == Scenario::ClockShort109
+                     ? 109 : (scenario == Scenario::TacticalShort110 ||
+                         scenario == Scenario::ClockShort110 ? 110 : MOVED_GENERAL_INFO));
+             header->sInitialGameOptions.ubInventorySystem =
+-                scenario == Scenario::TacticalShort109 || scenario == Scenario::TacticalShort110 ||
++                fixedEffect || scenario == Scenario::TacticalShort109 || scenario == Scenario::TacticalShort110 ||
+                 scenario == Scenario::ClockShort109 || scenario == Scenario::ClockShort110
+                     ? INVENTORY_OLD : INVENTORY_NEW;
+             header->sInitialGameOptions.ubAttachmentSystem = ATTACHMENT_OLD;
+@@ -1107,6 +1131,24 @@
+     return ok;
+ }
+ 
++int fixedSpanMatrix(bool record) {
++    unsigned rows = 0;
++    auto sample = [&](UINT32 version) {
++        const INT32 expected = version <= 109 ? 819 : 823;
++        const INT32 span = NativeTestSaveFixedSpan(version);
++        if (span != expected) throw std::runtime_error("tactical and clock span");
++        ++rows;
++        const UINT32 row[] = {version, static_cast<UINT32>(span)};
++        if (record && std::fwrite(row, sizeof(row), 1, stdout) != 1)
++            throw std::runtime_error("fixed span record");
++    };
++    for (UINT32 version = 0; version <= 65535; ++version) sample(version);
++    for (UINT32 version : {65536u, 65645u, 65646u, 0x7fffffffu, 0x80000000u,
++                           0x8000006du, 0x8000006eu, 0xfffffffeu, 0xffffffffu}) sample(version);
++    if (!record) std::printf("input: %u tactical and clock spans\n", rows);
++    return std::ferror(stdout) ? 1 : 0;
++}
++
+ int eventSpanMatrix(bool record) {
+     static_assert(sizeof(UINT32)==4 && sizeof(STRATEGICEVENT)==32);
+     unsigned rows=0;
+@@ -1133,6 +1175,9 @@
+ }
+ 
+ int main(int argc, char** argv) {
++    if (argc == 2 && !std::strcmp(argv[1], "--fixed-span")) return fixedSpanMatrix(false);
++    if (argc == 2 && !std::strcmp(argv[1], "--fixed-span-record")) return fixedSpanMatrix(true);
++    fixedEffect = argc == 2 && !std::strcmp(argv[1], "--fixed-effect");
+     if (argc == 2 && !std::strcmp(argv[1], "--event-span")) return eventSpanMatrix(false);
+     if (argc == 2 && !std::strcmp(argv[1], "--event-span-record")) return eventSpanMatrix(true);
+     const bool eventEffects = argc == 2 && !std::strcmp(argv[1], "--event-effects");
+@@ -1143,7 +1188,7 @@
+     laptopEffect = argc == 2 && !std::strcmp(argv[1], "--laptop-effects");
+     laptopCases = laptopEffect || (argc == 2 && !std::strcmp(argv[1], "--laptop-preflight"));
+     eventCases = eventEffects || laptopCases || (argc == 2 && !std::strcmp(argv[1], "--event-preflight"));
+-    const bool commit = eventCases || (argc == 2 && !std::strcmp(argv[1], "--commit"));
++    const bool commit = fixedEffect || eventCases || (argc == 2 && !std::strcmp(argv[1], "--commit"));
+     const bool semantic = argc == 2 && !std::strcmp(argv[1], "--semantic");
+     const bool semanticEffects = argc == 2 && !std::strcmp(argv[1], "--semantic-effects");
+     const bool tacticalSpan = argc == 2 && !std::strcmp(argv[1], "--tactical-span");
+@@ -1165,7 +1210,7 @@
+         !tacticalShort && !tacticalEntry && !clockShort && !clockEntry &&
+         !invalidSlot && !headerReturns) return 2;
+ #ifndef P710_RUST_SAVE
+-    if (dispatch || effects || semanticEffects || laptopEffect || eventEffects) return 2;
++    if (dispatch || effects || semanticEffects || laptopEffect || eventEffects || fixedEffect) return 2;
+ #endif
+     is_networked = false;
+     pMessageStrings = messages;
+@@ -1213,7 +1258,7 @@
+     constexpr Scenario semanticScenarios[] = {
+         Scenario::Inventory, Scenario::Attachment, Scenario::Version, Scenario::OldCommit
+     };
+-    const unsigned runs = semantic || semanticEffects
++    const unsigned runs = fixedEffect ? 4u : semantic || semanticEffects
+         ? sizeof semanticScenarios / sizeof *semanticScenarios
+         : (eventCases ? (laptopEffect ? 1u : laptopCases ? laptopAbsentCase + 1u : eventEffects ? 4u : 3u) : tacticalShort || clockShort ? 2u :
+             (headerReturns || preflight || commit || tacticalReject || tacticalTeamReject || tacticalEntry || clockEntry
+@@ -1228,6 +1273,13 @@
+                             (tacticalTeamReject ? Scenario::TacticalTeamReject :
+                             (tacticalEntry ? Scenario::TacticalEntry :
+                                 (clockEntry ? Scenario::ClockEntry : Scenario::Ordinary))))))));
++        if (fixedEffect) {
++            // Same complete prefix twice per version, only the first ABI result is changed.
++            scenario = Scenario::OldCommit;
++            fixedVersion = iCase < 2 ? 109 : 110;
++            swapFixed = iCase % 2 == 0;
++        }
++        fixedCalls = 0;
+         eventSpanCalls = 0;
+         eventEffect = eventEffects ? iCase + 1 : 0;
+         laptopCase = laptopEffect ? 7u : iCase;
+@@ -1299,6 +1351,8 @@
+         const unsigned expectedMessageCalls = scenario == Scenario::Inventory ||
+             scenario == Scenario::Attachment || scenario == Scenario::Version ? 1u : 0u;
+         check(preflightCalls == expectedPreflightCalls && messageCalls == expectedMessageCalls);
++        if (fixedEffect)
++            check(eventSpanCalls == (swapFixed ? 0u : 1u) && laptopRustCalls == eventSpanCalls);
+         if (eventCases) {
+             const bool missingCount = !laptopCases && !eventEffects && iCase == 0;
+             check(eventSpanCalls == (missingCount ? 0u : 1u));
+@@ -1356,6 +1410,8 @@
+         std::puts("input: absent laptop and four short blocks rejected before teardown; four exact prefixes accepted");
+     else if (eventCases)
+         std::printf("input: short event count and queue rejected before teardown; real reader consumes complete queue\n");
++    else if (fixedEffect)
++        std::puts("input: crossed tactical spans rejected before validation; retries reach events at 109 and 110");
+     else if (commit)
+         std::printf("input: destructive state starts after valid game options\n");
+     else if (semantic)

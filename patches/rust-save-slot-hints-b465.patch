@@ -1,0 +1,261 @@
+diff --git a/Ja2/SaveLoadScreen.cpp b/Ja2/SaveLoadScreen.cpp
+--- a/Ja2/SaveLoadScreen.cpp
++++ b/Ja2/SaveLoadScreen.cpp
+@@ -479,6 +479,20 @@
+ 		MSYS_AddRegion(&gSelectedSaveRegion[i]);
+ 		MSYS_SetRegionUserData( &gSelectedSaveRegion[ i ], 0, i);
+ 		
++#if defined(P710_RUST_SAVE) && !defined(_WIN32)
++		const auto slot = VAL_SLOT_START + i;
++		const auto hint = ja2_save_hint(PAGE_SLOT, VAL_SLOT_START, i, gfSaveGame,
++			gbSaveGameArray[slot], gSaveGameModificationTimeValid[slot]);
++		switch (hint.kind)
++		{
++		case 0: swprintf(zString, pMessageStrings[MSG_SAVE_QUICKSAVE_SLOT]); break;
++		case 1: swprintf(zString, pMessageStrings[MSG_SAVE_AUTOSAVE_SLOT], hint.number); break;
++		case 2: swprintf(zString, pMessageStrings[MSG_SAVE_AUTOSAVE_ENDTURN_SLOT], hint.number); break;
++		default: swprintf(zString, pMessageStrings[MSG_SAVE_NORMAL_SLOT], hint.number); break;
++		}
++
++		if (hint.show_date)
++#else
+ 		if ( PAGE_SLOT == 0 && i == 0 )
+ 		{			
+ 			swprintf( zString, pMessageStrings[MSG_SAVE_QUICKSAVE_SLOT] );
+@@ -498,6 +512,7 @@
+ 		
+ 		// anv: add modification date
+ 		if( gbSaveGameArray[ VAL_SLOT_START + i ] )
++#endif
+ 		{
+ #if defined(_WIN32)
+ 			swprintf( zString2, L"%04d", gstSaveGameCreationTimeArray[ VAL_SLOT_START + i ].wYear );
+@@ -514,11 +529,15 @@
+ 
+ #else
+ 			const NativeFileDateTime& date = gstSaveGameCreationTimeArray[ VAL_SLOT_START + i ];
++#ifndef P710_RUST_SAVE
+ 			if (gSaveGameModificationTimeValid[ VAL_SLOT_START + i ])
++#endif
+ 			{
+ 				swprintf(zString3, L"%04d/%02d/%02d %02d:%02d ", date.year, date.month, date.day, date.hour, date.minute);
+ 			}
++#ifndef P710_RUST_SAVE
+ 			else zString3[0] = L'\0';
++#endif
+ #endif
+ 			wcscat( zString3, zString );
+ 			wcscpy( zString, zString3 );
+@@ -527,6 +546,9 @@
+ 		wcscpy( zString2,zString );
+ 		SetRegionFastHelpText( &gSelectedSaveRegion[ i ], zString2 );
+ 
++#if defined(P710_RUST_SAVE) && !defined(_WIN32)
++		if (!hint.enabled) MSYS_DisableRegion(&gSelectedSaveRegion[i]);
++#else
+ 		//if we are to Load a game
+ 		if( !gfSaveGame )
+ 		{
+@@ -534,6 +556,7 @@
+ 			if( !gbSaveGameArray[ VAL_SLOT_START + i ] )
+ 				MSYS_DisableRegion( &gSelectedSaveRegion[ i ] );
+ 		}
++#endif
+ 
+ 		usPosY += SLG_GAP_BETWEEN_LOCATIONS;
+ 	}	
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -722,6 +722,7 @@
+ target_link_libraries(p710_native_save_header_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ add_test(NAME saves.original_header_boundaries COMMAND p710_native_save_header_tests)
++add_test(NAME save.hint_matrix COMMAND p710_native_save_header_tests --hints)
+ add_test(NAME save.header_matrix COMMAND p710_native_save_header_tests --headers)
+ add_test(NAME save.buffer_matrix COMMAND p710_native_save_header_tests --buffers)
+ add_test(NAME save.ledger_matrix COMMAND p710_native_save_header_tests --ledger)
+@@ -732,13 +733,14 @@
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_save_header_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_save_header_tests PRIVATE P710_RUST_SAVE)
+-  foreach(symbol IN ITEMS slot filename header version field read elements
++  foreach(symbol IN ITEMS slot hint filename header version field read elements
+       history_encode history_decode finance_encode finance_decode
+       history_page finance_page ledger_count ledger_last
+       finance_scan finance_sum finance_debits posting cash_pack cash_unpack
+       dossier_encode dossier_decode dossier_unread)
+     target_link_options(p710_native_save_header_tests PRIVATE "LINKER:--wrap=ja2_save_${symbol}")
+   endforeach()
++  add_test(NAME save.hint_dispatch COMMAND p710_native_save_header_tests --hints-dispatch)
+   add_test(NAME save.header_dispatch COMMAND p710_native_save_header_tests --headers-dispatch)
+   add_test(NAME save.buffer_dispatch COMMAND p710_native_save_header_tests --buffers-dispatch)
+   add_test(NAME save.ledger_dispatch COMMAND p710_native_save_header_tests --ledger-dispatch)
+diff --git a/tests/native-core/native_save_header_tests.cpp b/tests/native-core/native_save_header_tests.cpp
+--- a/tests/native-core/native_save_header_tests.cpp
++++ b/tests/native-core/native_save_header_tests.cpp
+@@ -96,6 +96,14 @@
+ extern UINT32 guiSaveLoadExitScreen;
+ extern UINT32 SLG_UNSELECTED_SLOT_GRAPHICS_NUMBER;
+ 
++#include "Text.h"
++#include "mousesystem.h"
++extern UINT16 PAGE_SLOT;
++extern void LoadSaveGameOldOrNew();
++extern void InitMSysButtons(BOOLEAN);
++extern MOUSE_REGION gSelectedSaveRegion[];
++extern NativeFileDateTime gstSaveGameCreationTimeArray[];
++extern bool gSaveGameModificationTimeValid[];
+ namespace fs = std::filesystem;
+ namespace {
+ unsigned checks = 0;
+@@ -326,6 +334,126 @@
+ void recordText(const std::string& value) {
+     record64(value.size());
+     for(char ch:value) record32(static_cast<unsigned char>(ch));
++}
++
++#ifdef P710_RUST_SAVE
++static_assert(sizeof(Ja2SaveHint)==16 && alignof(Ja2SaveHint)==4);
++static_assert(offsetof(Ja2SaveHint,kind)==0 && offsetof(Ja2SaveHint,number)==4);
++static_assert(offsetof(Ja2SaveHint,show_date)==8 && offsetof(Ja2SaveHint,enabled)==12);
++
++enum class HintChange { None, Kind, Number, Date, Enabled };
++HintChange hintChange=HintChange::None;
++unsigned hintCalls=0, hintEdits=0;
++extern "C" Ja2SaveHint __real_ja2_save_hint(uint16_t,uint16_t,uint8_t,uint8_t,uint8_t,uint8_t);
++extern "C" Ja2SaveHint __wrap_ja2_save_hint(uint16_t page, uint16_t start, uint8_t row,
++                                          uint8_t saving, uint8_t occupied, uint8_t valid) {
++    auto hint=__real_ja2_save_hint(page,start,row,saving,occupied,valid);
++    ++hintCalls;
++    if (row==1 && hintChange!=HintChange::None) {
++        ++hintEdits;
++        switch (hintChange) {
++        case HintChange::Kind: hint.kind=2; break;
++        case HintChange::Number: hint.number=42; break;
++        case HintChange::Date: hint.show_date=0; break;
++        case HintChange::Enabled: hint.enabled=0; break;
++        case HintChange::None: break;
++        }
++    }
++    return hint;
++}
++#endif
++
++void hintMatrix(bool dispatch=false) {
++    // Der Testprozess hat keine echte Oberfläche. Die produktive Region besitzt den Text.
++    std::array<STR16, MSG_SAVE_NORMAL_SLOT+1> messages{};
++    wchar_t quick[]=L"Schnell Ω", timed[]=L"Zeit %02d", turn[]=L"Ende %d", normal[]=L"Platz 雪 %03d";
++    messages[MSG_SAVE_QUICKSAVE_SLOT]=quick;
++    messages[MSG_SAVE_AUTOSAVE_SLOT]=timed;
++    messages[MSG_SAVE_AUTOSAVE_ENDTURN_SLOT]=turn;
++    messages[MSG_SAVE_NORMAL_SLOT]=normal;
++    struct Restore {
++        STR16* previous=pMessageStrings;
++        ~Restore() { MSYS_Shutdown(); pMessageStrings=previous; }
++    } restore;
++    pMessageStrings=messages.data();
++    const NativeFileDateTime dates[]={{1,1,1,0,9,59,0,0},{2024,2,29,8,7,0,0,0},{9999,12,31,23,59,59,0,0}};
++    const wchar_t* expectedDates[]={L"0001/01/01 00:09 ", L"2024/02/29 08:07 ",L"9999/12/31 23:59 "};
++#ifdef P710_RUST_SAVE
++    if (dispatch) {
++        gGameExternalOptions.fSaveGameSlot=TRUE;
++        LoadSaveGameOldOrNew();
++        PAGE_SLOT=VAL_SLOT_START=0;
++        gfSaveGame=FALSE;
++        gbSaveGameArray[1]=TRUE;
++        gSaveGameModificationTimeValid[1]=true;
++        gstSaveGameCreationTimeArray[1]=dates[1];
++        check(NUM_SLOT==19 && MSYS_Init(),"dispatch setup");
++        bool rebuild=false;
++        for (auto edit : {HintChange::None, HintChange::Kind, HintChange::Number,
++                          HintChange::Date, HintChange::Enabled, HintChange::None}) {
++            hintChange=edit;
++            hintCalls=hintEdits=0;
++            InitMSysButtons(rebuild);
++            rebuild=true;
++            const auto& region=gSelectedSaveRegion[1];
++            std::wstring expected=edit==HintChange::Date ? L"" : expectedDates[1];
++            expected+=edit==HintChange::Kind ? L"Ende 1" : edit==HintChange::Number ? L"Zeit 42" : L"Zeit 01";
++            check(hintCalls==19 && hintEdits==unsigned(edit!=HintChange::None),"hint dispatch count");
++            check(region.FastHelpText && region.FastHelpText==expected,"hint dispatch text");
++            check(bool(region.uiFlags&MSYS_REGION_ENABLED)==(edit!=HintChange::Enabled),"hint dispatch flag");
++        }
++        return;
++    }
++#else
++    (void)dispatch;
++#endif
++    for (unsigned width : {11u,19u}) {
++        gGameExternalOptions.fSaveGameSlot=width==19;
++        LoadSaveGameOldOrNew();
++        check(NUM_SLOT==width && MSYS_Init(),"slot width and mouse initialization");
++        bool rebuild=false;
++        // Blättern benutzt 19; Wiederherstellen benutzt die gewählte Breite.
++        for (unsigned stride : {11u,19u}) {
++            if (stride==11 && width==19) continue;
++            for (unsigned page=0;page<=(stride==11 ? 22u : 12u);++page) {
++                PAGE_SLOT=page;
++                VAL_SLOT_START=page*stride;
++                for (unsigned variant=0;variant<8;++variant) {
++                    gfSaveGame=(variant&4)!=0;
++                    for (unsigned row=0;row<width;++row) {
++                        const unsigned index=VAL_SLOT_START+row;
++                        check(index<NUM_SAVE_GAMES,"valid synthetic slot");
++                        gbSaveGameArray[index]=(variant&1)!=0;
++                        gSaveGameModificationTimeValid[index]=(variant&2)!=0;
++                        gstSaveGameCreationTimeArray[index]=dates[(index+variant)%3];
++                    }
++                    InitMSysButtons(rebuild);
++                    rebuild=true;
++                    for (unsigned row=0;row<width;++row) {
++                        const unsigned index=VAL_SLOT_START+row;
++                        auto& region=gSelectedSaveRegion[row];
++                        const auto* text=region.FastHelpText;
++                        std::wstring expected=(variant&3)==3 ? expectedDates[(index+variant)%3] : L"";
++                        if (!index) expected+=L"Schnell Ω";
++                        else if (index<=5) expected+=L"Zeit 0"+std::to_wstring(index);
++                        else if (index<=7) expected+=index==6 ? L"Ende 0" : L"Ende 1";
++                        else {
++                            const auto number=std::to_wstring(index-7);
++                            expected+=L"Platz 雪 "+std::wstring(3-number.size(), L'0')+number;
++                        }
++                        check(text && expected==text,"actual slot hint");
++                        check(bool(region.uiFlags&MSYS_REGION_ENABLED)==bool(variant&5),"actual enabled flag");
++                        check(MSYS_GetRegionUserData(&region,0)==row,"actual slot row");
++                        for(unsigned v : {width,stride,page,variant,row,index}) record32(v);
++                        record32(region.uiFlags);
++                        record32(expected.size());
++                        for(unsigned j=0;j<expected.size();++j) record32(text[j]);
++                    }
++                }
++            }
++        }
++        MSYS_Shutdown();
++    }
+ }
+ 
+ void headerMatrix() {
+@@ -1873,6 +2001,22 @@
+         VAL_SLOT_START = 0;
+         std::strcpy(gSaveDir, "saves");
+         if (argc != 1) {
++#ifdef P710_RUST_SAVE
++            if (argc == 2 && !std::strcmp(argv[1], "--hints-dispatch")) {
++                hintMatrix(true);
++                cleanup();
++                std::cout << "PASS: " << checks << " hint dispatch checks\n";
++                return std::cout ? 0 : 1;
++            }
++#endif
++            recording = argc == 2 && !std::strcmp(argv[1], "--hints-record");
++            if (recording || (argc == 2 && !std::strcmp(argv[1], "--hints"))) {
++                hintMatrix();
++                cleanup();
++                if (!recording)
++                    std::cout << "PASS: " << checks << " hint checks digest=0x" << std::hex << digest << "\n";
++                return std::cout ? 0 : 1;
++            }
+             recording = argc == 2 && !std::strcmp(argv[1], "--ledger-record");
+             if (recording || (argc == 2 && !std::strcmp(argv[1], "--ledger"))) {
+                 ledgerMatrix();

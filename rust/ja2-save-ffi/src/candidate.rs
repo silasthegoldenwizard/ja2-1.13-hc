@@ -54,7 +54,7 @@ pub struct Ja2SaveBytes {
 impl Ja2SaveBytes {
     // SAFETY: nur ein während des Aufrufs unveränderter, initialisierter
     // Bereich einer lebenden Allokation. Keine Referenz über den Aufruf hinaus.
-    unsafe fn borrow(&self) -> Option<&[u8]> {
+    pub(crate) unsafe fn borrow(&self) -> Option<&[u8]> {
         if self.len == 0 {
             return Some(&[]);
         }

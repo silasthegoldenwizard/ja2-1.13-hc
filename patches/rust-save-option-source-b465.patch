@@ -1,0 +1,643 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -6771,6 +6771,45 @@
+ #endif
+ }
+ 
++enum class SaveOptionSource : UINT32 { OldInventory, Header, Front, Invalid };
++
++static SaveOptionSource GetSaveOptionSource(UINT32 version)
++{
++    static_assert(NIV_SAVEGAME_DATATYPE_CHANGE == 102 && MOVED_GENERAL_INFO == 120);
++    const auto expected = version >= MOVED_GENERAL_INFO ? SaveOptionSource::Front :
++        version < NIV_SAVEGAME_DATATYPE_CHANGE ? SaveOptionSource::OldInventory : SaveOptionSource::Header;
++#ifdef P710_RUST_SAVE
++    // Do not change the cursor or the fields to commit on a version mismatch.
++    const auto source = static_cast<SaveOptionSource>(ja2_save_option_source(version));
++    return source == expected ? source : SaveOptionSource::Invalid;
++#else
++    return expected;
++#endif
++}
++
++static SaveOptionSource PrepareSaveOptions(UINT32 version, const GAME_OPTIONS& header, GAME_OPTIONS& options)
++{
++    const auto source = GetSaveOptionSource(version);
++    if (source == SaveOptionSource::OldInventory || source == SaveOptionSource::Header) {
++        options.ubInventorySystem = source == SaveOptionSource::OldInventory
++            ? INVENTORY_OLD : header.ubInventorySystem;
++        options.ubAttachmentSystem = header.ubAttachmentSystem;
++    }
++    return source;
++}
++
++#if defined(P710_NATIVE_HOST)
++UINT32 NativeTestSaveOptionSource(UINT32 version, UINT8 inventory, UINT8 attachment, GAME_OPTIONS& options)
++{
++    GAME_OPTIONS header{};
++    header.ubInventorySystem = inventory;
++    header.ubAttachmentSystem = attachment;
++    const auto source = PrepareSaveOptions(version, header, options);
++    if (source == SaveOptionSource::Invalid) return UINT32_MAX;
++    return source == SaveOptionSource::Front;
++}
++#endif
++
+ static INT32 SaveFixedSpan(UINT32 version)
+ {
+     constexpr INT32 oldTacticalTailBytes =
+@@ -6947,7 +6986,14 @@
+ 	gLastLoadAttempt.uiSavedGameVersion = SaveGameHeader.uiSavedGameVersion;
+ 
+ 	validatedBuffer = fileBuffer;
+-	if (SaveGameHeader.uiSavedGameVersion >= MOVED_GENERAL_INFO)
++	const auto optionSource = PrepareSaveOptions(SaveGameHeader.uiSavedGameVersion,
++		SaveGameHeader.sInitialGameOptions, LoadedGameOptions);
++	if (optionSource == SaveOptionSource::Invalid)
++	{
++		saveInput.FreeBuffer();
++		return FALSE;
++	}
++	if (optionSource == SaveOptionSource::Front)
+ 	{
+ 		if (!LoadDataFromBuffer(&LoadedGameOptions, validatedBuffer, sizeof(GAME_OPTIONS),
+ 			gpLoadBufferStart, giLoadBufferSize, "gGameOptions"))
+@@ -6956,12 +7002,6 @@
+ 			saveInput.FreeBuffer();
+ 			return(FALSE);
+ 		}
+-	}
+-	else
+-	{
+-		LoadedGameOptions.ubInventorySystem = SaveGameHeader.uiSavedGameVersion < NIV_SAVEGAME_DATATYPE_CHANGE
+-			? INVENTORY_OLD : SaveGameHeader.sInitialGameOptions.ubInventorySystem;
+-		LoadedGameOptions.ubAttachmentSystem = SaveGameHeader.sInitialGameOptions.ubAttachmentSystem;
+ 	}
+ 	gLastLoadAttempt.fOptionsAvailable = TRUE;
+ 	gLastLoadAttempt.ubInventorySystem = LoadedGameOptions.ubInventorySystem;
+@@ -7139,7 +7179,7 @@
+ 	lastLoadedSaveGameDay = SaveGameHeader.uiDay;
+ 	lastLoadedSaveGameHour = SaveGameHeader.ubHour;
+ 
+-	if(guiCurrentSaveGameVersion >= MOVED_GENERAL_INFO)
++	if (optionSource == SaveOptionSource::Front)
+ 	{
+ 		gGameOptions = LoadedGameOptions;
+ 		fileBuffer = validatedBuffer;
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -770,6 +770,7 @@
+ target_link_options(p710_native_save_input_tests PRIVATE
+   "LINKER:--wrap=_Z10TrashWorldv"
+   "LINKER:--wrap=_Z11FileGetSizej"
++  "LINKER:--wrap=_Z23UsingNewInventorySystemv"
+   "LINKER:--wrap=_Z14IsNIVModeValidb"
+   "LINKER:--wrap=_Z16InitTacticalSaveh"
+   "LINKER:--wrap=_Z16TrashAllSoldiersv"
+@@ -797,6 +798,8 @@
+ add_test(NAME save.input_preflight COMMAND p710_native_save_input_tests --preflight)
+ add_test(NAME save.input_commit COMMAND p710_native_save_input_tests --commit)
+ add_test(NAME save.input_semantic COMMAND p710_native_save_input_tests --semantic)
++add_test(NAME save.input_option_commit COMMAND p710_native_save_input_tests --option-commit)
++add_test(NAME save.input_option_source COMMAND p710_native_save_input_tests --option-source)
+ add_test(NAME save.input_fixed_span COMMAND p710_native_save_input_tests --fixed-span)
+ add_test(NAME save.input_tactical_span COMMAND p710_native_save_input_tests --tactical-span)
+ add_test(NAME save.input_tactical_reject COMMAND p710_native_save_input_tests --tactical-reject)
+@@ -817,6 +820,7 @@
+     "LINKER:--wrap=ja2_save_input_length"
+     "LINKER:--wrap=ja2_save_read"
+     "LINKER:--wrap=ja2_save_tactical_teams"
++    "LINKER:--wrap=ja2_save_option_source"
+     "LINKER:--wrap=ja2_save_fixed_span"
+     "LINKER:--wrap=ja2_save_event_span"
+     "LINKER:--wrap=ja2_save_laptop_span"
+@@ -825,6 +829,7 @@
+   add_test(NAME save.input_dispatch COMMAND p710_native_save_input_tests --dispatch)
+   add_test(NAME save.input_effects COMMAND p710_native_save_input_tests --effects)
+   add_test(NAME save.input_semantic_effects COMMAND p710_native_save_input_tests --semantic-effects)
++  add_test(NAME save.input_source_effect COMMAND p710_native_save_input_tests --source-effect)
+   add_test(NAME save.input_fixed_effect COMMAND p710_native_save_input_tests --fixed-effect)
+   add_test(NAME save.input_event_effects COMMAND p710_native_save_input_tests --event-effects)
+   add_test(NAME save.input_laptop_effects COMMAND p710_native_save_input_tests --laptop-effects)
+diff --git a/tests/native-core/native_save_input_tests.cpp b/tests/native-core/native_save_input_tests.cpp
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -24,6 +24,7 @@
+ #include <cstdio>
+ #include <cstring>
+ 
++extern UINT32 NativeTestSaveOptionSource(UINT32, UINT8, UINT8, GAME_OPTIONS&);
+ extern INT32 NativeTestSaveFixedSpan(UINT32);
+ extern std::size_t NativeTestSaveEventSpan(std::size_t,UINT32);
+ extern bool is_networked;
+@@ -126,6 +127,13 @@
+ unsigned tacticalCalls, tacticalRustCalls, directTacticalRustCalls;
+ unsigned teamRustCalls, laptopRustCalls;
+ bool directTactical;
++unsigned sourceCalls;
++bool optionCommit, shortOptions, optionRetry;
++UINT32 optionVersion;
++unsigned optionReads, optionConsumers;
++GAME_OPTIONS expectedOptions{}, frontOptions{};
++bool legacyOptions() { return optionCommit && optionVersion < 120; }
++bool sourceEffect;
+ unsigned fixedCalls;
+ bool fixedEffect, swapFixed;
+ UINT32 fixedVersion;
+@@ -172,7 +180,7 @@
+ 
+ void writeTacticalTeamPrefix(unsigned char* output, std::size_t count)
+ {
+-    const bool oldVersion = scenario == Scenario::OldCommit;
++    const bool oldVersion = legacyOptions() || scenario == Scenario::OldCommit;
+     const bool needed = scenario == Scenario::Commit || oldVersion ||
+         scenario == Scenario::TacticalTeamReject || scenario == Scenario::TacticalEntry ||
+         scenario == Scenario::ClockEntry;
+@@ -192,7 +200,7 @@
+     if (scenario == Scenario::TacticalTeamReject)
+         saved.Team[ENEMY_TEAM].bLastID.i = 25;
+     std::memcpy(output + offset, &saved, bytes);
+-    const auto countOffset = eventOffset - (oldVersion ? sizeof(GAME_OPTIONS) + (fixedVersion == 110 ? 0 : 4) : 0);
++    const auto countOffset = eventOffset - (oldVersion ? sizeof(GAME_OPTIONS) + ((optionCommit ? optionVersion : fixedVersion) >= 110 ? 0 : 4) : 0);
+     if (countOffset <= count && sizeof(UINT32) <= count - countOffset) {
+         const UINT32 events = eventCases ? 1 : 0;
+         std::memcpy(output + countOffset, &events, sizeof(events));
+@@ -218,6 +226,8 @@
+ void check(bool good) noexcept { if (!good) p.ok = false; }
+ bool has(unsigned fault) noexcept { return (p.spec.faults & fault) != 0; }
+ bool untouched() noexcept {
++    if (optionRetry)
++        return !gpLoadBufferStart && giLoadBufferSize == 0 && gfBufferLoadFailed == TRUE;
+     return gpLoadBufferStart == &sentinel && giLoadBufferSize == -217
+         && gfBufferLoadFailed == TRUE;
+ }
+@@ -320,6 +330,7 @@
+     if (id >= caseCount) { check(false); return; }
+ 
+     Case spec = eventCases ? eventCase() : withLaptopFixture(cases[id]);
++    if (shortOptions) spec = {headerBytes + sizeof(GAME_OPTIONS) - 1, 0};
+     if (scenario == Scenario::TacticalShort109)
+         spec = {headerBytes + sizeof(TacticalStatusType) + 2 * sizeof(INT16) + sizeof(INT8) - 5, 0};
+     if (scenario == Scenario::TacticalShort110)
+@@ -464,12 +475,12 @@
+         advanced = enough ? static_cast<unsigned>(headerBytes) : 0u;
+         if (headerPasses) {
+             check(enough);
+-            const bool noFrontOptions = scenario == Scenario::Version || scenario == Scenario::OldCommit ||
++            const bool noFrontOptions = legacyOptions() || scenario == Scenario::Version || scenario == Scenario::OldCommit ||
+                 scenario == Scenario::TacticalShort109 || scenario == Scenario::TacticalShort110 ||
+                 scenario == Scenario::ClockShort109 || scenario == Scenario::ClockShort110;
+-            if (!noFrontOptions)
++            if (!noFrontOptions && !sourceEffect)
+                 emit(Options);
+-            if (scenario == Scenario::Inventory)
++            if (scenario == Scenario::Inventory || (optionCommit && !shortOptions && optionVersion >= 102))
+                 emit(Profile);
+             if (scenario == Scenario::Commit || scenario == Scenario::OldCommit ||
+                 scenario == Scenario::TacticalReject || scenario == Scenario::TacticalTeamReject ||
+@@ -490,7 +501,7 @@
+                 emit(ClockReader);
+                 if (eventRead) emit(EventReader);
+                 expectedOutcome = eventRead ? AtEventReader : AtClockReader;
+-            } else if (scenario == Scenario::InvalidOptions) {
++            } else if (scenario == Scenario::InvalidOptions && !sourceEffect && !shortOptions) {
+                 expectedOutcome = AtOptions;
+             }
+         } else {
+@@ -527,14 +538,14 @@
+         check(untouched());
+     } else {
+         check(gpLoadBufferStart == nullptr && giLoadBufferSize == 0
+-              && gfBufferLoadFailed == (logical < headerBytes ? TRUE : FALSE));
++              && gfBufferLoadFailed == (shortOptions || logical < headerBytes ? TRUE : FALSE));
+         check(!p.buffer && p.frees == 1);
+     }
+     if (scenario == Scenario::TacticalEntry) {
+         check(gfDontStartTransitionFromLaptop == TRUE && gpCustomizableTimerCallback == nullptr &&
+               gubSaveGameLoc == 0 &&
+-              gTacticalStatus.uiFlags == (tacticalSentinel | LOADING_SAVED_GAME) &&
+-              std::memcmp(&gGameOptions, &optionsSentinel, sizeof(gGameOptions)) == 0);
++              gTacticalStatus.uiFlags == (optionCommit ? tacticalSentinel : (tacticalSentinel | LOADING_SAVED_GAME)) &&
++              std::memcmp(&gGameOptions, optionCommit ? &expectedOptions : &optionsSentinel, sizeof(gGameOptions)) == 0);
+     } else if (scenario == Scenario::ClockEntry) {
+         check(gfDontStartTransitionFromLaptop == TRUE && gpCustomizableTimerCallback == nullptr &&
+               gubSaveGameLoc == 0 &&
+@@ -571,7 +582,7 @@
+ #endif
+     if (headerPasses) {
+         const LOAD_SAVED_GAME_ATTEMPT attempt = LastLoadAttemptState();
+-        UINT32 expectedVersion = MOVED_GENERAL_INFO;
++        UINT32 expectedVersion = optionCommit ? optionVersion : MOVED_GENERAL_INFO;
+         if (scenario == Scenario::Version || scenario == Scenario::OldCommit) expectedVersion = fixedEffect ? fixedVersion : 64;
+         if (scenario == Scenario::TacticalShort109) expectedVersion = 109;
+         if (scenario == Scenario::TacticalShort110) expectedVersion = 110;
+@@ -586,6 +597,10 @@
+             if (scenario == Scenario::Attachment) { squad = 8; result = 2; }
+             if (scenario == Scenario::Version) result = 4;
+             if (scenario == Scenario::TacticalTeamReject) result = 6;
++            if (optionCommit) {
++                inventory = expectedOptions.ubInventorySystem;
++                squad = expectedOptions.ubSquadSize;
++            }
+             check(attempt.ubInventorySystem == inventory && attempt.ubSquadSize == squad
+                   && attempt.uiPreflightResult == result);
+             if (scenario == Scenario::Inventory)
+@@ -613,7 +628,7 @@
+         return value;
+     }
+     if (p.active) {
+-        const bool oldVersion = (scenario == Scenario::OldCommit && fixedVersion != 110) ||
++        const bool oldVersion = (legacyOptions() && optionVersion < 110) || (scenario == Scenario::OldCommit && fixedVersion != 110) ||
+             scenario == Scenario::TacticalShort109 || scenario == Scenario::ClockShort109;
+         const int expected = static_cast<int>(sizeof(TacticalStatusType) +
+             2 * sizeof(INT16) + sizeof(INT8) -
+@@ -622,7 +637,7 @@
+             scenario == Scenario::TacticalReject || scenario == Scenario::TacticalTeamReject ||
+             scenario == Scenario::TacticalEntry ||
+             scenario == Scenario::ClockEntry;
+-        const uintptr_t offset = headerBytes + (optionsInFront ? sizeof(GAME_OPTIONS) : 0);
++        const uintptr_t offset = headerBytes + (optionsInFront && !legacyOptions() ? sizeof(GAME_OPTIONS) : 0);
+         if (size == expected && current == start + offset) {
+             const bool shortBuffer = scenario == Scenario::TacticalShort109 ||
+                 scenario == Scenario::TacticalShort110 || scenario == Scenario::ClockShort109 ||
+@@ -678,7 +693,10 @@
+     if (scenario == Scenario::Version) expected = 4;
+     check(p.active && headerPasses && scenario != Scenario::InvalidOptions
+           && profile <= 1 && cheat <= 1 && value == expected);
+-    if (scenario == Scenario::Inventory)
++    if (optionCommit)
++        check(inventory == expectedOptions.ubInventorySystem && attachment == expectedOptions.ubAttachmentSystem
++              && squad == expectedOptions.ubSquadSize && version == optionVersion && profile == 1 && cheat == 0);
++    else if (scenario == Scenario::Inventory)
+         check(inventory == INVENTORY_NEW && attachment == ATTACHMENT_OLD && squad == 10
+               && version == MOVED_GENERAL_INFO && resolution == _640x480
+               && profile == 0 && cheat == 0);
+@@ -720,6 +738,22 @@
+     if (semanticMutation) { ++semanticInjections; ++totalSemanticInjections; return (value + 1) % 4; }
+     return value;
+ }
++extern "C" decltype(ja2_save_option_source) __real_ja2_save_option_source;
++extern "C" decltype(ja2_save_option_source) __wrap_ja2_save_option_source;
++extern "C" uint32_t __wrap_ja2_save_option_source(uint32_t version) {
++    const auto source = __real_ja2_save_option_source(version);
++    if (!p.active) return source;
++    ++sourceCalls;
++    const UINT32 expected = optionCommit ? optionVersion : fixedEffect ? fixedVersion : scenario == Scenario::Version || scenario == Scenario::OldCommit ? 64 :
++        scenario == Scenario::TacticalShort109 || scenario == Scenario::ClockShort109 ? 109 :
++        scenario == Scenario::TacticalShort110 || scenario == Scenario::ClockShort110 ? 110 : MOVED_GENERAL_INFO;
++    const auto attempt = LastLoadAttemptState();
++    check(headerPasses && p.headerReached && gameStatePreserved() && p.world == 0 && !preflightCalls);
++    check(attempt.fHeaderAvailable && !attempt.fOptionsAvailable && attempt.uiSavedGameVersion == expected);
++    check(version == expected && source == (expected < 102 ? 0u : expected < 120 ? 1u : 2u));
++    return sourceEffect ? 1u : source;
++}
++
+ extern "C" decltype(ja2_save_fixed_span) __real_ja2_save_fixed_span;
+ extern "C" decltype(ja2_save_fixed_span) __wrap_ja2_save_fixed_span;
+ extern "C" int32_t __wrap_ja2_save_fixed_span(uint32_t version, std::size_t status,
+@@ -727,7 +761,7 @@
+     const auto span = __real_ja2_save_fixed_span(version, status, sector, clock);
+     if (!p.active) return span;
+     ++fixedCalls;
+-    const UINT32 expected = fixedEffect ? fixedVersion : scenario == Scenario::OldCommit ? 64 :
++    const UINT32 expected = optionCommit ? optionVersion : fixedEffect ? fixedVersion : scenario == Scenario::OldCommit ? 64 :
+         scenario == Scenario::TacticalShort109 || scenario == Scenario::ClockShort109 ? 109 :
+         scenario == Scenario::TacticalShort110 || scenario == Scenario::ClockShort110 ? 110 : MOVED_GENERAL_INFO;
+     check(p.headerReached && gameStatePreserved() && p.world == 0 && !tacticalCalls);
+@@ -805,13 +839,13 @@
+     CHAR8* cursor, CHAR8* start, INT32 total, INT32 size) {
+     if (!p.active)
+         return __real__Z20ValidateDataInBufferPcS_ii(cursor, start, total, size);
+-    const bool oldVersion = (scenario == Scenario::OldCommit && fixedVersion != 110) ||
++    const bool oldVersion = (legacyOptions() && optionVersion < 110) || (scenario == Scenario::OldCommit && fixedVersion != 110) ||
+         scenario == Scenario::TacticalShort109 || scenario == Scenario::ClockShort109;
+     const bool optionsInFront = scenario == Scenario::Commit ||
+         scenario == Scenario::TacticalReject || scenario == Scenario::TacticalTeamReject ||
+         scenario == Scenario::TacticalEntry ||
+         scenario == Scenario::ClockEntry;
+-    const auto offset = headerBytes + (optionsInFront ? sizeof(GAME_OPTIONS) : 0);
++    const auto offset = headerBytes + (optionsInFront && !legacyOptions() ? sizeof(GAME_OPTIONS) : 0);
+     const INT32 expected = sizeof(TacticalStatusType) + 2 * sizeof(INT16) + sizeof(INT8) -
+         (oldVersion ? 4 : 0) + GAME_CLOCK_WIRE_BYTES;
+     check(p.headerReached && p.world == 0 && gameStatePreserved() &&
+@@ -943,8 +977,22 @@
+         mark(CloseOut);
+     } catch (...) { mark(CloseError); throw; }
+ }
++extern "C" bool __real__Z23UsingNewInventorySystemv();
++extern "C" bool __wrap__Z23UsingNewInventorySystemv() {
++    if (p.active && optionCommit && p.world == 12 && !optionConsumers) {
++        check(!shortOptions && guiCurrentSaveGameVersion == optionVersion &&
++              std::memcmp(&gGameOptions, &expectedOptions, sizeof(GAME_OPTIONS)) == 0);
++        ++optionConsumers;
++    }
++    return __real__Z23UsingNewInventorySystemv();
++}
+ extern "C" BOOLEAN __wrap__Z14IsNIVModeValidb(bool checkResolution) {
+     if (!p.active) return __real__Z14IsNIVModeValidb(checkResolution);
++    if (optionCommit) {
++        check(!shortOptions && optionVersion >= 102 && !checkResolution && gameStatePreserved());
++        mark(Profile);
++        return TRUE;
++    }
+     check(scenario == Scenario::Inventory && checkResolution == false
+           && p.headerReached && gameStatePreserved());
+     mark(Profile);
+@@ -967,15 +1015,22 @@
+     if (scenario == Scenario::TacticalEntry &&
+         destination == &gTacticalStatus.uiFlags && label &&
+         std::strcmp(label, "field by field data") == 0) {
+-        const auto offset = headerBytes + sizeof(GAME_OPTIONS);
++        const auto offset = headerBytes + (legacyOptions() ? 0 : sizeof(GAME_OPTIONS));
++        if (optionCommit) check(optionConsumers == 1);
+         check(p.headerReached && p.world == 12 && tacticalCalls == 1 &&
+               LastLoadAttemptPreservedCurrentState() == FALSE &&
+               destination == &gTacticalStatus.uiFlags && length == sizeof(gTacticalStatus.uiFlags) &&
+               gpLoadBufferStart == reinterpret_cast<char*>(p.buffer) &&
+               cursor == gpLoadBufferStart + offset &&
+               giLoadBufferSize == static_cast<int>(p.logical) &&
+-              guiCurrentSaveGameVersion == MOVED_GENERAL_INFO &&
++              guiCurrentSaveGameVersion == (optionCommit ? optionVersion : MOVED_GENERAL_INFO) &&
+               gfBufferLoadFailed == FALSE);
++        if (optionCommit) {
++            check(gTacticalStatus.uiFlags == (tacticalSentinel | LOADING_SAVED_GAME));
++            const auto rc = __real__Z18LoadDataFromBufferPvRPciPKc(destination, cursor, length, label);
++            check(rc == TRUE && !gfBufferLoadFailed && cursor == gpLoadBufferStart + offset + sizeof(UINT32)
++                  && gTacticalStatus.uiFlags == tacticalSentinel);
++        }
+         mark(TacticalReader);
+         throw AtTacticalReader;
+     }
+@@ -1041,6 +1096,15 @@
+               && cursor == start + headerBytes && p.advanced == headerBytes
+               && size == static_cast<int>(p.logical) && published());
+         mark(Options);
++        if (optionCommit) {
++            ++optionReads;
++            const auto rc = __real__Z18LoadDataFromBufferPvRPciS0_iPKc(
++                destination, cursor, length, start, size, label);
++            check(optionVersion == 120 && bool(rc) == !shortOptions && bool(gfBufferLoadFailed) == shortOptions);
++            check(cursor == start + headerBytes + (shortOptions ? 0 : sizeof(GAME_OPTIONS)));
++            check(std::memcmp(destination, shortOptions ? &optionsSentinel : &frontOptions, sizeof(GAME_OPTIONS)) == 0);
++            return rc;
++        }
+         if (optionsPasses) {
+             const auto rc = __real__Z18LoadDataFromBufferPvRPciS0_iPKc(
+                 destination, cursor, length, start, size, label);
+@@ -1089,6 +1153,19 @@
+                 scenario == Scenario::ClockShort109 || scenario == Scenario::ClockShort110
+                     ? INVENTORY_OLD : INVENTORY_NEW;
+             header->sInitialGameOptions.ubAttachmentSystem = ATTACHMENT_OLD;
++            if (optionCommit) {
++                header->uiSavedGameVersion = optionVersion;
++                auto& initial = header->sInitialGameOptions;
++                initial.ubInventorySystem = legacyOptions() ? INVENTORY_NEW : INVENTORY_OLD;
++                initial.ubAttachmentSystem = optionVersion == 101 ? ATTACHMENT_OLD : ATTACHMENT_NEW;
++                initial.ubDifficultyLevel = 2;
++                initial.ubSquadSize = 10;
++                if (!legacyOptions()) {
++                    const auto bytes = sizeof(GAME_OPTIONS) - unsigned(shortOptions);
++                    if (p.logical < headerBytes + bytes) throw InvalidBackend;
++                    std::memcpy(p.buffer + headerBytes, &frontOptions, bytes);
++                }
++            }
+             if (eventRead) header->sSectorX = -1;
+             writeTacticalTeamPrefix(p.buffer, p.logical);
+             return TRUE;
+@@ -1131,6 +1208,36 @@
+     return ok;
+ }
+ 
++int optionSourceMatrix(bool record) {
++    unsigned rows = 0;
++    auto sample = [&](UINT32 version, UINT8 inventory, UINT8 attachment) {
++        GAME_OPTIONS options{};
++        options.ubInventorySystem = 33;
++        options.ubAttachmentSystem = 44;
++        options.ubSquadSize = 55;
++        const UINT32 front = NativeTestSaveOptionSource(version, inventory, attachment, options);
++        if (front != (version >= 120) || options.ubSquadSize != 55 ||
++            options.ubInventorySystem != (front ? 33 : version <= 101 ? 0 : inventory) ||
++            options.ubAttachmentSystem != (front ? 44 : attachment))
++            throw std::runtime_error("options source");
++        ++rows;
++        const UINT32 row[] = {version, inventory, attachment, front, options.ubInventorySystem,
++                              options.ubAttachmentSystem, options.ubSquadSize};
++        if (record && std::fwrite(row, sizeof(row), 1, stdout) != 1)
++            throw std::runtime_error("option source record");
++    };
++    for (UINT32 version : {0u, 64u, 65u, 86u, 87u, 101u, 102u, 109u, 110u, 119u, 120u, 187u,
++                            256u, 65536u, 65638u, 0x80000000u, 0xffffffffu}) {
++        for (unsigned byte = 0; byte < 256; ++byte) {
++            sample(version, static_cast<UINT8>(byte), 1);
++            sample(version, 1, static_cast<UINT8>(byte));
++            sample(version, static_cast<UINT8>(byte), static_cast<UINT8>(255-byte));
++        }
++    }
++    if (!record) std::printf("input: %u option sources\n", rows);
++    return std::ferror(stdout) ? 1 : 0;
++}
++
+ int fixedSpanMatrix(bool record) {
+     unsigned rows = 0;
+     auto sample = [&](UINT32 version) {
+@@ -1175,6 +1282,9 @@
+ }
+ 
+ int main(int argc, char** argv) {
++    if (argc == 2 && !std::strcmp(argv[1], "--option-source")) return optionSourceMatrix(false);
++    if (argc == 2 && !std::strcmp(argv[1], "--option-source-record")) return optionSourceMatrix(true);
++    sourceEffect = argc == 2 && !std::strcmp(argv[1], "--source-effect");
+     if (argc == 2 && !std::strcmp(argv[1], "--fixed-span")) return fixedSpanMatrix(false);
+     if (argc == 2 && !std::strcmp(argv[1], "--fixed-span-record")) return fixedSpanMatrix(true);
+     fixedEffect = argc == 2 && !std::strcmp(argv[1], "--fixed-effect");
+@@ -1184,7 +1294,7 @@
+     const bool record = argc == 2 && !std::strcmp(argv[1], "--input-record");
+     const bool dispatch = argc == 2 && !std::strcmp(argv[1], "--dispatch");
+     const bool effects = argc == 2 && !std::strcmp(argv[1], "--effects");
+-    const bool preflight = argc == 2 && !std::strcmp(argv[1], "--preflight");
++    const bool preflight = sourceEffect || (argc == 2 && !std::strcmp(argv[1], "--preflight"));
+     laptopEffect = argc == 2 && !std::strcmp(argv[1], "--laptop-effects");
+     laptopCases = laptopEffect || (argc == 2 && !std::strcmp(argv[1], "--laptop-preflight"));
+     eventCases = eventEffects || laptopCases || (argc == 2 && !std::strcmp(argv[1], "--event-preflight"));
+@@ -1195,7 +1305,8 @@
+     const bool tacticalReject = argc == 2 && !std::strcmp(argv[1], "--tactical-reject");
+     const bool tacticalTeamReject = argc == 2 && !std::strcmp(argv[1], "--tactical-team-reject");
+     const bool tacticalShort = argc == 2 && !std::strcmp(argv[1], "--tactical-short");
+-    const bool tacticalEntry = argc == 2 && !std::strcmp(argv[1], "--tactical-entry");
++    optionCommit = argc == 2 && !std::strcmp(argv[1], "--option-commit");
++    const bool tacticalEntry = optionCommit || (argc == 2 && !std::strcmp(argv[1], "--tactical-entry"));
+     const bool clockShort = argc == 2 && !std::strcmp(argv[1], "--clock-short");
+     const bool clockEntry = argc == 2 && !std::strcmp(argv[1], "--clock-entry");
+     const bool invalidSlot = argc == 2 && !std::strcmp(argv[1], "--invalid-slot");
+@@ -1210,7 +1321,7 @@
+         !tacticalShort && !tacticalEntry && !clockShort && !clockEntry &&
+         !invalidSlot && !headerReturns) return 2;
+ #ifndef P710_RUST_SAVE
+-    if (dispatch || effects || semanticEffects || laptopEffect || eventEffects || fixedEffect) return 2;
++    if (dispatch || effects || semanticEffects || laptopEffect || eventEffects || fixedEffect || sourceEffect) return 2;
+ #endif
+     is_networked = false;
+     pMessageStrings = messages;
+@@ -1258,7 +1369,7 @@
+     constexpr Scenario semanticScenarios[] = {
+         Scenario::Inventory, Scenario::Attachment, Scenario::Version, Scenario::OldCommit
+     };
+-    const unsigned runs = fixedEffect ? 4u : semantic || semanticEffects
++    const unsigned runs = optionCommit ? 5u : fixedEffect ? 4u : semantic || semanticEffects
+         ? sizeof semanticScenarios / sizeof *semanticScenarios
+         : (eventCases ? (laptopEffect ? 1u : laptopCases ? laptopAbsentCase + 1u : eventEffects ? 4u : 3u) : tacticalShort || clockShort ? 2u :
+             (headerReturns || preflight || commit || tacticalReject || tacticalTeamReject || tacticalEntry || clockEntry
+@@ -1279,6 +1390,15 @@
+             fixedVersion = iCase < 2 ? 109 : 110;
+             swapFixed = iCase % 2 == 0;
+         }
++        if (optionCommit) {
++            constexpr UINT32 versions[] = {101, 102, 119, 120, 120};
++            optionVersion = versions[iCase];
++            optionRetry = iCase == 4;
++            shortOptions = iCase == 3;
++            if (shortOptions) scenario = Scenario::InvalidOptions;
++            optionReads = optionConsumers = 0;
++        }
++        sourceCalls = 0;
+         fixedCalls = 0;
+         eventSpanCalls = 0;
+         eventEffect = eventEffects ? iCase + 1 : 0;
+@@ -1301,6 +1421,7 @@
+         eventShort = eventCases && !eventRead;
+         eventHeaderShort = eventCases && iCase == 0;
+         p.spec = eventCases ? eventCase() : withLaptopFixture(cases[id]);
++        if (shortOptions) p.spec = {headerBytes + sizeof(GAME_OPTIONS) - 1, 0};
+         if (scenario == Scenario::TacticalShort109)
+             p.spec = {headerBytes + sizeof(TacticalStatusType) + 2 * sizeof(INT16) + sizeof(INT8) - 5, 0};
+         if (scenario == Scenario::TacticalShort110)
+@@ -1311,42 +1432,69 @@
+         if (scenario == Scenario::ClockShort110)
+             p.spec = {headerBytes + sizeof(TacticalStatusType) + 2 * sizeof(INT16) + sizeof(INT8)
+                 + GAME_CLOCK_WIRE_BYTES - 1, 0};
+-        std::memset(gbSaveGameArray, 0, sizeof gbSaveGameArray);
+-        gbSaveGameArray[0] = TRUE;
+-        optionsSentinel = {};
+-        optionsSentinel.ubInventorySystem = INVENTORY_OLD;
+-        optionsSentinel.ubAttachmentSystem = ATTACHMENT_OLD;
+-        optionsSentinel.ubSquadSize = 6;
+-        gGameOptions = optionsSentinel;
+-        iResolution = scenario == Scenario::Inventory || scenario == Scenario::Attachment
+-            ? _640x480 : _1024x768;
+-        gubCheatLevel = scenario == Scenario::OldCommit ? 5 : 4;
+-        gGameExternalOptions.fClockSpeedPercent = 81.5f;
+-        gfDontStartTransitionFromLaptop = FALSE;
+-        gpCustomizableTimerCallback = timerSentinel;
+-        gubSaveGameLoc = slotSentinel;
+-        gTacticalStatus.uiFlags = tacticalSentinel;
+-        gpLoadBufferStart = &sentinel;
+-        giLoadBufferSize = -217;
+-        gfBufferLoadFailed = TRUE;
++        if (optionRetry) {
++            // Do not reinitialise the engine between the failed read and its retry.
++            const auto previous = LastLoadAttemptState();
++            check(gameStatePreserved() && untouched() && !is_networked && gbSaveGameArray[0]
++                  && previous.fPreservedCurrentState && previous.fHeaderAvailable
++                  && previous.uiSavedGameVersion == 120 && !previous.fOptionsAvailable);
++        } else {
++            std::memset(gbSaveGameArray, 0, sizeof gbSaveGameArray);
++            gbSaveGameArray[0] = TRUE;
++            optionsSentinel = {};
++            optionsSentinel.ubInventorySystem = INVENTORY_OLD;
++            optionsSentinel.ubAttachmentSystem = ATTACHMENT_OLD;
++            optionsSentinel.ubSquadSize = 6;
++            if (optionCommit) {
++                optionsSentinel.ubDifficultyLevel = 1;
++                optionsSentinel.ubInventorySystem = optionVersion == 101 ? INVENTORY_NEW : INVENTORY_OLD;
++                optionsSentinel.ubAttachmentSystem = optionVersion == 101 || optionVersion == 120 ? ATTACHMENT_NEW : ATTACHMENT_OLD;
++                frontOptions = {};
++                frontOptions.ubInventorySystem = INVENTORY_NEW;
++                frontOptions.ubAttachmentSystem = ATTACHMENT_OLD;
++                frontOptions.ubSquadSize = 8;
++                frontOptions.ubDifficultyLevel = 3;
++                expectedOptions = frontOptions;
++                if (legacyOptions()) {
++                    expectedOptions = optionsSentinel;
++                    expectedOptions.ubInventorySystem = optionVersion == 101 ? INVENTORY_OLD : INVENTORY_NEW;
++                    expectedOptions.ubAttachmentSystem = optionVersion == 101 ? ATTACHMENT_OLD : ATTACHMENT_NEW;
++                }
++            }
++            gGameOptions = optionsSentinel;
++            iResolution = scenario == Scenario::Inventory || scenario == Scenario::Attachment
++                ? _640x480 : _1024x768;
++            gubCheatLevel = scenario == Scenario::OldCommit ? 5 : 4;
++            gGameExternalOptions.fClockSpeedPercent = 81.5f;
++            gfDontStartTransitionFromLaptop = FALSE;
++            gpCustomizableTimerCallback = timerSentinel;
++            gubSaveGameLoc = slotSentinel;
++            gTacticalStatus.uiFlags = tacticalSentinel;
++            gpLoadBufferStart = &sentinel;
++            giLoadBufferSize = -217;
++            gfBufferLoadFailed = TRUE;
++            gGameExternalOptions.ubGameMaximumNumberOfPlayerMercs = 5;
++            gGameExternalOptions.ubGameMaximumNumberOfPlayerVehicles = 0;
++            gGameExternalOptions.ubGameMaximumNumberOfEnemies = scenario == Scenario::ClockEntry ? 6 : 5;
++            gGameExternalOptions.ubGameMaximumNumberOfCreatures = 5;
++            gGameExternalOptions.ubGameMaximumNumberOfRebels = 5;
++            gGameExternalOptions.ubGameMaximumNumberOfCivilians = 5;
++            is_networked = false;
++        }
+         unsigned outcome = 0, result = 0;
+-        gGameExternalOptions.ubGameMaximumNumberOfPlayerMercs = 5;
+-        gGameExternalOptions.ubGameMaximumNumberOfPlayerVehicles = 0;
+-        gGameExternalOptions.ubGameMaximumNumberOfEnemies = scenario == Scenario::ClockEntry ? 6 : 5;
+-        gGameExternalOptions.ubGameMaximumNumberOfCreatures = 5;
+-        gGameExternalOptions.ubGameMaximumNumberOfRebels = 5;
+-        gGameExternalOptions.ubGameMaximumNumberOfCivilians = 5;
+-        is_networked = false;
+         p.active = true;
+         try { result = LoadSavedGame(0) != FALSE; }
+         catch (Stop stop) { outcome = stop; }
+         catch (const std::runtime_error&) { outcome = AtExcess; }
+         catch (...) { outcome = 9; }
+         p.active = false;
+-        is_networked = false;
++        if (!shortOptions) is_networked = false;
++        if (optionCommit)
++            check(optionReads == unsigned(!legacyOptions()) && optionConsumers == unsigned(!shortOptions));
+         verifyCase(id, outcome, result);
+         check(p.headerReached == (headerPasses || outcome == AtHeader || headerReturns));
+ #ifdef P710_RUST_SAVE
++        check(sourceCalls == (headerPasses ? 1u : 0u));
+         const unsigned expectedPreflightCalls = headerPasses && scenario != Scenario::InvalidOptions ? 1u : 0u;
+         const unsigned expectedMessageCalls = scenario == Scenario::Inventory ||
+             scenario == Scenario::Attachment || scenario == Scenario::Version ? 1u : 0u;
+@@ -1363,7 +1511,7 @@
+         check(semanticInjections == (semanticEffects
+             ? expectedPreflightCalls + expectedMessageCalls : 0u));
+ #else
+-        check(eventSpanCalls == 0 && laptopRustCalls == 0);
++        check(sourceCalls == 0 && eventSpanCalls == 0 && laptopRustCalls == 0);
+         check(preflightCalls == 0 && messageCalls == 0 && semanticInjections == 0);
+ #endif
+         if (record || !p.ok) {
+@@ -1381,6 +1529,10 @@
+             std::putchar('\n');
+         }
+ 
++        if (shortOptions) {
++            if (!p.ok || p.backendOwned || p.buffer || p.depth || p.frees != 1) return 1;
++            continue;
++        }
+         gpLoadBufferStart = &sentinel;
+         giLoadBufferSize = -217;
+         gfBufferLoadFailed = TRUE;
+@@ -1400,6 +1552,10 @@
+         std::printf("input: %u capacity and %u length calls\n", totalCapacity, totalLength);
+     else if (effects)
+         std::printf("input: %u rejected substitutions\n", runs);
++    else if (optionCommit)
++        std::puts("input: options committed at 101/102 and 119/120; short block rejected before retry");
++    else if (sourceEffect)
++        std::puts("input: wrong option source rejected before options reader at version 120");
+     else if (preflight)
+         std::printf("input: invalid game options preserve current state\n");
+     else if (eventEffects)

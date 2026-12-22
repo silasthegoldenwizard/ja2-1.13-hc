@@ -1,0 +1,451 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -6903,6 +6903,7 @@
+ }
+ 
+ #include "SaveStrategicSections.inc"
++#include "SaveDeliverySteps.inc"
+ 
+ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ {
+@@ -7798,118 +7799,8 @@
+ 	UINT32 sectionFallbacks;
+ 	if (!ReadStrategicSections(fileBuffer, saveInput, sectionFallbacks)) return FALSE;
+ 
+-	ReportLoadProgress( L"Extra Vehicle Info...", 1 );
+-
+-
+-
+-	if( guiCurrentSaveGameVersion >= 61 )
+-	{
+-	if( guiCurrentSaveGameVersion < 84 )
+-	{
+-		if ( !LoadVehicleMovementInfoFromSavedGame(&fileBuffer) || gfBufferLoadFailed )
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadVehicleMovementInfoFromSavedGame failed"));
+-			saveInput.FreeBuffer();
+-			return(FALSE);
+-		}
+-		#ifdef JA2BETAVERSION
+-			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Extra Vehicle Info");
+-		#endif
+-	}
+-	else
+-	{
+-		if ( !NewLoadVehicleMovementInfoFromSavedGame(&fileBuffer) || gfBufferLoadFailed )
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("NewLoadVehicleMovementInfoFromSavedGame failed"));
+-			saveInput.FreeBuffer();
+-			return(FALSE);
+-		}
+-		#ifdef JA2BETAVERSION
+-			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Extra Vehicle Info");
+-		#endif
+-	}
+-	}
+-
+-	ReportLoadProgress( L"Contract renewal sequence stuff...", 1 );
+-
+-
+-
+-	if( guiCurrentSaveGameVersion < 62 )
+-	{
+-		// the older games had a bug where this flag was never being set
+-		gfResetAllPlayerKnowsEnemiesFlags = TRUE;
+-	}
+-
+-	if( guiCurrentSaveGameVersion >= 67 )
+-	{
+-		LoadContractRenewalDataFromSaveGame(&fileBuffer);
+-		if ( gfBufferLoadFailed )
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadContractRenewalDataFromSaveGame failed"));
+-			saveInput.FreeBuffer();
+-			return(FALSE);
+-		}
+-		#ifdef JA2BETAVERSION
+-			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Contract renewal sequence stuff");
+-		#endif
+-	}
+-
+-
+-	if( guiCurrentSaveGameVersion >= 70 )
+-	{
+-		if ( !LoadLeaveItemList(&fileBuffer) || gfBufferLoadFailed )
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadLeaveItemList failed"));
+-			saveInput.FreeBuffer();
+-			return(FALSE);
+-		}
+-		#ifdef JA2BETAVERSION
+-			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Leave List");
+-		#endif
+-	}
+-
+-	if( guiCurrentSaveGameVersion <= 73 )
+-	{
+-		// Patch vehicle fuel
+-		AddVehicleFuelToSave( );
+-	}
+-
+-
+-	if( guiCurrentSaveGameVersion >= 85 )
+-	{
+-		if ( !NewWayOfLoadingBobbyRMailOrdersToSaveGame(&fileBuffer) || gfBufferLoadFailed )
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("NewWayOfLoadingBobbyRMailOrdersToSaveGame failed"));
+-			saveInput.FreeBuffer();
+-			return(FALSE);
+-		}
+-		#ifdef JA2BETAVERSION
+-			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "New way of loading Bobby R mailorders");
+-		#endif
+-	}
+-
+-	//If there are any old Bobby R Mail orders, tranfer them to the new system
+-	if( guiCurrentSaveGameVersion < 85 )
+-	{
+-		HandleOldBobbyRMailOrders();
+-	}
+-
+-	//Dealtar's Airport Externalization
+-	if( SaveGameHeader.uiSavedGameVersion >= AIRPORT_SAVEGAME_DATATYPE_CHANGE )
+-	{
+-		gPostalService.LoadShipmentListFromSaveGame(&fileBuffer);
+-		if ( gfBufferLoadFailed )
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("gPostalService.LoadShipmentListFromSaveGame failed"));
+-			saveInput.FreeBuffer();
+-			return(FALSE);
+-		}
+-		#ifdef JA2BETAVERSION
+-			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Dealtar's Airport Shipment List");
+-		#endif
+-	}
+-
+-
++	UINT8 deliveryFallbacks;
++	if (!ReadDeliverySteps(fileBuffer, saveInput, SaveGameHeader.uiSavedGameVersion, deliveryFallbacks)) return FALSE;
+ 
+ #ifdef JA2UB	
+ 
+diff --git a/Ja2/SaveDeliverySteps.inc b/Ja2/SaveDeliverySteps.inc
+new file mode 100644
+--- /dev/null
++++ b/Ja2/SaveDeliverySteps.inc
+@@ -0,0 +1,133 @@
++// Evaluate one step at a time: progress, readers and legacy fixups can
++// change the version used by subsequent steps. Only shipments use the header.
++template<class Input>
++static BOOLEAN ReadDeliverySteps(CHAR8*& fileBuffer, Input& saveInput, UINT32 header, UINT8& fallbacks)
++{
++	enum class Step : UINT8 { Movement = 1, Knowledge, Contracts, Items, Fuel, Orders, Transfer, Shipments };
++	enum class Action : UINT8 { Skip, OldGroups, Groups, Reset, Contracts, Items, Fuel, Orders, Transfer, Shipments };
++	static_assert(AIRPORT_SAVEGAME_DATATYPE_CHANGE == 106);
++	fallbacks = 0;
++	auto select = [&](Step step, Action active, UINT32 threshold, bool before = false) {
++		const UINT32 version = guiCurrentSaveGameVersion;
++		const UINT32 source = step == Step::Shipments ? header : version;
++#ifdef P710_RUST_SAVE
++		const auto id = static_cast<UINT8>(step);
++		const auto action = static_cast<Action>(ja2_save_delivery_action(id, version, header));
++		if (action == Action::Skip) {
++			if ((source < threshold) != before) return action;
++		} else if (action == Action::OldGroups) {
++			if (step == Step::Movement && source >= threshold && source < 84) return action;
++		} else if (action == active && (source < threshold) == before) {
++			if (step != Step::Movement || source >= 84) return action;
++		}
++		fallbacks |= 1u << (id - 1);
++#endif
++		if ((source < threshold) != before) return Action::Skip;
++		if (step == Step::Movement && source < 84) return Action::OldGroups;
++		return active;
++	};
++
++	ReportLoadProgress( L"Extra Vehicle Info...", 1 );
++
++	const auto movement = select(Step::Movement, Action::Groups, 61);
++	if (movement == Action::OldGroups)
++	{
++		if ( !LoadVehicleMovementInfoFromSavedGame(&fileBuffer) || gfBufferLoadFailed )
++		{
++			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadVehicleMovementInfoFromSavedGame failed"));
++			saveInput.FreeBuffer();
++			return(FALSE);
++		}
++		#ifdef JA2BETAVERSION
++			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Extra Vehicle Info");
++		#endif
++	}
++	else if (movement == Action::Groups)
++	{
++		if ( !NewLoadVehicleMovementInfoFromSavedGame(&fileBuffer) || gfBufferLoadFailed )
++		{
++			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("NewLoadVehicleMovementInfoFromSavedGame failed"));
++			saveInput.FreeBuffer();
++			return(FALSE);
++		}
++		#ifdef JA2BETAVERSION
++			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Extra Vehicle Info");
++		#endif
++	}
++
++	ReportLoadProgress( L"Contract renewal sequence stuff...", 1 );
++
++	if (select(Step::Knowledge, Action::Reset, 62, true) == Action::Reset)
++	{
++		// the older games had a bug where this flag was never being set
++		gfResetAllPlayerKnowsEnemiesFlags = TRUE;
++	}
++
++	if (select(Step::Contracts, Action::Contracts, 67) == Action::Contracts)
++	{
++		LoadContractRenewalDataFromSaveGame(&fileBuffer);
++		if ( gfBufferLoadFailed )
++		{
++			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadContractRenewalDataFromSaveGame failed"));
++			saveInput.FreeBuffer();
++			return(FALSE);
++		}
++		#ifdef JA2BETAVERSION
++			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Contract renewal sequence stuff");
++		#endif
++	}
++
++	if (select(Step::Items, Action::Items, 70) == Action::Items)
++	{
++		if ( !LoadLeaveItemList(&fileBuffer) || gfBufferLoadFailed )
++		{
++			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadLeaveItemList failed"));
++			saveInput.FreeBuffer();
++			return(FALSE);
++		}
++		#ifdef JA2BETAVERSION
++			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Leave List");
++		#endif
++	}
++
++	if (select(Step::Fuel, Action::Fuel, 74, true) == Action::Fuel)
++	{
++		// Patch vehicle fuel
++		AddVehicleFuelToSave( );
++	}
++
++	if (select(Step::Orders, Action::Orders, 85) == Action::Orders)
++	{
++		if ( !NewWayOfLoadingBobbyRMailOrdersToSaveGame(&fileBuffer) || gfBufferLoadFailed )
++		{
++			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("NewWayOfLoadingBobbyRMailOrdersToSaveGame failed"));
++			saveInput.FreeBuffer();
++			return(FALSE);
++		}
++		#ifdef JA2BETAVERSION
++			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "New way of loading Bobby R mailorders");
++		#endif
++	}
++
++	//If there are any old Bobby R Mail orders, tranfer them to the new system
++	if (select(Step::Transfer, Action::Transfer, 85, true) == Action::Transfer)
++	{
++		HandleOldBobbyRMailOrders();
++	}
++
++	//Dealtar's Airport Externalization
++	if (select(Step::Shipments, Action::Shipments, AIRPORT_SAVEGAME_DATATYPE_CHANGE) == Action::Shipments)
++	{
++		gPostalService.LoadShipmentListFromSaveGame(&fileBuffer);
++		if ( gfBufferLoadFailed )
++		{
++			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("gPostalService.LoadShipmentListFromSaveGame failed"));
++			saveInput.FreeBuffer();
++			return(FALSE);
++		}
++		#ifdef JA2BETAVERSION
++			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Dealtar's Airport Shipment List");
++		#endif
++	}
++	return TRUE;
++}
+diff --git a/tests/native-core/check_save_load_failure_propagation.py b/tests/native-core/check_save_load_failure_propagation.py
+--- a/tests/native-core/check_save_load_failure_propagation.py
++++ b/tests/native-core/check_save_load_failure_propagation.py
+@@ -52,9 +52,18 @@
+         and re.search(r'if \(\(action == Action::ReadChecked && !ok\) \|\| gfBufferLoadFailed\)'
+                       r'\s*\{[^{}]*saveInput\.FreeBuffer\(\);\s*return false;', sections)
+     )
++    delivery = (root / "Ja2" / "SaveDeliverySteps.inc").read_text(encoding="latin-1")
++    delivery_call = ('if (!ReadDeliverySteps(fileBuffer, saveInput, SaveGameHeader.uiSavedGameVersion, '
++                     'deliveryFallbacks)) return FALSE;')
+     failures = []
+     for loader in loaders:
+-        if loader in checked:
++        if loader in ("LoadVehicleMovementInfoFromSavedGame", "NewLoadVehicleMovementInfoFromSavedGame",
++                      "LoadLeaveItemList", "NewWayOfLoadingBobbyRMailOrdersToSaveGame"):
++            call = (rf'if \( !{loader}\(&fileBuffer\) \|\| gfBufferLoadFailed \)'
++                    r'\s*\{[^{}]*saveInput\.FreeBuffer\(\);\s*return\(FALSE\);')
++            if delivery_call not in body or not re.search(call, delivery):
++                failures.append(loader)
++        elif loader in checked:
+             call = (rf'if \(!read\(Section::{checked[loader]}, \d+, Action::ReadChecked,\s*'
+                     rf'\[&\] \{{ return {loader}\(&fileBuffer[^;]*; \}},[^;]*\)\) return FALSE;')
+             if not propagates or not re.search(call, sections):
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -701,6 +701,19 @@
+   target_compile_definitions(p710_native_npc_script_save_tests PRIVATE P710_RUST_SAVE)
+   target_link_options(p710_native_npc_script_save_tests PRIVATE "LINKER:--wrap=ja2_save_expand_npc_script")
+   add_test(NAME save.scripts_dispatch COMMAND p710_native_npc_script_save_tests --scripts-dispatch)
++endif()
++
++add_executable(p710_native_delivery_save_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_delivery_save_tests.cpp")
++target_link_libraries(p710_native_delivery_save_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++add_test(NAME save.delivery_matrix COMMAND p710_native_delivery_save_tests --delivery)
++if(P710_RUST_SAVE)
++  add_dependencies(p710_native_delivery_save_tests p710_rust_save_header)
++  target_compile_definitions(p710_native_delivery_save_tests PRIVATE P710_RUST_SAVE)
++  target_link_options(p710_native_delivery_save_tests PRIVATE
++    "LINKER:--wrap=ja2_save_delivery_action")
++  add_test(NAME save.delivery_dispatch COMMAND p710_native_delivery_save_tests --delivery-dispatch)
+ endif()
+ 
+ add_executable(p710_native_section_save_tests
+diff --git a/tests/native-core/native_delivery_save_tests.cpp b/tests/native-core/native_delivery_save_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_delivery_save_tests.cpp
+@@ -0,0 +1,130 @@
++#include "types.h"
++#include "GameVersion.h"
++#include <cstdio>
++#include <cstdlib>
++#include <cwchar>
++#include <cstring>
++#include <vector>
++namespace {
++using Words=std::vector<UINT32>;
++Words actions;
++bool record;
++Words trace;
++unsigned cases,target,mode,changeAt,replacement;
++UINT32 guiCurrentSaveGameVersion;
++BOOLEAN gfBufferLoadFailed,gfResetAllPlayerKnowsEnemiesFlags;
++struct Header { UINT32 uiSavedGameVersion; };
++struct Cleanup { void FreeBuffer(){actions.push_back(0);} };
++void check(bool valid,const char* why){
++    if(!valid){std::fprintf(stderr,"FAIL: delivery case %u: %s\n",cases,why);std::exit(1);}
++}
++void emit(const Words& data){
++    if(!record)trace.insert(trace.end(),data.begin(),data.end());
++    if(record && !data.empty())check(std::fwrite(data.data(),4,data.size(),stdout)==data.size(),"record");
++}
++BOOLEAN visit(unsigned id,CHAR8** buffer=nullptr){
++    check(!gfBufferLoadFailed,"no reader after failure");
++    unsigned error=id==target?mode:0;
++    actions.insert(actions.end(),{id,guiCurrentSaveGameVersion,gfResetAllPlayerKnowsEnemiesFlags,error});
++    if(buffer)*buffer+=id;
++    if(id==changeAt)guiCurrentSaveGameVersion=replacement;
++    gfBufferLoadFailed=(error&2)!=0;
++    return !(error&1);
++}
++void ReportLoadProgress(const wchar_t* name,unsigned increment){
++    bool first=!std::wcscmp(name,L"Extra Vehicle Info...");
++    check(increment==1 && (first || !std::wcscmp(name,L"Contract renewal sequence stuff...")),"progress");
++    visit(first?1:4);
++}
++BOOLEAN LoadVehicleMovementInfoFromSavedGame(CHAR8** p){return visit(2,p);}
++BOOLEAN NewLoadVehicleMovementInfoFromSavedGame(CHAR8** p){return visit(3,p);}
++BOOLEAN LoadContractRenewalDataFromSaveGame(CHAR8** p){return visit(5,p);}
++BOOLEAN LoadLeaveItemList(CHAR8** p){return visit(6,p);}
++void AddVehicleFuelToSave(){visit(7);}
++BOOLEAN NewWayOfLoadingBobbyRMailOrdersToSaveGame(CHAR8** p){return visit(8,p);}
++void HandleOldBobbyRMailOrders(){visit(9);}
++struct Postal { BOOLEAN LoadShipmentListFromSaveGame(CHAR8** p){return visit(10,p);} } gPostalService;
++#define DebugMsg(...)
++}
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++namespace {
++unsigned plans,substitute;
++UINT32 expectedHeader;
++UINT8 rejected;
++}
++extern "C" UINT8 __real_ja2_save_delivery_action(UINT8,UINT32,UINT32);
++extern "C" UINT8 __wrap_ja2_save_delivery_action(UINT8 id,UINT32 v,UINT32 header){
++    check(id>=1 && id<=8 && id==++plans && v==guiCurrentSaveGameVersion && header==expectedHeader,
++          "step and versions");
++    check(!actions.empty() && (id!=1 || actions[0]==1) && (id!=2 || actions[actions.size()-4]==4),
++          "selection after progress");
++    const UINT8 expected[]={UINT8(v<61?0:v<84?1:2),UINT8(v<62?3:0),UINT8(v>=67?4:0),UINT8(v>=70?5:0),
++                            UINT8(v<=73?6:0),UINT8(v>=85?7:0),UINT8(v<85?8:0),UINT8(header>=106?9:0)};
++    const auto action=__real_ja2_save_delivery_action(id,v,header);
++    check(action==expected[id-1],"Rust action");
++    if(!substitute || (substitute==12 && id%2))return action;
++    const auto replacement=UINT8(substitute<=10?substitute-1:255);
++    if(action!=replacement)rejected|=1u<<(id-1);
++    return replacement;
++}
++#endif
++namespace {
++#include "SaveDeliverySteps.inc"
++BOOLEAN isolated(CHAR8*& fileBuffer,const Header& SaveGameHeader){
++    Cleanup saveInput;
++#ifdef P710_RUST_SAVE
++    plans=rejected=0;expectedHeader=SaveGameHeader.uiSavedGameVersion;
++#endif
++    UINT8 fallbacks=255;
++    const bool ok=ReadDeliverySteps(fileBuffer, saveInput, SaveGameHeader.uiSavedGameVersion, fallbacks);
++#ifdef P710_RUST_SAVE
++    check(plans==(ok?8u:target<=3?1u:target==5?3u:target==6?4u:target==8?6u:8u),"plan count");
++    check(fallbacks==rejected,"selected adapter branches");
++#else
++    check(!fallbacks,"native selection");
++#endif
++    return ok;
++}
++#undef DebugMsg
++void run(UINT32 v,UINT32 header,UINT32 known,unsigned at=0,UINT32 to=0,unsigned fail=0,unsigned error=0){
++    ++cases;actions.clear();target=fail;mode=error;changeAt=at;replacement=to;
++    guiCurrentSaveGameVersion=v;gfResetAllPlayerKnowsEnemiesFlags=known;gfBufferLoadFailed=FALSE;
++    CHAR8 bytes[40]{},*cursor=bytes;
++    const bool ok=isolated(cursor,{header});
++    check(!actions.empty() && actions[0]==1 && ok==(actions.size()%4==0) && (ok || actions.back()==0),"cleanup");
++    emit({v,header,known,at,to,fail,error,ok,UINT32(cursor-bytes),guiCurrentSaveGameVersion,
++          gfResetAllPlayerKnowsEnemiesFlags,gfBufferLoadFailed,UINT32(actions.size())});
++    emit(actions);
++}
++void matrix(){
++    trace.clear();cases=0;
++    for(UINT32 v=0;v<=187;v++)for(unsigned known:{0u,1u})run(v,known?105:106,known);
++    run(UINT32_MAX,0,1);run(0,UINT32_MAX,0);
++    for(unsigned id=1;id<=10;id++){
++        const UINT32 v=id==2 || id==7 || id==9?71:187;
++        for(unsigned to:{0u,61u,62u,67u,70u,73u,74u,83u,84u,85u,106u,UINT32_MAX})run(v,106,0,id,to);
++    }
++    for(unsigned id:{2u,3u,5u,6u,8u,10u})for(unsigned error:{1u,2u,3u}){
++        const UINT32 v=id==2?61:187;
++        run(v,106,0,0,0,id,error);run(v,106,0);
++    }
++}
++}
++int main(int argc,char** argv){
++#ifdef P710_RUST_SAVE
++    if(argc==2 && !std::strcmp(argv[1],"--delivery-dispatch")){
++        matrix();const auto reference=trace;
++        for(unsigned bad=1;bad<=12;bad++){
++            substitute=bad;matrix();check(trace==reference,"substitution trace");
++            substitute=0;matrix();check(trace==reference,"follow-up trace");
++        }
++        std::puts("PASS: delivery substitutions and clean follow-ups");
++        return 0;
++    }
++#endif
++    record=argc==2 && !std::strcmp(argv[1],"--delivery-record");
++    if(!record && (argc!=2 || std::strcmp(argv[1],"--delivery")))return 2;
++    matrix();if(!record)std::printf("PASS: %u delivery sequences\n",cases);
++    return std::ferror(stdout)?1:0;
++}

@@ -1,0 +1,248 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -6916,6 +6916,17 @@
+ 		TimingLogInitialize("TimeLog_LoadSavedGame.txt");
+ 	#endif
+ 
++#ifdef P710_RUST_SAVE
++	static_assert(SAVE__END_TURN_NUM == 248 && NUM_SAVE_GAMES > SAVE__END_TURN_NUM);
++	// Never index the table for the end-of-turn alias or an out-of-range request.
++	const UINT8 occupied = ubSavedGameID >= 0 && ubSavedGameID < SAVE__END_TURN_NUM
++		? gbSaveGameArray[ubSavedGameID] : 0;
++	const auto loadSlot = ja2_save_load_slot(ubSavedGameID, occupied);
++	if (loadSlot > SAVE__END_TURN_NUM || loadSlot != static_cast<UINT32>(ubSavedGameID) ||
++		(loadSlot != SAVE__END_TURN_NUM && !occupied))
++		return FALSE;
++	CreateSavedGameFileNameFromNumber(static_cast<UINT8>(loadSlot), zSaveGameName);
++#else
+ 	//is it a valid save number
+ 	if( ubSavedGameID < 0 )
+ 		return( FALSE );
+@@ -6930,6 +6941,7 @@
+ 
+ 	//Create the name of the file
+ 	CreateSavedGameFileNameFromNumber( ubSavedGameID, zSaveGameName );
++#endif
+ 
+ 	// Open, read and validate the first bounded record before changing the running game.
+ 	hFile = FileOpen( zSaveGameName, FILE_ACCESS_READ | FILE_OPEN_EXISTING, FALSE );
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -799,6 +799,7 @@
+ add_test(NAME save.input_commit COMMAND p710_native_save_input_tests --commit)
+ add_test(NAME save.input_semantic COMMAND p710_native_save_input_tests --semantic)
+ add_test(NAME save.input_option_commit COMMAND p710_native_save_input_tests --option-commit)
++add_test(NAME save.input_load_slot COMMAND p710_native_save_input_tests --load-slot)
+ add_test(NAME save.input_option_source COMMAND p710_native_save_input_tests --option-source)
+ add_test(NAME save.input_fixed_span COMMAND p710_native_save_input_tests --fixed-span)
+ add_test(NAME save.input_tactical_span COMMAND p710_native_save_input_tests --tactical-span)
+@@ -820,6 +821,7 @@
+     "LINKER:--wrap=ja2_save_input_length"
+     "LINKER:--wrap=ja2_save_read"
+     "LINKER:--wrap=ja2_save_tactical_teams"
++    "LINKER:--wrap=ja2_save_load_slot"
+     "LINKER:--wrap=ja2_save_option_source"
+     "LINKER:--wrap=ja2_save_fixed_span"
+     "LINKER:--wrap=ja2_save_event_span"
+@@ -829,6 +831,7 @@
+   add_test(NAME save.input_dispatch COMMAND p710_native_save_input_tests --dispatch)
+   add_test(NAME save.input_effects COMMAND p710_native_save_input_tests --effects)
+   add_test(NAME save.input_semantic_effects COMMAND p710_native_save_input_tests --semantic-effects)
++  add_test(NAME save.input_load_slot_effects COMMAND p710_native_save_input_tests --load-slot-effects)
+   add_test(NAME save.input_source_effect COMMAND p710_native_save_input_tests --source-effect)
+   add_test(NAME save.input_fixed_effect COMMAND p710_native_save_input_tests --fixed-effect)
+   add_test(NAME save.input_event_effects COMMAND p710_native_save_input_tests --event-effects)
+diff --git a/tests/native-core/native_save_input_tests.cpp b/tests/native-core/native_save_input_tests.cpp
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -24,6 +24,7 @@
+ #include <cstdio>
+ #include <cstring>
+ 
++extern UINT32 guiLastSaveGameNum;
+ extern UINT32 NativeTestSaveOptionSource(UINT32, UINT8, UINT8, GAME_OPTIONS&);
+ extern INT32 NativeTestSaveFixedSpan(UINT32);
+ extern std::size_t NativeTestSaveEventSpan(std::size_t,UINT32);
+@@ -127,6 +128,13 @@
+ unsigned tacticalCalls, tacticalRustCalls, directTacticalRustCalls;
+ unsigned teamRustCalls, laptopRustCalls;
+ bool directTactical;
++struct LoadSlotProbe {
++    bool enabled, mutate;
++    int id;
++    unsigned byte, calls, replacement;
++    unsigned opens, closes;
++    char path[32];
++} loadProbe{};
+ unsigned sourceCalls;
+ bool optionCommit, shortOptions, optionRetry;
+ UINT32 optionVersion;
+@@ -898,6 +906,18 @@
+     return {&p.context, &operations};
+ }
+ extern "C" HWFILE __wrap__Z8FileOpenPcjhS_(STR name, UINT32 options, BOOLEAN del, STR profile) {
++    if (loadProbe.enabled) {
++        check(p.active && gameStatePreserved() && untouched() && !p.world && name &&
++              options == (FILE_ACCESS_READ | FILE_OPEN_EXISTING) && !del && !profile && !loadProbe.closes);
++        ++loadProbe.opens;
++        if (name) {
++            std::size_t n = 0;
++            while (n < sizeof loadProbe.path && name[n]) ++n;
++            if (n < sizeof loadProbe.path) std::memcpy(loadProbe.path, name, n + 1);
++            else check(false);
++        }
++        return 0;
++    }
+     if (!p.active) return __real__Z8FileOpenPcjhS_(name, options, del, profile);
+     check(p.world == 0 && gameStatePreserved()
+           && options == (FILE_ACCESS_READ | FILE_OPEN_EXISTING) && !del);
+@@ -966,6 +986,11 @@
+     } catch (...) { mark(ReadError); throw; }
+ }
+ extern "C" void __wrap__Z9FileClosej(HWFILE file) {
++    if (loadProbe.enabled) {
++        check(p.active && file == 0 && loadProbe.opens == 1 && !loadProbe.closes);
++        ++loadProbe.closes;
++        return;
++    }
+     if (!p.active) { __real__Z9FileClosej(file); return; }
+     check(file == p.handle);
+     p.armed = false;
+@@ -1281,6 +1306,96 @@
+     return std::ferror(stdout) ? 1 : 0;
+ }
+ 
++#ifdef P710_RUST_SAVE
++extern "C" decltype(ja2_save_load_slot) __real_ja2_save_load_slot;
++extern "C" decltype(ja2_save_load_slot) __wrap_ja2_save_load_slot;
++extern "C" uint32_t __wrap_ja2_save_load_slot(int32_t id, uint8_t occupied) {
++    const auto slot = __real_ja2_save_load_slot(id, occupied);
++    if (!loadProbe.enabled) return slot;
++    check(p.active && gameStatePreserved() && untouched() && !p.world && !loadProbe.opens &&
++          LastLoadAttemptPreservedCurrentState() && !LastLoadAttemptState().fHeaderAvailable);
++    check(loadProbe.id == id && loadProbe.byte == occupied);
++    ++loadProbe.calls;
++    check(slot == (id == 248 || (id >= 0 && id < 248 && occupied) ? static_cast<UINT32>(id) : UINT32_MAX));
++    return loadProbe.mutate ? loadProbe.replacement : slot;
++}
++#endif
++
++int loadSlotMatrix(bool record, bool effects) {
++    static_assert(NUM_SAVE_GAMES == 255 && SAVE__END_TURN_NUM == 248);
++    wchar_t timed[] = L"Timed", regular[] = L"Save";
++    messages[MSG_SAVE_AUTOSAVE_FILENAME] = timed;
++    messages[MSG_SAVE_NAME] = regular;
++    guiLastSaveGameNum = 1;
++    gfDontStartTransitionFromLaptop = FALSE;
++    gpCustomizableTimerCallback = timerSentinel;
++    gubSaveGameLoc = slotSentinel;
++    gTacticalStatus.uiFlags = tacticalSentinel;
++    gpLoadBufferStart = &sentinel;
++    giLoadBufferSize = -217;
++    gfBufferLoadFailed = TRUE;
++    unsigned rows = 0;
++    auto sample = [&](int id, unsigned byte, bool mutate = false, UINT32 replacement = 0) {
++        std::memset(gbSaveGameArray, byte ? 0 : 1, sizeof gbSaveGameArray);
++        if (id >= 0 && id < NUM_SAVE_GAMES) gbSaveGameArray[id] = static_cast<BOOLEAN>(byte);
++        p = Probe{};
++        loadProbe = {};
++        loadProbe.id = id;
++        loadProbe.byte = id >= 0 && id < 248 ? byte : 0;
++        loadProbe.mutate = mutate;
++        loadProbe.replacement = replacement;
++        loadProbe.enabled = true;
++        p.active = true;
++        const BOOLEAN result = LoadSavedGame(id);
++        p.active = false;
++        loadProbe.enabled = false;
++#ifdef P710_RUST_SAVE
++        check(loadProbe.calls == 1);
++#else
++        check(loadProbe.calls == 0);
++#endif
++        const bool open = !mutate && (id == 248 || (id >= 0 && id < 248 && byte != 0));
++        char expected[32]{};
++        if (open) {
++            if (!id) std::snprintf(expected, sizeof expected, "SavedGames\\QuickSave.sav");
++            else if (id <= 5) std::snprintf(expected, sizeof expected, "SavedGames\\Timed%02d.sav", id);
++            else if (id <= 7 || id == 248)
++                std::snprintf(expected, sizeof expected, "SavedGames\\Auto%02d.sav", id == 6 ? 0 : 1);
++            else std::snprintf(expected, sizeof expected, "SavedGames\\Save%02d.sav", id - 7);
++        }
++        const auto attempt = LastLoadAttemptState();
++        if (!p.ok || result || p.used || p.world || !gameStatePreserved() || !untouched() ||
++            !attempt.fPreservedCurrentState || attempt.fHeaderAvailable || attempt.fOptionsAvailable ||
++            loadProbe.opens != unsigned(open) || loadProbe.closes != unsigned(open) ||
++            std::memcmp(expected, loadProbe.path, sizeof expected))
++            throw std::runtime_error("load slot");
++        ++rows;
++        const UINT32 row[] = {static_cast<UINT32>(id), byte, loadProbe.opens, loadProbe.closes};
++        if (record && (std::fwrite(row, sizeof row, 1, stdout) != 1 ||
++                       std::fwrite(loadProbe.path, sizeof loadProbe.path, 1, stdout) != 1))
++            throw std::runtime_error("load slot record");
++    };
++    if (effects) {
++        sample(0, 1, true, UINT32_MAX);
++        sample(0, 1, true, 1);
++        sample(247, 0, true, 247);
++        sample(248, 0, true, 0);
++        sample(249, 1, true, 249);
++        sample(-1, 1, true, 248);
++        sample(0, 1);
++        sample(248, 0);
++        std::puts("input: six substituted load slots rejected; quick and end-turn retries reach open");
++        return 0;
++    }
++    for (unsigned byte = 0; byte < 256; ++byte) {
++        for (int id = 0; id <= 255; ++id) sample(id, byte);
++        for (int id : {INT_MIN, -65536, -256, -8, -2, -1, 256, 257, 504, 65536, 65784, INT_MAX})
++            sample(id, byte);
++    }
++    if (!record) std::printf("input: %u load slot decisions and paths\n", rows);
++    return std::ferror(stdout) ? 1 : 0;
++}
++
+ int main(int argc, char** argv) {
+     if (argc == 2 && !std::strcmp(argv[1], "--option-source")) return optionSourceMatrix(false);
+     if (argc == 2 && !std::strcmp(argv[1], "--option-source-record")) return optionSourceMatrix(true);
+@@ -1309,6 +1424,9 @@
+     const bool tacticalEntry = optionCommit || (argc == 2 && !std::strcmp(argv[1], "--tactical-entry"));
+     const bool clockShort = argc == 2 && !std::strcmp(argv[1], "--clock-short");
+     const bool clockEntry = argc == 2 && !std::strcmp(argv[1], "--clock-entry");
++    const bool slotEffect = argc == 2 && !std::strcmp(argv[1], "--load-slot-effects");
++    const bool slotRecord = argc == 2 && !std::strcmp(argv[1], "--load-slot-record");
++    const bool slotMatrix = slotEffect || slotRecord || (argc == 2 && !std::strcmp(argv[1], "--load-slot"));
+     const bool invalidSlot = argc == 2 && !std::strcmp(argv[1], "--invalid-slot");
+     headerReturns = argc == 2 && !std::strcmp(argv[1], "--header-return");
+     headerPasses = preflight || commit || semantic || semanticEffects || tacticalReject || tacticalTeamReject ||
+@@ -1319,9 +1437,9 @@
+     if (argc != 1 && !record && !dispatch && !effects && !preflight
+         && !commit && !semantic && !semanticEffects && !tacticalSpan && !tacticalReject && !tacticalTeamReject &&
+         !tacticalShort && !tacticalEntry && !clockShort && !clockEntry &&
+-        !invalidSlot && !headerReturns) return 2;
++        !invalidSlot && !slotMatrix && !headerReturns) return 2;
+ #ifndef P710_RUST_SAVE
+-    if (dispatch || effects || semanticEffects || laptopEffect || eventEffects || fixedEffect || sourceEffect) return 2;
++    if (dispatch || effects || semanticEffects || laptopEffect || eventEffects || fixedEffect || sourceEffect || slotEffect) return 2;
+ #endif
+     is_networked = false;
+     pMessageStrings = messages;
+@@ -1340,6 +1458,16 @@
+         if (!verifyTacticalSpan()) return 1;
+         std::puts("input: tactical status spans verified without global effects");
+         return 0;
++    }
++
++    if (slotMatrix) {
++        try { return loadSlotMatrix(slotRecord, slotEffect); }
++        catch (const std::runtime_error& error) {
++            std::fprintf(stderr, "load slot mismatch: %s id=%d byte=%u replacement=%u opens=%u closes=%u\n",
++                         error.what(), loadProbe.id, loadProbe.byte, loadProbe.replacement,
++                         loadProbe.opens, loadProbe.closes);
++            return 1;
++        }
+     }
+ 
+     if (invalidSlot) {
