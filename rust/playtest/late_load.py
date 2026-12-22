@@ -10,7 +10,7 @@ def rows(data):
         require(len(fields) == 7 and fields[0] in
                 {"candidate", "clock", "destroy", "event_cut", "event_read", "event_result",
                  "header", "laptop_cut", "laptop_read", "laptop_result", "options", "tactical",
-                 "team", "team_result", "town"}
+                 "profile_cut", "profile_read", "profile_result", "team", "team_result", "town"}
                 and all(value.lstrip("-").isdigit() for value in fields[1:]),
                 "Ungültige Rückmeldung der späten Ladeprobe")
         result.append((fields[0], *map(int, fields[1:])))
@@ -177,14 +177,14 @@ def verify_team(data, trace, saved):
                 erneut_geladen=True)
 
 
-def verify_event(data, trace, saved, *, laptop=False):
+def verify_event(data, trace, saved, *, laptop=False, profile=False):
     parsed = rows(data)
-    block = "laptop" if laptop else "event"
+    block = "profile" if profile else "laptop" if laptop else "event"
     result = block + "_result"
     require([row[0] for row in parsed] ==
             ["town", "header", "options", "tactical", block + "_cut", result,
              "town", "header", "options", "tactical", "event_read",
-             *(["laptop_read"] if laptop else []), result],
+             *(["laptop_read"] if laptop or profile else []), *(["profile_read"] if profile else []), result],
             "Blockprüfung oder Kartenhandler in falscher Reihenfolge")
     (town_a, header_a, options_a, tactical_a, cut, result_a,
      town_b, header_b, options_b, tactical_b, read, *tail) = parsed
@@ -204,12 +204,20 @@ def verify_event(data, trace, saved, *, laptop=False):
     events_end = offset + 4 + count * 32
     require((attempt, span, actual_offset, ok) == (1, saved["bytes"], offset, 1) and
             count > 0 and events_end <= span, "Ereignisgrenze vor der Probe nicht belegt")
-    if laptop:
+    if laptop or profile:
         header_size = 257856  # Linux-x86-64-Layout der C++-Referenz.
-        require(limit + 1 == events_end + header_size <= span and
-                tail[0][1:] == (2, span, header_size, events_end, 1, 1),
-                "Kurzer Laptop-Kopf oder vollständige Kopie beim zweiten Versuch fehlt")
-        details = dict(laptopoffset=events_end, laptopkopfbytes=header_size, fehlende_laptopbytes=1)
+        start = events_end + header_size
+        require(tail[0][1:] == (2, span, header_size, events_end, 1, 1),
+                "Vollständiger Laptop-Kopf beim zweiten Versuch fehlt")
+        details = dict(laptopoffset=events_end, laptopkopfbytes=header_size)
+        if profile:
+            require(limit + 1 == start + 255 * 8089 <= span and
+                    tail[1][1:] == (2, span, 255, start, 1, 1),
+                    "Letztes Profil nicht exakt gekürzt oder Tabelle nicht vollständig nachgeladen")
+            details.update(profiloffset=start, profile=255, fehlende_profilbytes=1)
+        else:
+            require(limit + 1 == start <= span, "Laptop-Kopf nicht um genau ein Byte gekürzt")
+            details.update(fehlende_laptopbytes=1)
     else:
         require(limit + 1 == events_end, "Ereignisblock nicht um genau ein Byte gekürzt")
         details = dict(ereignisoffset=offset, fehlende_ereignisbytes=1)

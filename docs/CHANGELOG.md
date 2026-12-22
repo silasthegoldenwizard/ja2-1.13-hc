@@ -1,5 +1,33 @@
 # What’s new in Hades Core?
 
+## Patch 342
+
+**December 22, 2026** · [Build instructions](STATUS.md#build-the-game) · [Test results](RUST-PORT.md#what-the-tests-established)
+
+Since Alpha.4, 84 more integration patches have moved save-screen and
+loading decisions into Rust. The loader checks more lengths, identifiers
+and profile checksums before it clears the running game. It now rejects
+failures while restoring laptop files, temporary map files and NPC quotes,
+including reported write and close exceptions.
+
+This does **not** make loading reversible or saving atomic. Keep backups
+and [read the save warnings](STATUS.md#protect-your-saves).
+
+## Alpha.4
+
+**December 20, 2026** · [Download and build](STATUS.md#build-the-game)
+
+The attached source package now builds the C++ engine and all 29 Rust
+options together. It doesn’t include a game executable, game data or RakNet.
+
+Rust now handles inventory pool metadata and modern world-item headers.
+When saving a modern world-item record, the game writes zeroes to five
+padding bytes. Mods that use those bytes for their own data can lose it
+when you save. **Keep a separate backup.**
+
+Saving is still not atomic. [Read the save warnings](STATUS.md#protect-your-saves)
+before testing, especially if you use more than one page of save slots.
+
 ## December 16, 2026 · Rust development snapshot
 
 You can now [run the Rust tests](RUST-PORT.md#run-the-rust-tests)
@@ -42,4 +70,4 @@ save actions.
 If one save fails the initial check, the game marks that slot as invalid
 and redraws the list without restarting the campaign.
 
-[Full changelog, earlier changes and test results](CHANGELOG-20261216.md) · [Current status](STATUS.md)
+[Full changelog, earlier changes and test results](archive/CHANGELOG-20261216.md) · [Current status](STATUS.md)

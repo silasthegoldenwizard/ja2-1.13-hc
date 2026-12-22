@@ -1,0 +1,430 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -1546,6 +1546,62 @@
+ 
+ // WANNE - BMP: DONE!
+ // Changed by ADB, rev 1513
++static UINT8 ProfileOpinionColumns(UINT32 version)
++{
++#ifdef P710_RUST_SAVE
++	const auto columns = ja2_save_opinion_columns(version);
++	if ((columns == 0 && version < DYNAMIC_OPINIONS) ||
++	    (columns == 3 && version >= DYNAMIC_OPINIONS && version < DYNAMIC_DIALOGUE) ||
++	    (columns == 5 && version >= DYNAMIC_DIALOGUE && version < DRUG_SYSTEM_REDONE) ||
++	    (columns == 6 && version >= DRUG_SYSTEM_REDONE)) return columns;
++#endif
++	return version < DYNAMIC_OPINIONS ? 0 : version < DYNAMIC_DIALOGUE ? 3 : version < DRUG_SYSTEM_REDONE ? 5 : 6;
++}
++
++static void ExpandProfileOpinion(UINT32 (&dest)[6], const UINT32* src, UINT8 columns)
++{
++#ifdef P710_RUST_SAVE
++	Ja2SaveLegacyOpinion row{};
++	memcpy(row.words, src, columns * sizeof(UINT32));
++	const auto expanded = ja2_save_expand_opinion(columns, row);
++	if (!memcmp(expanded.words, row.words, sizeof(row.words)) && !expanded.words[5])
++	{
++		memcpy(dest, expanded.words, sizeof(dest));
++		return;
++	}
++#endif
++	for (unsigned j = 0; j < 6; ++j) dest[j] = j < columns ? src[j] : 0;
++}
++
++static bool ReadProfileOpinions(MERCPROFILESTRUCT& p, HWFILE file, CHAR8** buffer)
++{
++	static_assert(NUM_PROFILES == 255 && OPINION_FLAGMASKS_NUMBER == 6);
++	const auto columns = ProfileOpinionColumns(guiCurrentSaveGameVersion);
++	if (!columns) return true;
++	auto read = [&](void* dest, UINT32 bytes, const CHAR8* label) {
++		UINT32 got;
++		return buffer ? LoadDataFromBuffer(dest, *buffer, bytes, label) : FileRead(file, dest, bytes, &got);
++	};
++	bool loaded;
++	if (columns == 6)
++		loaded = read(p.usDynamicOpinionFlagmask, sizeof(p.usDynamicOpinionFlagmask), "MERCPROFILESTRUCT::usDynamicOpinionFlagmask");
++	else
++	{
++		UINT32 words[NUM_PROFILES * 5];
++		loaded = read(words, NUM_PROFILES * columns * sizeof(UINT32),
++		              columns == 3 ? "MERCPROFILESTRUCT::tmp2" : "MERCPROFILESTRUCT::tmp");
++		if (loaded)
++			for (unsigned i = 0; i < NUM_PROFILES; ++i)
++				ExpandProfileOpinion(p.usDynamicOpinionFlagmask[i], words + i * columns, columns);
++	}
++	// File reads fail immediately. Buffer reads leave the cursor in place
++	// and set gfBufferLoadFailed; still try the remaining fields as before.
++	if (!loaded && !buffer) return false;
++	if (columns >= 5 && !read(p.sDynamicOpinionLongTerm, sizeof(p.sDynamicOpinionLongTerm),
++	                          "MERCPROFILESTRUCT::sDynamicOpinionLongTerm") && !buffer) return false;
++	return true;
++}
++
+ //BOOLEAN MERCPROFILESTRUCT::Load(HWFILE hFile, bool forceLoadOldVersion)
+ BOOLEAN MERCPROFILESTRUCT::Load(HWFILE hFile, bool forceLoadOldVersion, bool forceLoadOldEncryption, bool wasSavedWithEncryption)
+ {
+@@ -1864,70 +1920,7 @@
+ 				}
+ 			}
+ 
+-			if ( guiCurrentSaveGameVersion >= DYNAMIC_OPINIONS )
+-			{
+-				if ( guiCurrentSaveGameVersion >= DYNAMIC_DIALOGUE )
+-				{
+-					if ( guiCurrentSaveGameVersion >= DRUG_SYSTEM_REDONE )
+-					{
+-						if ( !FileRead( hFile, &this->usDynamicOpinionFlagmask, sizeof(usDynamicOpinionFlagmask), &uiNumBytesRead ) )
+-						{
+-							return(FALSE);
+-						}
+-					}
+-					else
+-					{
+-						UINT32 tmp[NUM_PROFILES][5];
+-						if ( !FileRead( hFile, &tmp, sizeof(tmp), &uiNumBytesRead ) )
+-						{
+-							return(FALSE);
+-						}
+-
+-						for ( UINT16 profile = 0; profile < NUM_PROFILES; ++profile )
+-						{
+-							UINT8 i = 0;
+-							for ( i = 0; i < 5; ++i )
+-							{
+-								this->usDynamicOpinionFlagmask[profile][i] = tmp[profile][i];
+-							}
+-
+-							for ( ; i < OPINION_FLAGMASKS_NUMBER; ++i )
+-							{
+-								this->usDynamicOpinionFlagmask[profile][i] = tmp[profile][i];
+-							}
+-						}
+-					}
+-
+-					if ( !FileRead( hFile, &this->sDynamicOpinionLongTerm, sizeof(sDynamicOpinionLongTerm), &uiNumBytesRead ) )
+-					{
+-						return(FALSE);
+-					}
+-				}
+-				else
+-				{
+-					UINT32 tmp[NUM_PROFILES][3];
+-					if ( !FileRead( hFile, &tmp, sizeof(tmp), &uiNumBytesRead ) )
+-					{
+-						return(FALSE);
+-					}
+-
+-					for ( UINT16 profile = 0; profile < NUM_PROFILES; ++profile )
+-					{
+-						UINT8 i = 0;
+-						for ( i = 0; i < 3; ++i )
+-						{
+-							this->usDynamicOpinionFlagmask[profile][i] = tmp[profile][i];
+-						}
+-
+-						for ( ; i < OPINION_FLAGMASKS_NUMBER; ++i )
+-						{
+-							this->usDynamicOpinionFlagmask[profile][i] = tmp[profile][i];
+-						}
+-
+-						sDynamicOpinionLongTerm[profile] = 0;
+-					}
+-				}
+-			}
++			if (!ReadProfileOpinions(*this, hFile, nullptr)) return FALSE;
+ 
+ 			// Flugente: voice set
+ 			if ( guiCurrentSaveGameVersion >= SEPARATE_VOICESETS )
+@@ -2402,58 +2395,7 @@
+ 				LoadDataFromBuffer(&this->ubSnitchExposedCooldown, *ppBuffer, sizeof(ubSnitchExposedCooldown), "MERCPROFILESTRUCT::ubSnitchExposedCooldown");
+ 			}
+ 
+-			if ( guiCurrentSaveGameVersion >= DYNAMIC_OPINIONS )
+-			{
+-				if ( guiCurrentSaveGameVersion >= DYNAMIC_DIALOGUE )
+-				{
+-					if ( guiCurrentSaveGameVersion >= DRUG_SYSTEM_REDONE )
+-					{
+-						LoadDataFromBuffer(&this->usDynamicOpinionFlagmask, *ppBuffer, sizeof(usDynamicOpinionFlagmask), "MERCPROFILESTRUCT::usDynamicOpinionFlagmask");
+-					}
+-					else
+-					{
+-						UINT32 tmp[NUM_PROFILES][5];
+-						LoadDataFromBuffer(&tmp, *ppBuffer, sizeof(tmp), "MERCPROFILESTRUCT::tmp");
+-
+-						for ( UINT16 profile = 0; profile < NUM_PROFILES; ++profile )
+-						{
+-							UINT8 i = 0;
+-							for ( i = 0; i < 5; ++i )
+-							{
+-								this->usDynamicOpinionFlagmask[profile][i] = tmp[profile][i];
+-							}
+-
+-							for ( ; i < OPINION_FLAGMASKS_NUMBER; ++i )
+-							{
+-								this->usDynamicOpinionFlagmask[profile][i] = tmp[profile][i];
+-							}
+-						}
+-					}
+-
+-					LoadDataFromBuffer(&this->sDynamicOpinionLongTerm, *ppBuffer, sizeof(sDynamicOpinionLongTerm), "MERCPROFILESTRUCT::sDynamicOpinionLongTerm");
+-				}
+-				else
+-				{
+-					UINT32 tmp[NUM_PROFILES][3];
+-					LoadDataFromBuffer(&tmp, *ppBuffer, sizeof(tmp), "MERCPROFILESTRUCT::tmp2");
+-
+-					for ( UINT16 profile = 0; profile < NUM_PROFILES; ++profile )
+-					{
+-						UINT8 i = 0;
+-						for ( i = 0; i < 3; ++i )
+-						{
+-							this->usDynamicOpinionFlagmask[profile][i] = tmp[profile][i];
+-						}
+-
+-						for ( ; i < OPINION_FLAGMASKS_NUMBER; ++i )
+-						{
+-							this->usDynamicOpinionFlagmask[profile][i] = tmp[profile][i];
+-						}
+-
+-						sDynamicOpinionLongTerm[profile] = 0;
+-					}
+-				}
+-			}
++			if (!ReadProfileOpinions(*this, 0, ppBuffer)) return FALSE;
+ 
+ 			// Flugente: voice set
+ 			if ( guiCurrentSaveGameVersion >= SEPARATE_VOICESETS )
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1036,6 +1036,8 @@
+ add_test(NAME save.soldiers_matrix COMMAND p710_native_save_header_tests --soldiers)
+ add_test(NAME save.profile_items_matrix COMMAND p710_native_save_header_tests --profile-items)
+ add_test(NAME save.profile_items_short COMMAND p710_native_save_header_tests --profile-items-short)
++add_test(NAME save.opinions_matrix COMMAND p710_native_save_header_tests --opinions)
++add_test(NAME save.opinions_legacy COMMAND p710_native_save_header_tests --opinions-legacy)
+ add_test(NAME save.profiles_matrix COMMAND p710_native_save_header_tests --profiles)
+ add_test(NAME save.header_route_matrix COMMAND p710_native_save_header_tests --header-route)
+ add_test(NAME save.quick_load_matrix COMMAND p710_native_save_header_tests --quick-load)
+@@ -1059,7 +1061,7 @@
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_save_header_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_save_header_tests PRIVATE P710_RUST_SAVE)
+-  foreach(symbol IN ITEMS embedded_step soldier_slot soldier_keys profile_items profile_item profile_count profile_action header_route quick_load slot hint navigate shortcut turn layout select filename header version field read elements
++  foreach(symbol IN ITEMS embedded_step soldier_slot soldier_keys profile_items profile_item opinion_columns expand_opinion profile_count profile_action header_route quick_load slot hint navigate shortcut turn layout select filename header version field read elements
+       history_encode history_decode finance_encode finance_decode
+       history_page finance_page ledger_count ledger_last
+       finance_scan finance_sum finance_debits posting cash_pack cash_unpack
+@@ -1069,6 +1071,7 @@
+   add_test(NAME save.embedded_dispatch COMMAND p710_native_save_header_tests --embedded-dispatch)
+   add_test(NAME save.soldiers_dispatch COMMAND p710_native_save_header_tests --soldiers-dispatch)
+   add_test(NAME save.profile_items_dispatch COMMAND p710_native_save_header_tests --profile-items-dispatch)
++  add_test(NAME save.opinions_dispatch COMMAND p710_native_save_header_tests --opinions-dispatch)
+   add_test(NAME save.profiles_dispatch COMMAND p710_native_save_header_tests --profiles-dispatch)
+   add_test(NAME save.header_route_dispatch COMMAND p710_native_save_header_tests --header-route-dispatch)
+   add_test(NAME save.quick_load_dispatch COMMAND p710_native_save_header_tests --quick-load-dispatch)
+diff --git a/tests/native-core/native_save_header_tests.cpp b/tests/native-core/native_save_header_tests.cpp
+--- a/tests/native-core/native_save_header_tests.cpp
++++ b/tests/native-core/native_save_header_tests.cpp
+@@ -1281,6 +1281,170 @@
+ }
+ #endif
+ 
++namespace opinions {
++static_assert(NUM_PROFILES == 255 && OPINION_FLAGMASKS_NUMBER == 6);
++unsigned width(unsigned version) {
++    return version < 156 ? 0 : version < 157 ? 3 : version < 163 ? 5 : 6;
++}
++UINT32 value(unsigned i, unsigned j) {
++    return 0x81000000u + (i + 1) * 65536 + j * 257 + 19;
++}
++constexpr unsigned all = 255 * 6 * 4;
++struct Block { ProfileBytes data; unsigned start; };
++Block block(unsigned version) {
++    unsigned offset = 0;
++    auto data = profile_items::writeItems(2, offset);
++    check(offset == 924, "opinion fixed part");
++    const auto& p = gMercProfiles[0];
++    const auto addr = reinterpret_cast<const char*>(&p);
++    const auto insertion = reinterpret_cast<const char*>(&p.usStrategicInsertionData) - addr;
++    const auto afterZ = reinterpret_cast<const char*>(&p.bSectorZ) + 1 - addr;
++    if (version < 185) {
++        check(((afterZ + 1) & ~1) + 2 == insertion, "opinion insertion layout");
++        data.erase(data.begin() + insertion + 2, data.begin() + insertion + 4);
++        data.erase(data.begin() + insertion - 2, data.begin() + insertion);
++        offset -= 4;
++    }
++    const unsigned start = offset + 4 + 24 + 104 + 3;
++    check(data.size() == start + all + 255 + 19, "opinion suffix layout");
++    data.resize(start);
++    data[start-3] = 18; data[start-2] = 52; data[start-1] = 87;
++    for (unsigned i = 0; i < 255; ++i) {
++        for (unsigned j = 0; j < width(version); ++j) {
++            const auto v = value(i, j);
++            for (unsigned b = 0; b < 4; ++b) data.push_back(static_cast<CHAR8>(v >> (8*b)));
++        }
++    }
++    if (version >= 157) for (unsigned i = 0; i < 255; ++i) data.push_back(static_cast<CHAR8>(131+i));
++    if (version >= 173) data.insert(data.end(), 4, 33);
++    if (version >= 180) data.insert(data.end(), 4, 34);
++    if (version >= 184) data.insert(data.end(), 11, 35);
++    return {data,start};
++}
++void run(const Block& b, unsigned version, bool file, unsigned mode) {
++    const auto cols = width(version);
++    const unsigned mask = cols * 255 * 4;
++    const unsigned tail = mode == 1 ? 1 : mode == 2 ? mask-1 : mode == 3 ? mask+254 : b.data.size()-b.start;
++    ProfileBytes data(b.data.begin(), b.data.begin()+b.start+tail);
++    const auto copy = data;
++    auto& p = gMercProfiles[1];
++    std::memset(p.usDynamicOpinionFlagmask, 19, sizeof(p.usDynamicOpinionFlagmask));
++    std::memset(p.sDynamicOpinionLongTerm, 27, sizeof(p.sDynamicOpinionLongTerm));
++    guiCurrentSaveGameVersion = version;
++    gfBufferLoadFailed = FALSE;
++    bool rc;
++    unsigned used;
++    if (file) {
++        char path[64];
++        std::snprintf(path, sizeof(path), "saves/opinion-%u-%u", version, mode);
++        auto h = FileOpen(path, FILE_ACCESS_WRITE | FILE_CREATE_ALWAYS, FALSE);
++        UINT32 put = 0;
++        check(h && FileWrite(h, data.data(), data.size(), &put) && put == data.size(), "opinion file output");
++        FileClose(h);
++        h = FileOpen(path, FILE_ACCESS_READ | FILE_OPEN_EXISTING, FALSE);
++        check(h && FileGetSize(h) == data.size(), "opinion file input");
++        rc = p.Load(h, false, false, true);
++        used = FileGetPos(h);
++        FileClose(h);
++    } else {
++        gpLoadBufferStart = data.data();
++        giLoadBufferSize = data.size();
++        auto cursor = data.data();
++        rc = p.Load(&cursor, false, false, true);
++        used = cursor - data.data();
++        gpLoadBufferStart = nullptr;
++        giLoadBufferSize = 0;
++    }
++    auto progress = tail >= mask ? mask : 0u;
++    const auto longStart = progress;
++    if (version >= 157 && tail-progress >= 255) progress += 255;
++    if (file || !mode) progress = tail;
++    check(rc == !mode && bool(gfBufferLoadFailed) == (!file && mode), "opinion result");
++    check(used == b.start + progress && data == copy, "opinion cursor");
++    check(p.usBackground == 0x3412 && p.ubSnitchExposedCooldown == 87, "opinion prefix");
++    UINT32 masks[255][6]{};
++    if (cols == 6 && file && tail < mask) std::memcpy(masks, data.data()+b.start, tail);
++    else if (tail >= mask) {
++        for (unsigned i = 0; i < 255; ++i)
++            for (unsigned j = 0; j < cols; ++j) masks[i][j] = value(i,j);
++    }
++    INT8 terms[255]{};
++    if (version >= 157 && (longStart == mask || !file)) {
++        const auto available = tail - longStart;
++        const auto n = available >= 255 ? 255u : file ? available : 0u;
++        std::memcpy(terms, data.data()+b.start+longStart, n);
++    }
++    check(!std::memcmp(masks, p.usDynamicOpinionFlagmask, sizeof(masks)), "opinion columns");
++    check(!std::memcmp(terms, p.sDynamicOpinionLongTerm, sizeof(terms)), "opinion long term");
++    for (unsigned x : {version, unsigned(file), mode, used, unsigned(rc), unsigned(gfBufferLoadFailed)}) record32(x);
++    for (const auto& row : p.usDynamicOpinionFlagmask) for (auto v : row) record32(v);
++    for (auto v : p.sDynamicOpinionLongTerm) record32(static_cast<UINT8>(v));
++    gfBufferLoadFailed = FALSE;
++}
++void matrix(bool legacy) {
++    unsigned attempts = 0;
++    for (unsigned v : {155u, 156u, 157u, 162u, 163u, 172u, 187u}) {
++        if ((v >= 156 && v < 163) != legacy) continue;
++        auto b = block(v);
++        for (bool file : {false,true}) {
++            run(b, v, file, 0); ++attempts;
++            const unsigned last = v < 156 || v >= 173 ? 0 : v == 156 ? 2 : 3;
++            for (unsigned mode = 1; mode <= last; ++mode) {
++                run(b, v, file, mode);
++                run(b, v, file, 0);
++                attempts += 2;
++            }
++        }
++    }
++    check(attempts == (legacy ? 38u : 32u), "opinion cases");
++}
++}
++
++#ifdef P710_RUST_SAVE
++struct OpinionProbe {
++    unsigned version, replacement, calls, rows;
++} opinionProbe;
++extern "C" UINT8 __real_ja2_save_opinion_columns(UINT32);
++extern "C" UINT8 __wrap_ja2_save_opinion_columns(UINT32 version) {
++    const auto columns = __real_ja2_save_opinion_columns(version);
++    auto& p = opinionProbe;
++    if (!p.version) return columns;
++    check(version == p.version && !p.calls++ && !p.rows && columns == opinions::width(version), "opinion width ABI");
++    return p.replacement < 256 ? UINT8(p.replacement) : columns;
++}
++extern "C" Ja2SaveOpinion __real_ja2_save_expand_opinion(UINT8, Ja2SaveLegacyOpinion);
++extern "C" Ja2SaveOpinion __wrap_ja2_save_expand_opinion(UINT8 columns, Ja2SaveLegacyOpinion row) {
++    auto result = __real_ja2_save_expand_opinion(columns, row);
++    auto& p = opinionProbe;
++    if (!p.version) return result;
++    check(p.calls == 1 && p.rows < 255 && columns == opinions::width(p.version), "opinion row ABI");
++    for (unsigned j = 0; j < 6; ++j) {
++        const auto expected = j < columns ? opinions::value(p.rows, j) : 0u;
++        check((j == 5 || row.words[j] == expected) && result.words[j] == expected, "opinion word ABI");
++    }
++    if (p.rows++ == 254 && p.replacement >= 256 && p.replacement < 262)
++        result.words[p.replacement-256] ^= 0x80000000u;
++    return result;
++}
++void opinionDispatch() {
++    for (unsigned v : {155u, 156u, 157u, 162u, 163u, 187u}) {
++        const auto b = opinions::block(v);
++        const bool expand = v >= 156 && v < 163;
++        for (bool file : {false,true}) {
++            for (unsigned fault : {0u,3u,5u,6u,255u,256u,257u,258u,259u,260u,261u}) {
++                if (fault == opinions::width(v) || (fault >= 256 && !expand)) continue;
++                for (auto replacement : {fault, 262u}) {
++                    opinionProbe = {v,replacement,0,0};
++                    opinions::run(b, v, file, 0);
++                    check(opinionProbe.calls == 1 && opinionProbe.rows == (expand ? 255u : 0u), "opinion dispatch");
++                    opinionProbe = {};
++                }
++            }
++        }
++    }
++}
++#endif
++
+ struct HeaderRouteProbe {
+     bool active;
+     INT32 reply;
+@@ -3965,6 +4129,28 @@
+             if (!recording) std::cout << "PASS: 44 profile inventory sequences\n";
+             return std::cout ? 0 : 1;
+         }
++#ifdef P710_RUST_SAVE
++        if (argc == 2 && !std::strcmp(argv[1], "--opinions-dispatch")) {
++            opinionDispatch();
++            cleanup();
++            std::cout << "PASS: opinion substitutions and clean follow-ups\n";
++            return 0;
++        }
++#endif
++        recording = argc == 2 && !std::strcmp(argv[1], "--opinions-legacy-record");
++        if (recording || (argc == 2 && !std::strcmp(argv[1], "--opinions-legacy"))) {
++            opinions::matrix(true);
++            cleanup();
++            if (!recording) std::cout << "PASS: 38 legacy opinion sequences\n";
++            return std::cout ? 0 : 1;
++        }
++        recording = argc == 2 && !std::strcmp(argv[1], "--opinions-record");
++        if (recording || (argc == 2 && !std::strcmp(argv[1], "--opinions"))) {
++            opinions::matrix(false);
++            cleanup();
++            if (!recording) std::cout << "PASS: 32 profile opinion sequences\n";
++            return std::cout ? 0 : 1;
++        }
+         if (argc != 1) {
+ #ifdef P710_RUST_SAVE
+             if (argc == 2 && !std::strcmp(argv[1], "--hints-dispatch")) {

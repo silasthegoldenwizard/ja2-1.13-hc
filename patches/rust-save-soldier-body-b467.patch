@@ -1,0 +1,380 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -7271,14 +7271,61 @@
+         }
+         return true;
+     }
+-    bool soldier() {
++    bool readSoldierBody(bool verify) {
++        const auto* pod = next;
+         int inventory;
+         if (!skip(1916) || !read(inventory) || inventory < 0 || inventory > NUM_INV_SLOTS) return false;
+-        for (int i = 0; i < inventory; ++i)
+-            if (!object(1) || !skip(2 * sizeof(int))) return false;
++        UINT32 items = 0;
++        for (int i = 0; i < inventory; ++i) {
++            const auto* head = next;
++            if (!object(1, verify ? ObjectRules::Standalone : ObjectRules::Soldier) ||
++                !skip(2 * sizeof(int))) return false;
++            UINT16 item;
++            memcpy(&item, head, sizeof(item));
++            items += item + static_cast<UINT8>(head[2]);
++        }
++        const auto* tail = next;
++        if (!skip(3103)) return false;
++        if (!verify) return true;
++
++        // The statistics follow the variable inventory. Only direct inventory
++        // entries count, even when attachments or active bags were traversed.
++        const auto stat = [&](size_t i) {
++            INT8 value;
++            memcpy(&value, tail + 2968 + i, 1);
++            return static_cast<UINT32>(value + 1);
++        };
++        UINT32 sum = 1;
++        sum += stat(1); sum *= stat(2);
++        sum += stat(4); sum *= stat(5);
++        sum += stat(3); sum *= stat(8);
++        sum += stat(11); sum *= stat(9);
++        sum += stat(10); sum *= stat(0);
++        sum += static_cast<UINT8>(pod[1197]) + 1;
++        UINT32 saved;
++        memcpy(&saved, pod + 1528, sizeof(saved));
++        return sum + items == saved;
++    }
++    size_t soldierBody(const UINT8* classes) const {
++        auto cursor = *this;
++        const size_t native = cursor.readSoldierBody(true) ? left - cursor.left : 0;
++#ifdef P710_RUST_SAVE
++        const auto bytes = ja2_save_soldier_body_187(
++            {reinterpret_cast<const UINT8*>(next), left}, {classes, MAXITEMS});
++        if (bytes == native) return bytes;
++#else
++        (void)classes;
++#endif
++        return native;
++    }
++    bool soldier(bool verify, const UINT8* classes) {
++        if (verify) {
++            const auto bytes = soldierBody(classes);
++            if (!bytes || !skip(bytes)) return false;
++        } else if (!readSoldierBody(false)) return false;
+         UINT32 nodes;
+         UINT8 keys;
+-        return skip(3103) && read(nodes) && nodes <= left / sizeof(PathSt) &&
++        return read(nodes) && nodes <= left / sizeof(PathSt) &&
+             skip(nodes * sizeof(PathSt)) && read(keys) && (!keys || skip(NUM_KEYS * sizeof(KEY_ON_RING)));
+     }
+     bool groupWord(UINT32& value) {
+@@ -7409,10 +7456,10 @@
+         }
+         return true;
+     }
+-    bool soldiers() {
++    bool soldiers(bool verify, const UINT8* classes) {
+         for (int i = 0; i < TOTAL_SOLDIERS; ++i) {
+             UINT8 active;
+-            if (!read(active) || (active && !soldier())) return false;
++            if (!read(active) || (active && !soldier(verify, classes))) return false;
+         }
+         return true;
+     }
+@@ -7687,7 +7734,7 @@
+     return native;
+ }
+ 
+-size_t SoldierSpan187(const CHAR8* start, size_t remaining) {
++size_t SoldierSpan187(const CHAR8* start, size_t remaining, bool verify) {
+     static_assert(TOTAL_SOLDIERS == 1284 && MAXITEMS == 16001 && NUM_INV_SLOTS == 55 &&
+         MAX_ITEMS_IN_LBE == 12 && NONE == 0 && sizeof(int) == 4 && sizeof(UINT32) == 4);
+     static_assert(SIZEOF_LBENODE_POD == 20 && offsetof(LBENODE, uniqueID) == 12);
+@@ -7696,11 +7743,18 @@
+     static_assert(sizeof(STRUCT_AIData) + sizeof(STRUCT_Flags) + sizeof(STRUCT_TimeChanges) +
+         sizeof(STRUCT_TimeCounters) + sizeof(DRUGS) + sizeof(STRUCT_Statistics) + sizeof(STRUCT_Pathing) == 3103);
+     SaveSpan187 cursor{start, remaining};
+-    const size_t native = cursor.soldiers() ? remaining - cursor.left : 0;
++    static_assert(sizeof(STRUCT_Statistics) + sizeof(STRUCT_Pathing) == 3103 - 2968);
+ #ifdef P710_RUST_SAVE
+-    // Item is populated from the active mod. Never assume a built-in list of bags.
+     UINT8 gear[MAXITEMS];
+-    for (size_t i = 0; i < MAXITEMS; ++i) gear[i] = Item[i].usItemClass == IC_LBEGEAR;
++    SaveItemClasses187(gear);
++#else
++    const UINT8* gear = nullptr;
++#endif
++    const size_t native = cursor.soldiers(verify, gear) ? remaining - cursor.left : 0;
++#ifdef P710_RUST_SAVE
++    if (verify && !native) return 0;
++    // The original extent API takes only boolean LBE membership.
++    for (auto& flags : gear) flags &= 1;
+     const auto bytes = ja2_save_soldier_span_187(
+         {reinterpret_cast<const UINT8*>(start), remaining}, {gear, sizeof(gear)});
+     if (bytes == native) return bytes;
+@@ -7805,7 +7859,23 @@
+ }
+ 
+ size_t NativeTestSoldierSpan187(const CHAR8* start, size_t remaining) {
+-    return SoldierSpan187(start, remaining);
++    return SoldierSpan187(start, remaining, false); // extent-only legacy fixtures
++}
++
++size_t NativeTestCheckedSoldiers187(const CHAR8* start, size_t remaining)
++{
++    return SoldierSpan187(start, remaining, true);
++}
++
++size_t NativeTestSoldierBody187(const CHAR8* start, size_t remaining)
++{
++#ifdef P710_RUST_SAVE
++    UINT8 classes[MAXITEMS];
++    SaveItemClasses187(classes);
++#else
++    const UINT8* classes = nullptr;
++#endif
++    return SaveSpan187{start, remaining}.soldierBody(classes);
+ }
+ #endif
+ 
+@@ -8193,7 +8263,7 @@
+ 			const auto bytes = MapKnowledgeSpan187(cursor, remaining, maps);
+ 			return consume(maps) && consume(bytes);
+ 		};
+-		if (!consume(SoldierSpan187(cursor, remaining)) ||
++		if (!consume(SoldierSpan187(cursor, remaining, true)) ||
+ 			!consume(FileMailSpan187(cursor, remaining)) ||
+ 			!strategyAndMaps() ||
+ 			!consume(DialogueSpan187(cursor, remaining)) ||
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1081,6 +1081,7 @@
+ add_test(NAME save.soldier_paths_matrix COMMAND p710_native_save_header_tests --soldier-paths)
+ add_test(NAME save.profile_items_matrix COMMAND p710_native_save_header_tests --profile-items)
+ add_test(NAME save.profile_items_short COMMAND p710_native_save_header_tests --profile-items-short)
++add_test(NAME save.soldier_body_matrix COMMAND p710_native_save_header_tests --soldier-body)
+ add_test(NAME save.profile_checksum_matrix COMMAND p710_native_save_header_tests --profile-checksum)
+ add_test(NAME save.profile_bounds COMMAND p710_native_save_header_tests --profile-bounds)
+ add_test(NAME save.opinions_matrix COMMAND p710_native_save_header_tests --opinions)
+@@ -1121,6 +1122,8 @@
+   add_test(NAME save.soldier_paths_dispatch COMMAND p710_native_save_header_tests --soldier-paths-dispatch)
+   add_test(NAME save.profile_items_dispatch COMMAND p710_native_save_header_tests --profile-items-dispatch)
+   target_link_options(p710_native_save_header_tests PRIVATE "LINKER:--wrap=ja2_save_profile_checksum_187")
++  target_link_options(p710_native_save_header_tests PRIVATE "LINKER:--wrap=ja2_save_soldier_body_187")
++  add_test(NAME save.soldier_body_dispatch COMMAND p710_native_save_header_tests --soldier-body-dispatch)
+   add_test(NAME save.profile_checksum_dispatch COMMAND p710_native_save_header_tests --profile-checksum-dispatch)
+   add_test(NAME save.profile_bounds_dispatch COMMAND p710_native_save_header_tests --profile-bounds-dispatch)
+   add_test(NAME save.opinions_dispatch COMMAND p710_native_save_header_tests --opinions-dispatch)
+diff --git a/tests/native-core/native_save_header_tests.cpp b/tests/native-core/native_save_header_tests.cpp
+--- a/tests/native-core/native_save_header_tests.cpp
++++ b/tests/native-core/native_save_header_tests.cpp
+@@ -4427,6 +4427,189 @@
+ }
+ }
+ 
++extern size_t NativeTestSoldierBody187(const CHAR8*, size_t);
++extern size_t NativeTestCheckedSoldiers187(const CHAR8*, size_t);
++namespace soldier_body {
++#ifdef P710_RUST_SAVE
++const CHAR8* expectedStart;
++size_t expectedBytes, expectedBody;
++unsigned calls, fault;
++extern "C" decltype(ja2_save_soldier_body_187) __real_ja2_save_soldier_body_187;
++extern "C" size_t __wrap_ja2_save_soldier_body_187(Ja2SaveBytes input, Ja2SaveBytes classes) {
++    ++calls;
++    if (!expectedStart) return __real_ja2_save_soldier_body_187(input, classes);
++    check(input.data == reinterpret_cast<const UINT8*>(expectedStart) && input.len == expectedBytes &&
++          classes.data && classes.len == MAXITEMS && classes.data[5] == 2 && classes.data[6] == 2 &&
++          classes.data[7] == 1 && classes.data[9] == 0, "soldier body arguments");
++    const auto result = __real_ja2_save_soldier_body_187(input, classes);
++    check(result == expectedBody, "soldier body Rust result");
++    switch (fault) {
++        case 1: return result ? 0 : input.len;
++        case 2: return result + 1;
++        case 3: return SIZE_MAX;
++        default: return result;
++    }
++}
++#endif
++
++using Bytes = SoldierBytes;
++Bytes object(UINT16 item, UINT8 number = 1, int count = 1, UINT16 ref = 0, UINT8 action = 0,
++             const Bytes& attachment = {}, const Bytes& bag = {}) {
++    Bytes out(9, 0);
++    std::memcpy(out.data(), &item, 2);
++    out[2] = static_cast<CHAR8>(number);
++    std::memcpy(out.data() + 5, &count, 4);
++    for (int i = 0; i < count; ++i) {
++        const auto start = out.size();
++        out.resize(start + sizeof(ObjectData) + 4);
++        auto* data = out.data() + start;
++        if (!bag.empty()) data[offsetof(ObjectData, lbe.bLBE)] = -1;
++        std::memcpy(data + offsetof(ObjectData, gun.usGunAmmoItem), &ref, 2);
++        std::memcpy(data + offsetof(ObjectData, misc.usBombItem), &ref, 2);
++        data[offsetof(ObjectData, misc.bActionValue)] = action;
++        if (!attachment.empty()) {
++            data[sizeof(ObjectData)] = 1;
++            out.insert(out.end(), attachment.begin(), attachment.end());
++        }
++        if (!bag.empty()) {
++            out.insert(out.end(), 24, 0);
++            out[out.size() - 12] = 19;
++            out[out.size() - 4] = 1;
++            out.insert(out.end(), bag.begin(), bag.end());
++        }
++    }
++    return out;
++}
++
++void run(bool dispatch) {
++    SOLDIERTYPE p;
++    p.ubProfile = NO_PROFILE;
++    using Field = INT8 STRUCT_Statistics::*;
++    constexpr Field fields[] = {
++        &STRUCT_Statistics::bLife, &STRUCT_Statistics::bLifeMax,
++        &STRUCT_Statistics::bAgility, &STRUCT_Statistics::bDexterity,
++        &STRUCT_Statistics::bStrength, &STRUCT_Statistics::bMarksmanship,
++        &STRUCT_Statistics::bMedical, &STRUCT_Statistics::bMechanical,
++        &STRUCT_Statistics::bExplosive, &STRUCT_Statistics::bExpLevel
++    };
++    const INT8 stats[] = {50, 91, 72, 83, 65, 58, 16, 24, 49, 6};
++    for (unsigned i = 0; i < 10; ++i) p.stats.*fields[i] = stats[i];
++    const auto offset = [&](auto& value) {
++        return reinterpret_cast<const char*>(&value) - reinterpret_cast<const char*>(&p);
++    };
++    check(p.inv.size() == 55 && offset(p.endOfPOD) == 1916, "soldier body layout");
++    Item[5].usItemClass = IC_GUN;
++    Item[6].usItemClass = IC_LAUNCHER;
++    Item[7].usItemClass = IC_LBEGEAR;
++    const auto bags = LBEArray.size();
++    const auto id = gLastLBEUniqueID;
++    unsigned rows = 0;
++    auto sample = [&](const std::vector<Bytes>& items, UINT32 difference, bool valid = true) {
++        Bytes data(1 + 1916 + 4);
++        const int count = static_cast<int>(items.size());
++        std::memcpy(data.data() + 1 + 1916, &count, 4);
++        for (int i = 0; i < count; ++i) {
++            const auto& item = items[i];
++            std::memcpy(&p.inv[i].usItem, item.data(), 2);
++            p.inv[i].ubNumberOfObjects = static_cast<UINT8>(item[2]);
++            data.insert(data.end(), item.begin(), item.end());
++            const int counters[] = {-101, 54638};
++            data.resize(data.size() + sizeof(counters));
++            std::memcpy(data.data() + data.size() - sizeof(counters), counters, sizeof(counters));
++        }
++        const auto n = data.size() - 1 + 3103;
++        data.resize(1 + n + 5); // empty route and no keys
++        auto* start = data.data() + 1;
++        const auto pos = n - sizeof(STRUCT_Pathing) - sizeof(STRUCT_Statistics);
++        for (auto k : fields) start[pos + (offset(p.stats.*k) - offset(p.stats))] = p.stats.*k;
++        start[offset(p.ubProfile)] = static_cast<CHAR8>(p.ubProfile);
++        const UINT32 saved = p.GetChecksum() ^ difference;
++        std::memcpy(start + offset(p.uiMercChecksum), &saved, 4);
++        for (int i = 0; i < count; ++i) {
++            p.inv[i].usItem = NONE;
++            p.inv[i].ubNumberOfObjects = 0;
++        }
++        const auto expected = valid && !difference ? n : 0;
++        const auto copy = data;
++        for (unsigned test = 0; test < (dispatch ? 3u : 1u); ++test) {
++#ifdef P710_RUST_SAVE
++            calls = 0;
++            fault = dispatch ? 1 + test : 0;
++            expectedStart = start;
++            expectedBytes = n + 5;
++            expectedBody = expected;
++#endif
++            const auto used = NativeTestSoldierBody187(start, n + 5);
++            check(used == expected && data == copy && LBEArray.size() == bags && gLastLBEUniqueID == id,
++                  "soldier body result");
++#ifdef P710_RUST_SAVE
++            check(calls == 1, "one soldier body call");
++#endif
++            record32(used);
++        }
++        ++rows;
++    };
++    for (unsigned i = 0; i <= 10; ++i) {
++        for (int n = 0; n < 256; ++n) {
++            if (i == 10) p.ubProfile = static_cast<UINT8>(n);
++            else p.stats.*fields[i] = static_cast<INT8>(n - 128);
++            sample({}, 0);
++            sample({}, UINT32{1} << (n % 32));
++        }
++        if (i < 10) p.stats.*fields[i] = stats[i];
++    }
++    const auto empty = object(0, 0, 0);
++    for (const auto& item : {empty, object(5, 0), object(16000), object(3, 255, 255), object(8, 3, 511),
++                            object(7, 1, 1, 0, 0, {}, object(6)), object(7, 1, 1, 0, 0, empty, object(9, 3, 3))}) {
++        sample({item}, UINT32_MAX);
++        sample({item}, 0);
++    }
++    for (int count : {0, 1, 2, 19, 55}) {
++        std::vector<Bytes> items;
++        for (int i = 0; i < count; ++i) items.push_back(object(11 + i));
++        sample(items, 0);
++    }
++    for (int id : {5, 6, 9, 234}) {
++        for (int ref : {0, 16000, 16001, 65535}) {
++            for (int action : {0, 3}) {
++                const auto item = object(id, 1, 1, ref, action);
++                const bool valid = ref < MAXITEMS || id == 9 || (id == 234 && action != 3);
++                sample({item}, 0, valid);
++                sample({object(7, 1, 1, 0, 0, {}, item)}, 0, valid);
++                sample({object(0, 0, 1, 0, 0, item)}, 0, valid);
++            }
++        }
++    }
++    if (!dispatch) {
++        // Check the production selection, including non-first active slots.
++#ifdef P710_RUST_SAVE
++        expectedStart = nullptr;
++        calls = 0;
++#endif
++        Bytes table;
++        std::vector<size_t> sums;
++        for (int i = 0; i < TOTAL_SOLDIERS; ++i) {
++            const bool active = i == 0 || i == 642 || i == TOTAL_SOLDIERS - 1;
++            table.push_back(active);
++            if (!active) continue;
++            sums.push_back(table.size() + offset(p.uiMercChecksum));
++            table.insert(table.end(), 5023 + 5, 0);
++            table[sums.back()] = 7; // all stats and profile zero, no inventory
++        }
++        for (const auto pos : sums) {
++            table[pos] ^= 1;
++            check(!NativeTestCheckedSoldiers187(table.data(), table.size()), "soldier table rejection");
++            table[pos] ^= 1;
++            check(NativeTestCheckedSoldiers187(table.data(), table.size()) == table.size(), "soldier table retry");
++        }
++#ifdef P710_RUST_SAVE
++        check(calls == 1 + 2 + 3 + 3 * 3, "soldier table short circuit");
++#endif
++    }
++    check(rows == 5747, "soldier body matrix size");
++}
++}
++
+ int main(int argc, char** argv) {
+     try {
+         Temporary temporary;
+@@ -4456,6 +4639,19 @@
+             cleanup();
+             if (!recording) std::cout << (checksumFault ? "PASS: profile checksum substitutions\n"
+                                                        : "PASS: profile checksums before teardown\n");
++            return std::cout ? 0 : 1;
++        }
++        recording = argc == 2 && !std::strcmp(argv[1], "--soldier-body-record");
++#ifdef P710_RUST_SAVE
++        const bool bodyFault = argc == 2 && !std::strcmp(argv[1], "--soldier-body-dispatch");
++#else
++        constexpr bool bodyFault = false;
++#endif
++        if (recording || bodyFault || (argc == 2 && !std::strcmp(argv[1], "--soldier-body"))) {
++            soldier_body::run(bodyFault);
++            cleanup();
++            if (!recording) std::cout << (bodyFault ? "PASS: soldier body substitutions\n"
++                                                       : "PASS: soldier bodies before teardown\n");
+             return std::cout ? 0 : 1;
+         }
+         recording = argc == 2 && !std::strcmp(argv[1], "--profiles-record");

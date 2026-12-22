@@ -49,6 +49,49 @@ pub extern "C" fn ja2_save_load_preflight(
 }
 
 #[no_mangle]
+pub extern "C" fn ja2_save_retry_schedules(
+    has_header: u8,
+    version: u32,
+    previous: u32,
+    retrying: u8,
+) -> u32 {
+    u32::from(preflight::retry_schedules(
+        (has_header != 0).then_some(version),
+        previous,
+        retrying != 0,
+    ))
+}
+
+#[repr(C)]
+pub struct Ja2SaveFailureRoute {
+    pub resume: u32,
+    pub source: u32,
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_failure_route(
+    preserved: u8,
+    options: u8,
+    from_game: u8,
+    force_generic: u8,
+) -> Ja2SaveFailureRoute {
+    let route = preflight::failure_route(
+        preserved != 0,
+        options != 0,
+        from_game != 0,
+        force_generic != 0,
+    );
+    Ja2SaveFailureRoute {
+        resume: u32::from(route.resume),
+        source: match route.source {
+            preflight::MessageSource::Generic => 0,
+            preflight::MessageSource::Current => 1,
+            preflight::MessageSource::Candidate => 2,
+        },
+    }
+}
+
+#[no_mangle]
 pub extern "C" fn ja2_save_load_failure_message(
     inventory: u8,
     squad: u8,
@@ -79,10 +122,80 @@ pub extern "C" fn ja2_save_tactical_teams(input: Ja2SaveTacticalTeams) -> Ja2Sav
     }
 }
 
+/// 0: force old inventory, 1: take both header fields, 2: read full options next.
+#[no_mangle]
+pub extern "C" fn ja2_save_option_source(version: u32) -> u32 {
+    use preflight::OptionSource;
+    match preflight::option_source(version) {
+        OptionSource::OldInventory => 0,
+        OptionSource::Header => 1,
+        OptionSource::Front => 2,
+    }
+}
+
+/// Positive physical prefix size for ValidateDataInBuffer, or zero on invalid sizes.
+#[no_mangle]
+pub extern "C" fn ja2_save_fixed_span(
+    version: u32,
+    status: usize,
+    sector: usize,
+    clock: usize,
+) -> i32 {
+    preflight::fixed_span(version, status, sector, clock).unwrap_or(0)
+}
+
+/// Zero denotes rejection; even an empty queue has a four-byte count.
+#[no_mangle]
+pub extern "C" fn ja2_save_event_span(available: usize, count: u32, width: usize) -> usize {
+    preflight::event_span(available, count, width).unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::mem::{align_of, offset_of, size_of};
+
+    #[test]
+    fn options_source_uses_full_version() {
+        let source: extern "C" fn(u32) -> u32 = ja2_save_option_source;
+        assert_eq!(source(101), 0);
+        assert_eq!(source(102), 1);
+        assert_eq!(source(119), 1);
+        assert_eq!(source(120), 2);
+        assert_eq!(source(65_536), 2);
+    }
+
+    #[test]
+    fn tactical_clock_length_fits_the_signed_reader() {
+        let span: extern "C" fn(u32, usize, usize, usize) -> i32 = ja2_save_fixed_span;
+        assert_eq!(span(109, 756, 5, 62), 819);
+        assert_eq!(span(110, 756, 5, 62), 823);
+        assert_eq!(span(110, i32::MAX as usize, 5, 62), 0);
+    }
+
+    #[test]
+    fn strategic_events_return_total_or_zero() {
+        let span: extern "C" fn(usize, u32, usize) -> usize = ja2_save_event_span;
+        assert_eq!(span(4, 0, 32), 4);
+        assert_eq!(span(35, 1, 32), 0);
+        assert_eq!(span(36, 1, 32), 36);
+        assert_eq!(span(usize::MAX, u32::MAX, usize::MAX), 0);
+    }
+
+    #[test]
+    fn failure_abi_treats_flags_as_nonzero_and_preserves_full_versions() {
+        let retry: extern "C" fn(u8, u32, u32, u8) -> u32 = ja2_save_retry_schedules;
+        let route: extern "C" fn(u8, u8, u8, u8) -> Ja2SaveFailureRoute = ja2_save_failure_route;
+        assert_eq!(retry(255, 0x1005e, 0, 0), 0);
+        assert_eq!(retry(0, 95, 94, 0), 1);
+        assert_eq!(retry(255, 0, 0, 2), 0);
+        assert_eq!(std::mem::size_of::<Ja2SaveFailureRoute>(), 8);
+        for (force, source) in [(0, 2), (255, 0)] {
+            let rc = route(2, 7, 255, force);
+            assert_eq!((rc.resume, rc.source), (1, source));
+        }
+        assert_eq!(route(0, 1, 1, 0).source, 1);
+    }
 
     #[test]
     fn abi_rejection_and_message_codes() {

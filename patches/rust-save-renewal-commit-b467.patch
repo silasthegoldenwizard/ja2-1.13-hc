@@ -1,0 +1,468 @@
+diff --git a/Ja2/PendingDelivery.h b/Ja2/PendingDelivery.h
+--- a/Ja2/PendingDelivery.h
++++ b/Ja2/PendingDelivery.h
+@@ -2,6 +2,8 @@
+ 
+ #include "MapLBERollback.h"
+ #include "Overhead Types.h"
++#include <vector>
++#include "Merc Contract.h"
+ #include "BobbyRMailOrder.h"
+ 
+ class MERC_LEAVE_ITEM;
+@@ -37,3 +39,22 @@
+ };
+ 
+ std::size_t SavedOrderBytes(INT32 count);
++
++// The legacy movement reader creates strategic groups and is not staged here.
++class PendingVehicleGroups {
++	std::vector<INT8> groups;
++public:
++	bool read(CHAR8** buffer);
++	void publish();
++};
++
++class PendingRenewals {
++	std::vector<CONTRACT_NEWAL_LIST_NODE> entries;
++	UINT8 count = 0;
++	bool ready = false;
++public:
++	bool read(CHAR8** buffer);
++	void publish();
++};
++
++UINT16 SavedRenewalCount(UINT16 slots, std::size_t capacity, UINT8 active);
+diff --git a/Tactical/Vehicles.cpp b/Tactical/Vehicles.cpp
+--- a/Tactical/Vehicles.cpp
++++ b/Tactical/Vehicles.cpp
+@@ -2,6 +2,7 @@
+ #include <cstdint>
+ #endif
+ 	#include "Vehicles.h"
++#include "PendingDelivery.h"
+ 	#include "Strategic Pathing.h"
+ 	#include "Assignments.h"
+ 	#include "Strategic Movement.h"
+@@ -2836,13 +2837,21 @@
+ }
+ 
+ 
+-BOOLEAN NewLoadVehicleMovementInfoFromSavedGame(CHAR8** ppBuffer)
++bool PendingVehicleGroups::read(CHAR8** ppBuffer)
+ {
+ 	if ( ppBuffer == NULL || *ppBuffer == NULL )
+ 		return FALSE;
+ 
+ 	CHAR8* pCursor = *ppBuffer;
+-	std::vector<INT8> loadedGroups(MAX_VEHICLES, 0);
++	try
++	{
++		groups.resize(MAX_VEHICLES);
++	}
++	catch (const std::bad_alloc&)
++	{
++		gfBufferLoadFailed = TRUE;
++		return false;
++	}
+ #ifdef P710_RUST_SAVE
+ 	const auto plan = ja2_save_vehicle_groups(0);
+ 	if (plan.stored + plan.create != MAX_VEHICLES || plan.create) return FALSE;
+@@ -2851,12 +2860,24 @@
+ 	for ( int cnt = 0; cnt < MAX_VEHICLES; ++cnt )
+ #endif
+ 	{
+-		if (!LoadDataFromBuffer(&loadedGroups[cnt], pCursor, sizeof(INT8), "NewVehicleMovementInfo"))
++		if (!LoadDataFromBuffer(&groups[cnt], pCursor, sizeof(INT8), "NewVehicleMovementInfo"))
+ 			return FALSE;
+ 	}
+ 
+-	gubVehicleMovementGroups.swap(loadedGroups);
+ 	*ppBuffer = pCursor;
++	return TRUE;
++}
++
++void PendingVehicleGroups::publish()
++{
++	if (!groups.empty()) gubVehicleMovementGroups.swap(groups);
++}
++
++BOOLEAN NewLoadVehicleMovementInfoFromSavedGame(CHAR8** ppBuffer)
++{
++	PendingVehicleGroups pending;
++	if (!pending.read(ppBuffer)) return FALSE;
++	pending.publish();
+ 	return TRUE;
+ }
+ 
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -7126,7 +7126,8 @@
+             sizeof(BOOLEAN) == 1 && NUM_PROFILES == 255 && sizeof(NewBobbyRayOrderStruct) == 824);
+         UINT8 renewals;
+         if (slots > capacity || !skip(MAX_VEHICLES * sizeof(INT8)) ||
+-            !skip(slots * sizeof(CONTRACT_NEWAL_LIST_NODE)) || !read(renewals) || renewals > slots) return false;
++            !skip(slots * sizeof(CONTRACT_NEWAL_LIST_NODE)) || !read(renewals) ||
++            SavedRenewalCount(slots, capacity, renewals) == UINT16_MAX) return false;
+         for (size_t i = 0; i < lists; ++i) {
+             BOOLEAN present;
+             if (!read(present)) return false;
+@@ -7795,6 +7796,16 @@
+ }
+ }
+ 
++UINT16 SavedRenewalCount(UINT16 slots, std::size_t capacity, UINT8 active)
++{
++    const UINT16 native = slots <= capacity && active <= slots ? active : UINT16_MAX;
++#ifdef P710_RUST_SAVE
++    const auto count = ja2_save_renewal_count(slots, capacity, active);
++    if (count == native) return count;
++#endif
++    return native;
++}
++
+ std::size_t SavedOrderBytes(INT32 count)
+ {
+     constexpr std::size_t width = sizeof(NewBobbyRayOrderStruct);
+diff --git a/Strategic/Merc Contract.cpp b/Strategic/Merc Contract.cpp
+--- a/Strategic/Merc Contract.cpp
++++ b/Strategic/Merc Contract.cpp
+@@ -1,6 +1,7 @@
+ 
+ 	#include "types.h"
+ 	#include "Merc Contract.h"
++#include "PendingDelivery.h"
+ 	#include "Soldier Profile.h"
+ 	#include "history.h"
+ 	#include "finances.h"
+@@ -127,36 +128,54 @@
+ }
+ 
+ 
++bool PendingRenewals::read(CHAR8** buffer)
++{
++	const UINT16 slots = giMAXIMUM_NUMBER_OF_PLAYER_SLOTS;
++	if (slots > ContractRenewalList.size())
++	{
++		gfBufferLoadFailed = TRUE;
++		return false;
++	}
++	try
++	{
++		// Write only the configured prefix, preserving the rest of the table.
++		entries = ContractRenewalList;
++	}
++	catch (const std::bad_alloc&)
++	{
++		gfBufferLoadFailed = TRUE;
++		return false;
++	}
++	for (UINT16 i = 0; i < slots; ++i)
++		if (!LoadDataFromBuffer(&entries[i], *buffer, sizeof(entries[i]), "Contract Renewal Node")) return false;
++
++	UINT8 active;
++	if (!LoadDataFromBuffer(&active, *buffer, sizeof(active), "Num Contract Renewals")) return false;
++	const auto result = SavedRenewalCount(slots, entries.size(), active);
++	if (result == UINT16_MAX)
++	{
++		gfBufferLoadFailed = TRUE;
++		return false;
++	}
++	count = static_cast<UINT8>(result);
++	ready = true;
++	return true;
++}
++
++void PendingRenewals::publish()
++{
++	if (!ready) return;
++	ContractRenewalList.swap(entries);
++	ubNumContractRenewals = count;
++	ready = false;
++}
++
+ BOOLEAN LoadContractRenewalDataFromSaveGame(CHAR8** ppBuffer)
+ {
+-	if ( giMAXIMUM_NUMBER_OF_PLAYER_SLOTS < 0 ||
+-		static_cast<size_t>(giMAXIMUM_NUMBER_OF_PLAYER_SLOTS) > ContractRenewalList.size() )
+-	{
+-		gfBufferLoadFailed = TRUE;
+-		return(FALSE);
+-	}
+-
+-	std::vector<CONTRACT_NEWAL_LIST_NODE> loadedRenewals = ContractRenewalList;
+-	UINT8 loadedRenewalCount = 0;
+-	for ( int idx = 0; idx < giMAXIMUM_NUMBER_OF_PLAYER_SLOTS; idx++ ) {
+-		if ( !LoadDataFromBuffer(&loadedRenewals[idx], *ppBuffer, sizeof(CONTRACT_NEWAL_LIST_NODE), "Contract Renewal Node") )
+-		{
+-			return(FALSE);
+-		}
+-	}
+-
+-	if ( !LoadDataFromBuffer(&loadedRenewalCount, *ppBuffer, sizeof(loadedRenewalCount), "Num Contract Renewals") ||
+-		loadedRenewalCount > giMAXIMUM_NUMBER_OF_PLAYER_SLOTS )
+-	{
+-		gfBufferLoadFailed = TRUE;
+-		return(FALSE);
+-	}
+-
+-
+-
+-	ContractRenewalList.swap(loadedRenewals);
+-	ubNumContractRenewals = loadedRenewalCount;
+-	return(TRUE);
++	PendingRenewals pending;
++	if (!pending.read(ppBuffer)) return FALSE;
++	pending.publish();
++	return TRUE;
+ }
+ 
+ void BeginContractRenewalSequence( )
+diff --git a/Ja2/SaveDeliverySteps.inc b/Ja2/SaveDeliverySteps.inc
+--- a/Ja2/SaveDeliverySteps.inc
++++ b/Ja2/SaveDeliverySteps.inc
+@@ -29,6 +29,8 @@
+ 
+ 	ReportLoadProgress( L"Extra Vehicle Info...", 1 );
+ 
++	PendingVehicleGroups groups;
++	PendingRenewals renewals;
+ 	const auto movement = select(Step::Movement, Action::Groups, 61);
+ 	if (movement == Action::OldGroups)
+ 	{
+@@ -44,7 +46,7 @@
+ 	}
+ 	else if (movement == Action::Groups)
+ 	{
+-		if ( !NewLoadVehicleMovementInfoFromSavedGame(&fileBuffer) || gfBufferLoadFailed )
++		if ( !groups.read(&fileBuffer) || gfBufferLoadFailed )
+ 		{
+ 			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("NewLoadVehicleMovementInfoFromSavedGame failed"));
+ 			saveInput.FreeBuffer();
+@@ -65,7 +67,7 @@
+ 
+ 	if (select(Step::Contracts, Action::Contracts, 67) == Action::Contracts)
+ 	{
+-		LoadContractRenewalDataFromSaveGame(&fileBuffer);
++		renewals.read(&fileBuffer);
+ 		if ( gfBufferLoadFailed )
+ 		{
+ 			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadContractRenewalDataFromSaveGame failed"));
+@@ -135,6 +137,8 @@
+ 		#endif
+ 	}
+ 	// The postal reader has now installed its own complete replacement.
++	groups.publish();
++	renewals.publish();
+ 	items.publish();
+ 	orders.publish();
+ 	return TRUE;
+diff --git a/tests/native-core/native_delivery_save_tests.cpp b/tests/native-core/native_delivery_save_tests.cpp
+--- a/tests/native-core/native_delivery_save_tests.cpp
++++ b/tests/native-core/native_delivery_save_tests.cpp
+@@ -42,6 +42,14 @@
+ BOOLEAN LoadLeaveItemList(CHAR8** p){return visit(6,p);}
+ void AddVehicleFuelToSave(){visit(7);}
+ BOOLEAN NewWayOfLoadingBobbyRMailOrdersToSaveGame(CHAR8** p){return visit(8,p);}
++struct PendingVehicleGroups {
++    BOOLEAN read(CHAR8** p){return NewLoadVehicleMovementInfoFromSavedGame(p);}
++    void publish(){}
++};
++struct PendingRenewals {
++    BOOLEAN read(CHAR8** p){return LoadContractRenewalDataFromSaveGame(p);}
++    void publish(){}
++};
+ struct PendingLeaveList {
+     BOOLEAN read(CHAR8** p){return LoadLeaveItemList(p);}
+     void publish(){}
+diff --git a/tests/native-core/check_save_load_failure_propagation.py b/tests/native-core/check_save_load_failure_propagation.py
+--- a/tests/native-core/check_save_load_failure_propagation.py
++++ b/tests/native-core/check_save_load_failure_propagation.py
+@@ -24,7 +24,7 @@
+         "LoadSquadInfoFromSavedGameFile",
+         "LoadVehicleInformationFromSavedGame",
+         "LoadVehicleMovementInfoFromSavedGame",
+-        "NewLoadVehicleMovementInfoFromSavedGame",
++        "groups.read",
+         "LoadNewVehiclesFromSaveGame",
+         "LoadMilitiaMovementInformationFromSavedGame",
+         "LoadBulletStructureFromSavedGame",
+@@ -58,7 +58,7 @@
+     campaign = (root / "Ja2" / "SaveCampaignBlocks.inc").read_text(encoding="latin-1")
+     failures = []
+     for loader in loaders:
+-        if loader in ("LoadVehicleMovementInfoFromSavedGame", "NewLoadVehicleMovementInfoFromSavedGame",
++        if loader in ("LoadVehicleMovementInfoFromSavedGame", "groups.read",
+                       "items.read", "orders.read"):
+             call = (rf'if \( !{re.escape(loader)}\(&fileBuffer\) \|\| gfBufferLoadFailed \)'
+                     r'\s*\{[^{}]*saveInput\.FreeBuffer\(\);\s*return\(FALSE\);')
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1843,6 +1843,8 @@
+ endif()
+ add_test(NAME saves.original_leave_item_lifecycle COMMAND p710_native_leave_item_save_tests)
+ target_link_options(p710_native_leave_item_save_tests PRIVATE "LINKER:--wrap=malloc")
++target_link_options(p710_native_leave_item_save_tests PRIVATE "LINKER:--wrap=_Znwm")
++add_test(NAME save.renewal_commit_matrix COMMAND p710_native_leave_item_save_tests --renewal-commit)
+ add_test(NAME save.delivery_commit_matrix COMMAND p710_native_leave_item_save_tests --delivery-commit)
+ add_test(NAME save.leave_replace_matrix COMMAND p710_native_leave_item_save_tests --leave-replace)
+ target_link_options(p710_native_leave_item_save_tests PRIVATE
+@@ -1856,6 +1858,8 @@
+   target_link_options(p710_native_leave_item_save_tests PRIVATE "LINKER:--wrap=ja2_save_delivery_span_187")
+   target_link_options(p710_native_leave_item_save_tests PRIVATE "LINKER:--wrap=ja2_save_leave_action")
+   target_link_options(p710_native_leave_item_save_tests PRIVATE "LINKER:--wrap=ja2_save_order_bytes")
++  target_link_options(p710_native_leave_item_save_tests PRIVATE "LINKER:--wrap=ja2_save_renewal_count")
++  add_test(NAME save.renewal_commit_dispatch COMMAND p710_native_leave_item_save_tests --renewal-commit-dispatch)
+   add_test(NAME save.delivery_commit_dispatch COMMAND p710_native_leave_item_save_tests --delivery-commit-dispatch)
+   add_test(NAME save.leave_replace_dispatch COMMAND p710_native_leave_item_save_tests --leave-replace-dispatch)
+   add_test(NAME save.delivery_span_dispatch COMMAND p710_native_leave_item_save_tests --delivery-span-dispatch)
+diff --git a/tests/native-core/native_leave_item_save_tests.cpp b/tests/native-core/native_leave_item_save_tests.cpp
+--- a/tests/native-core/native_leave_item_save_tests.cpp
++++ b/tests/native-core/native_leave_item_save_tests.cpp
+@@ -808,8 +808,144 @@
+     if (!record) test(3445, 2, 3, 72);
+ }
+ }
++#ifdef P710_RUST_SAVE
++namespace {
++unsigned renewalFault, renewalCalls;
++bool observeRenewals;
++UINT8 expectedActive;
++}
++extern "C" decltype(ja2_save_renewal_count) __real_ja2_save_renewal_count;
++extern "C" UINT16 __wrap_ja2_save_renewal_count(UINT16 slots, size_t capacity, UINT8 active) {
++    const auto count = __real_ja2_save_renewal_count(slots,capacity,active);
++    if (!observeRenewals) return count;
++    ++renewalCalls;
++    check(slots == giMAXIMUM_NUMBER_OF_PLAYER_SLOTS && capacity == 260 && active == expectedActive,
++          "renewal table bounds and count");
++    check(count == (slots <= capacity && active <= slots ? active : UINT16_MAX), "renewal prefix");
++    switch (renewalFault) {
++        case 1: return count ? 0 : 1;
++        case 2: return count == UINT16_MAX ? 255 : UINT16_MAX;
++        case 3: return 256;
++        default: return count;
++    }
++}
++#endif
++extern UINT8 ubNumContractRenewals;
++namespace { size_t denyVector; }
++extern "C" void* __real__Znwm(size_t);
++extern "C" void* __wrap__Znwm(size_t n) {
++    if (denyVector && n == denyVector) {
++        denyVector = 0;
++        throw std::bad_alloc();
++    }
++    return __real__Znwm(n);
++}
++namespace deliveryTest {
++void renewal(int slots, int count, unsigned limit, int refuse) {
++    setupDeliverySpan();configurePostal();
++    for (int pass = 0; pass < 2; ++pass) {
++        const int n = pass ? 4 : slots;
++        const int active = pass ? 2 : count;
++        const unsigned width = n > 260 ? 4 : n;
++        if (!pass) {
++            gubVehicleMovementGroups.assign(10, -5);
++            ContractRenewalList.assign(260, {17,{81,72,48}});
++            ubNumContractRenewals = 3;
++        }
++        auto bytes = deliveryFixture(width,0);
++        bytes[10+4*width] = active;
++        auto post = postalHeader(0);
++        bytes.insert(bytes.end(), post.begin(), post.end());
++        auto copy = bytes;
++        auto* priorGroups = gubVehicleMovementGroups.data();
++        auto* priorNodes = ContractRenewalList.data();
++        const auto oldGroups = gubVehicleMovementGroups;
++        const auto oldNodes = ContractRenewalList;
++        const auto oldCount = ubNumContractRenewals;
++        giMAXIMUM_NUMBER_OF_PLAYER_SLOTS = n;
++        gpLoadBufferStart = reinterpret_cast<CHAR8*>(copy.data());
++        auto* cursor = gpLoadBufferStart;
++        giLoadBufferSize = pass ? bytes.size() : limit;
++        check(unsigned(giLoadBufferSize) <= bytes.size(),"renewal range");
++        gfBufferLoadFailed = FALSE;
++        Cleanup cleanup;UINT8 bits=0;
++        const auto size = unsigned(giLoadBufferSize);
++        const auto body = bytes.size() - 12;
++        const bool valid = n <= 260 && active <= n;
++        const bool recording = record;
++#ifdef P710_RUST_SAVE
++        renewalCalls = 0;
++        expectedActive = active;
++        observeRenewals = true;
++#endif
++        record = false;
++        region(bytes, size, n, valid && size >= body ? body : 0);
++        record = recording;
++        denyVector = pass ? 0 : refuse;
++        bool ok = false, threw = false;
++        try { ok = ReadDeliverySteps(cursor,cleanup,187,bits); }
++        catch(const std::bad_alloc&) { threw = true; }
++        const auto used = cursor-gpLoadBufferStart;
++        const bool groups = gubVehicleMovementGroups.data()!=priorGroups;
++        const bool nodes = ContractRenewalList.data()!=priorNodes;
++#ifdef P710_RUST_SAVE
++        observeRenewals = false;
++        const bool reachesCount = n <= 260 && size >= leaveOffset(n);
++        check(renewalCalls == (reachesCount ? (pass || !refuse ? 2u : 1u) : 0u),
++              "renewal decision in preflight and reader");
++#endif
++        check(ok == (valid && size == bytes.size() && (pass || !refuse)) && !threw &&
++              bool(gfBufferLoadFailed) == !ok && cleanup.calls == unsigned(!ok), "renewal result and cleanup");
++        check(groups == ok && nodes == ok,"both tables change only after accepted post");
++        if (!pass && refuse) check(used == (refuse == 10 ? 0 : 10), "renewal allocation cursor");
++        check(!denyVector && !bits && bytes==copy,"renewal inputs");
++        check(gubVehicleMovementGroups.size()==10 && (groups ? !std::memcmp(bytes.data(),gubVehicleMovementGroups.data(),10) : gubVehicleMovementGroups==oldGroups),"groups");
++        auto expected = oldNodes;
++        if(nodes)std::memcpy(expected.data(),bytes.data()+10,width*4);
++        check(ContractRenewalList.size()==260 && !std::memcmp(expected.data(),ContractRenewalList.data(),1040) && ubNumContractRenewals==(nodes?active:oldCount),"renewals and unused tail");
++        check(!pass || (ok && groups && nodes && !gfBufferLoadFailed && !threw && !cleanup.calls && size_t(used)==bytes.size()),"valid renewal retry");
++        if(failures)std::exit(1);
++        if (!pass && record) {
++            const UINT32 row[]={unsigned(ok),unsigned(gfBufferLoadFailed),UINT32(used),cleanup.calls,
++                unsigned(groups),unsigned(nodes),unsigned(ubNumContractRenewals),unsigned(threw)};
++            check(std::fwrite(row,4,8,stdout)==8,"renewal row");
++        }
++        gpLoadBufferStart=nullptr;giLoadBufferSize=0;resetState();
++        if(ok)break;
++    }
++}
++}
++namespace deliveryTest {
++void renewalMatrix() {
++    for (int slots : {0,1,4,254,255,256,260,261,65535}) {
++        for (int active = 0; active <= 255; ++active) {
++            if (active > 2 && active != 4 && active != 5 && active < 254 && active != slots && active != slots + 1) continue;
++            renewal(slots,active,1327+4*(slots<=260?slots:4),0);
++        }
++    }
++    for (int slots : {0,4,260})
++        for (int size : {10,1040}) renewal(slots,0,1327+4*slots,size);
++    for (int slots : {0,4,260})
++        for (int cut = 0; cut < 1327+4*slots; ++cut) renewal(slots,slots>255?255:slots,cut,0);
++}
++}
+ int main(int argc, char** argv)
+ {
++    record = argc == 2 && !std::strcmp(argv[1], "--renewal-commit-record");
++    if (record || (argc == 2 && !std::strcmp(argv[1], "--renewal-commit"))) {
++        deliveryTest::renewalMatrix();
++        if (!record) std::puts("PASS: staged vehicle groups and renewals");
++        return failures || std::ferror(stdout) ? 1 : 0;
++    }
++#ifdef P710_RUST_SAVE
++    if (argc == 2 && !std::strcmp(argv[1], "--renewal-commit-dispatch")) {
++        for (renewalFault = 1; renewalFault <= 3; ++renewalFault) deliveryTest::renewalMatrix();
++        renewalFault = 0;
++        deliveryTest::renewalMatrix();
++        std::puts("PASS: renewal prefix substitutions and retries");
++        return failures ? 1 : 0;
++    }
++#endif
+     record = argc == 2 && !std::strcmp(argv[1], "--delivery-commit-record");
+     if (record || (argc == 2 && !std::strcmp(argv[1], "--delivery-commit"))) {
+         deliveryTest::matrix();

@@ -1,0 +1,180 @@
+diff --git a/Ja2/SaveLoadScreen.cpp b/Ja2/SaveLoadScreen.cpp
+--- a/Ja2/SaveLoadScreen.cpp
++++ b/Ja2/SaveLoadScreen.cpp
+@@ -300,6 +300,17 @@
+ 
+ void LoadSaveGameOldOrNew()
+ {
++#if defined(P710_RUST_SAVE) && !defined(_WIN32)
++	static_assert(NUM_SAVE_GAMES_NEW == 19 && NUM_SAVE_GAMES_OLD == 11 && TRUE == 1);
++	static_assert(sizeof(Ja2SaveLayout) == 6 && alignof(Ja2SaveLayout) == 1);
++	const auto layout = ja2_save_layout(gGameExternalOptions.fSaveGameSlot);
++	NUM_SLOT = layout.rows;
++	SLG_SAVELOCATION_HEIGHT = layout.height;
++	SLG_GAP_BETWEEN_LOCATIONS = layout.step;
++	SLG_DATE_OFFSET_Y = layout.text_y;
++	SLG_SELECTED_SLOT_GRAPHICS_NUMBER = layout.selected;
++	SLG_UNSELECTED_SLOT_GRAPHICS_NUMBER = layout.normal;
++#else
+ 	if (gGameExternalOptions.fSaveGameSlot == TRUE)
+ 	{
+ 		NUM_SLOT = NUM_SAVE_GAMES_NEW;			
+@@ -318,6 +329,7 @@
+ 		SLG_SELECTED_SLOT_GRAPHICS_NUMBER	= 3;
+ 		SLG_UNSELECTED_SLOT_GRAPHICS_NUMBER	= 2;
+ 	}
++#endif
+ }
+ 
+ UINT32	SaveLoadScreenInit()
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -730,6 +730,7 @@
+   "LINKER:--wrap=_Z12EnableButtoni" "LINKER:--wrap=_Z13DisableButtoni"
+   "LINKER:--wrap=_Z22AddStandardVideoObjectP12VOBJECT_DESCPj")
+ add_test(NAME save.turn_matrix COMMAND p710_native_save_header_tests --turn)
++add_test(NAME save.layout_matrix COMMAND p710_native_save_header_tests --slot-layout)
+ add_test(NAME save.header_matrix COMMAND p710_native_save_header_tests --headers)
+ add_test(NAME save.buffer_matrix COMMAND p710_native_save_header_tests --buffers)
+ add_test(NAME save.ledger_matrix COMMAND p710_native_save_header_tests --ledger)
+@@ -740,7 +741,7 @@
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_save_header_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_save_header_tests PRIVATE P710_RUST_SAVE)
+-  foreach(symbol IN ITEMS slot hint navigate shortcut turn filename header version field read elements
++  foreach(symbol IN ITEMS slot hint navigate shortcut turn layout filename header version field read elements
+       history_encode history_decode finance_encode finance_decode
+       history_page finance_page ledger_count ledger_last
+       finance_scan finance_sum finance_debits posting cash_pack cash_unpack
+@@ -751,6 +752,7 @@
+   add_test(NAME save.navigation_dispatch COMMAND p710_native_save_header_tests --navigation-dispatch)
+   add_test(NAME save.shortcut_dispatch COMMAND p710_native_save_header_tests --shortcut-dispatch)
+   add_test(NAME save.turn_dispatch COMMAND p710_native_save_header_tests --turn-dispatch)
++  add_test(NAME save.layout_dispatch COMMAND p710_native_save_header_tests --slot-layout-dispatch)
+   add_test(NAME save.header_dispatch COMMAND p710_native_save_header_tests --headers-dispatch)
+   add_test(NAME save.buffer_dispatch COMMAND p710_native_save_header_tests --buffers-dispatch)
+   add_test(NAME save.ledger_dispatch COMMAND p710_native_save_header_tests --ledger-dispatch)
+diff --git a/tests/native-core/native_save_header_tests.cpp b/tests/native-core/native_save_header_tests.cpp
+--- a/tests/native-core/native_save_header_tests.cpp
++++ b/tests/native-core/native_save_header_tests.cpp
+@@ -113,6 +113,9 @@
+ extern UINT32 guiBackGroundAddOns_New;
+ extern void BtnNewPrevButtonCallback(GUI_BUTTON*,INT32);
+ extern void BtnNewNextButtonCallback(GUI_BUTTON*,INT32);
++extern UINT32 SLG_SAVELOCATION_HEIGHT, SLG_GAP_BETWEEN_LOCATIONS, SLG_DATE_OFFSET_Y;
++extern UINT32 SLG_SELECTED_SLOT_GRAPHICS_NUMBER;
++extern INT16 iScreenWidthOffset, iScreenHeightOffset;
+ extern UINT16 PAGE_SLOT;
+ extern void LoadSaveGameOldOrNew();
+ extern void InitMSysButtons(BOOLEAN);
+@@ -830,6 +833,86 @@
+ }
+ #endif
+ 
++void layoutMatrix() {
++    std::array<STR16, MSG_SAVE_NORMAL_SLOT+1> messages{};
++    wchar_t text[]=L"slot";
++    messages.fill(text);
++    auto* previous=pMessageStrings;
++    pMessageStrings=messages.data();
++    gfSaveGame=FALSE;
++    PAGE_SLOT=VAL_SLOT_START=0;
++    for (unsigned option=0;option<256;++option) {
++        gGameExternalOptions.fSaveGameSlot=static_cast<BOOLEAN>(option);
++        NUM_SLOT=0;
++        SLG_SAVELOCATION_HEIGHT=SLG_GAP_BETWEEN_LOCATIONS=SLG_DATE_OFFSET_Y=99;
++        SLG_SELECTED_SLOT_GRAPHICS_NUMBER=SLG_UNSELECTED_SLOT_GRAPHICS_NUMBER=99;
++        LoadSaveGameOldOrNew();
++        const bool modern=option==1;
++        check(NUM_SLOT==(modern ? 19 : 11),"layout rows");
++        check(SLG_SAVELOCATION_HEIGHT==(modern ? 15 : 30),"layout height");
++        check(SLG_GAP_BETWEEN_LOCATIONS==(modern ? 20 : 35),"layout step");
++        check(SLG_DATE_OFFSET_Y==(modern ? 5 : 11),"layout text");
++        check(SLG_SELECTED_SLOT_GRAPHICS_NUMBER==(modern ? 1 : 3),"layout selected");
++        check(SLG_UNSELECTED_SLOT_GRAPHICS_NUMBER==(modern ? 0 : 2),"layout normal");
++        for (unsigned v : {option,unsigned(NUM_SLOT),SLG_SAVELOCATION_HEIGHT,SLG_GAP_BETWEEN_LOCATIONS,
++                           SLG_DATE_OFFSET_Y,SLG_SELECTED_SLOT_GRAPHICS_NUMBER,SLG_UNSELECTED_SLOT_GRAPHICS_NUMBER}) record32(v);
++        for (int offset : {0,1}) {
++            iScreenWidthOffset=offset ? 320 : 0;
++            iScreenHeightOffset=offset ? 120 : 0;
++            check(MSYS_Init(),"layout mouse initialization");
++            InitMSysButtons(FALSE);
++            for (int row=0;row<NUM_SAVE_GAMES;++row)
++                check(bool(MSYS_RegionInList(&gSelectedSaveRegion[row]))==(row<NUM_SLOT),"exact layout regions");
++            for (int row=0;row<NUM_SLOT;++row) {
++                auto& region=gSelectedSaveRegion[row];
++                const int x=iScreenWidthOffset+17, y=iScreenHeightOffset+49+row*(modern ? 20 : 35);
++                check(region.RegionTopLeftX==x && region.RegionBottomRightX==x+605,"layout horizontal region");
++                check(region.RegionTopLeftY==y && region.RegionBottomRightY==y+(modern ? 15 : 30),"layout vertical region");
++                check(MSYS_GetRegionUserData(&region,0)==row,"layout row identity");
++                for (auto v : {region.RegionTopLeftX,region.RegionTopLeftY,region.RegionBottomRightX,region.RegionBottomRightY}) record32(v);
++            }
++            MSYS_Shutdown();
++        }
++    }
++    pMessageStrings=previous;
++}
++
++
++#ifdef P710_RUST_SAVE
++unsigned layoutCalls=0,editLayout=0;
++extern "C" Ja2SaveLayout __real_ja2_save_layout(uint8_t);
++extern "C" Ja2SaveLayout __wrap_ja2_save_layout(uint8_t option) {
++    auto t=__real_ja2_save_layout(option);
++    ++layoutCalls;
++    switch (editLayout) {
++        case 1: ++t.rows; break;
++        case 2: ++t.height; break;
++        case 3: ++t.step; break;
++        case 4: ++t.text_y; break;
++        case 5: ++t.selected; break;
++        case 6: ++t.normal; break;
++    }
++    return t;
++}
++void layoutDispatch() {
++    for (unsigned option : {1u,0u,2u,255u,1u}) {
++        gGameExternalOptions.fSaveGameSlot=static_cast<BOOLEAN>(option);
++        const bool modern=option==1;
++        for (editLayout=0;editLayout<=6;++editLayout) {
++            const auto before=layoutCalls;
++            LoadSaveGameOldOrNew();
++            check(layoutCalls==before+1,"layout dispatch");
++            check(NUM_SLOT==(modern ? 19u : 11u)+(editLayout==1),"rows applied");
++            check(SLG_SAVELOCATION_HEIGHT==(modern ? 15u : 30u)+(editLayout==2),"height applied");
++            check(SLG_GAP_BETWEEN_LOCATIONS==(modern ? 20u : 35u)+(editLayout==3),"step applied");
++            check(SLG_DATE_OFFSET_Y==(modern ? 5u : 11u)+(editLayout==4),"text position applied");
++            check(SLG_SELECTED_SLOT_GRAPHICS_NUMBER==(modern ? 1u : 3u)+(editLayout==5),"selected applied");
++            check(SLG_UNSELECTED_SLOT_GRAPHICS_NUMBER==(modern ? 0u : 2u)+(editLayout==6),"normal applied");
++        }
++    }
++}
++#endif
++
+ void headerMatrix() {
+     struct Restore {
+         UINT16 start = VAL_SLOT_START;
+@@ -2443,6 +2526,22 @@
+                     std::cout << "PASS: " << checks << " turn checks digest=0x" << std::hex << digest << "\n";
+                 return std::cout ? 0 : 1;
+             }
++#ifdef P710_RUST_SAVE
++            if (argc == 2 && !std::strcmp(argv[1], "--slot-layout-dispatch")) {
++                layoutDispatch();
++                cleanup();
++                std::cout << "PASS: " << checks << " layout dispatch checks\n";
++                return std::cout ? 0 : 1;
++            }
++#endif
++            recording = argc == 2 && !std::strcmp(argv[1], "--slot-layout-record");
++            if (recording || (argc == 2 && !std::strcmp(argv[1], "--slot-layout"))) {
++                layoutMatrix();
++                cleanup();
++                if (!recording)
++                    std::cout << "PASS: " << checks << " layout checks digest=0x" << std::hex << digest << "\n";
++                return std::cout ? 0 : 1;
++            }
+             recording = argc == 2 && !std::strcmp(argv[1], "--ledger-record");
+             if (recording || (argc == 2 && !std::strcmp(argv[1], "--ledger"))) {
+                 ledgerMatrix();

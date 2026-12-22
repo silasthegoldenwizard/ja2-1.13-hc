@@ -1,0 +1,771 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -4603,11 +4603,101 @@ BOOLEAN SOLDIERTYPE::Load(CHAR8** ppBuffer)
+ 	return TRUE;
+ }
+ 
++namespace {
++constexpr UINT32 WorldItemHeaderSize = SIZEOF_WORLDITEM_POD;
++static_assert(WorldItemHeaderSize == 18);
++#if defined(__BYTE_ORDER__)
++static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__);
++#endif
++static_assert(offsetof(WORLDITEM, fExists) == 0 && offsetof(WORLDITEM, sGridNo) == 4);
++static_assert(offsetof(WORLDITEM, ubLevel) == 8 && offsetof(WORLDITEM, usFlags) == 10);
++static_assert(offsetof(WORLDITEM, bRenderZHeightAboveLevel) == 12 && offsetof(WORLDITEM, bVisible) == 13);
++static_assert(offsetof(WORLDITEM, ubNonExistChance) == 14 && offsetof(WORLDITEM, soldierID) == 16);
++static_assert(offsetof(SoldierID, i) == 0 && sizeof(SoldierID) == 2);
++static_assert(sizeof(WORLDITEM::fExists) == 1 && sizeof(WORLDITEM::sGridNo) == 4);
++static_assert(sizeof(WORLDITEM::ubLevel) == 1 && sizeof(WORLDITEM::usFlags) == 2);
++static_assert(sizeof(WORLDITEM::bRenderZHeightAboveLevel) == 1 && sizeof(WORLDITEM::bVisible) == 1);
++static_assert(sizeof(WORLDITEM::ubNonExistChance) == 1 && sizeof(SoldierID::i) == 2);
++
++#ifdef P710_RUST_SAVE
++static_assert(sizeof(Ja2WorldItemFields) == 13 && alignof(Ja2WorldItemFields) == 1);
++static_assert(sizeof(Ja2WorldItemWire) == WorldItemHeaderSize && alignof(Ja2WorldItemWire) == 1);
++
++Ja2WorldItemWire WorldItemHeader(const WORLDITEM& item)
++{
++	Ja2WorldItemFields fields{};
++	fields.exists = item.fExists;
++	memcpy(fields.grid_no_le, &item.sGridNo, sizeof(fields.grid_no_le));
++	fields.level = item.ubLevel;
++	memcpy(fields.flags_le, &item.usFlags, sizeof(fields.flags_le));
++	fields.render_z_height_above_level = item.bRenderZHeightAboveLevel;
++	fields.visible = item.bVisible;
++	fields.non_exist_chance = item.ubNonExistChance;
++	memcpy(fields.soldier_id_le, &item.soldierID.i, sizeof(fields.soldier_id_le));
++	return ja2_save_world_item_encode(fields);
++}
++
++BOOLEAN ReadWorldItemHeader(HWFILE file, WORLDITEM& item)
++{
++	Ja2WorldItemWire wire;
++	auto* bytes = reinterpret_cast<unsigned char*>(&item);
++	// A failed read can modify a prefix even when it throws without a count.
++	memcpy(wire.bytes, bytes, sizeof(wire.bytes));
++	UINT32 count = 0;
++	BOOLEAN ok;
++	try
++	{
++		ok = FileRead(file, wire.bytes, sizeof(wire.bytes), &count);
++	}
++	catch (...)
++	{
++		memcpy(bytes, wire.bytes, sizeof(wire.bytes));
++		throw;
++	}
++	if (!ok || count != sizeof(wire.bytes))
++	{
++		memcpy(bytes, wire.bytes, sizeof(wire.bytes));
++		return ok;
++	}
++
++	const auto fields = ja2_save_world_item_decode(wire);
++	item.fExists = fields.exists;
++	memcpy(&item.sGridNo, fields.grid_no_le, sizeof(fields.grid_no_le));
++	item.ubLevel = fields.level;
++	memcpy(&item.usFlags, fields.flags_le, sizeof(fields.flags_le));
++	item.bRenderZHeightAboveLevel = fields.render_z_height_above_level;
++	item.bVisible = fields.visible;
++	item.ubNonExistChance = fields.non_exist_chance;
++	memcpy(&item.soldierID.i, fields.soldier_id_le, sizeof(fields.soldier_id_le));
++	memcpy(bytes + 1, wire.bytes + 1, 3);
++	bytes[9] = wire.bytes[9];
++	bytes[15] = wire.bytes[15];
++	return TRUE;
++}
++#else
++struct WorldItemBytes { UINT8 bytes[WorldItemHeaderSize]; };
++
++WorldItemBytes WorldItemHeader(const WORLDITEM& item)
++{
++	WorldItemBytes header{};
++	memcpy(header.bytes, &item.fExists, 1);
++	memcpy(header.bytes + 4, &item.sGridNo, 4);
++	memcpy(header.bytes + 8, &item.ubLevel, 1);
++	memcpy(header.bytes + 10, &item.usFlags, 2);
++	memcpy(header.bytes + 12, &item.bRenderZHeightAboveLevel, 1);
++	memcpy(header.bytes + 13, &item.bVisible, 1);
++	memcpy(header.bytes + 14, &item.ubNonExistChance, 1);
++	memcpy(header.bytes + 16, &item.soldierID.i, 2);
++	return header;
++}
++#endif
++}
++
+ BOOLEAN WORLDITEM::Save(HWFILE hFile, bool fSavingMap)
+ {
+-	//save the POD
++	const auto header = WorldItemHeader(*this);
+ 	UINT32 uiNumBytesWritten;
+-	if ( !FileWrite( hFile, this, SIZEOF_WORLDITEM_POD, &uiNumBytesWritten ) )
++	if ( !FileWrite( hFile, header.bytes, WorldItemHeaderSize, &uiNumBytesWritten ) )
+ 	{
+ 		return(FALSE);
+ 	}
+@@ -4659,7 +4749,11 @@ BOOLEAN WORLDITEM::Load(HWFILE hFile)
+ 	if ( guiCurrentSaveGameVersion >= NIV_SAVEGAME_DATATYPE_CHANGE )
+ 	{
+ 		//load the POD
++#ifdef P710_RUST_SAVE
++		if ( !ReadWorldItemHeader(hFile, *this) )
++#else
+ 		if ( !FileRead( hFile, this, SIZEOF_WORLDITEM_POD, &uiNumBytesRead ) )
++#endif
+ 		{
+ 			return(FALSE);
+ 		}
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -639,6 +639,23 @@ target_link_libraries(p710_native_strategic_ai_save_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ add_test(NAME saves.original_strategic_ai_bounds
+   COMMAND p710_native_strategic_ai_save_tests)
++add_executable(p710_native_world_item_save_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_world_item_save_tests.cpp")
++target_link_libraries(p710_native_world_item_save_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++foreach(symbol IN ITEMS _Z8FileOpenPcjhS_ _Z9FileClosej _Z10FileExistsPKc _Z14FileExistsNoDBPKc
++    _Z8FileReadjPvjPj _Z9FileWritejPKvjPj _Z8FileSeekjjh _Z10FileGetPosj _Z11FileGetSizej)
++  target_link_options(p710_native_world_item_save_tests PRIVATE "LINKER:--wrap=${symbol}")
++endforeach()
++add_test(NAME save.world_item_matrix COMMAND p710_native_world_item_save_tests)
++if(P710_RUST_SAVE)
++  add_dependencies(p710_native_world_item_save_tests p710_rust_save_header)
++  target_compile_definitions(p710_native_world_item_save_tests PRIVATE P710_RUST_SAVE)
++  target_link_options(p710_native_world_item_save_tests PRIVATE
++    "LINKER:--wrap=ja2_save_world_item_encode" "LINKER:--wrap=ja2_save_world_item_decode")
++  add_test(NAME save.world_item_dispatch COMMAND p710_native_world_item_save_tests --dispatch)
++endif()
++
+ add_executable(p710_native_inventory_pool_save_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_inventory_pool_save_tests.cpp")
+ target_link_libraries(p710_native_inventory_pool_save_tests PRIVATE
+diff --git a/tests/native-core/native_world_item_save_tests.cpp b/tests/native-core/native_world_item_save_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_world_item_save_tests.cpp
+@@ -0,0 +1,620 @@
++#include "GameSettings.h"
++#include "World Items.h"
++#include "Item Types.h"
++#include "Map Screen Interface Map Inventory.h"
++#include "GameVersion.h"
++#include "SaveLoadGame.h"
++#include "FileMan.h"
++#include "worlddef.h"
++#include "FileManIO.h"
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++#endif
++
++#include <algorithm>
++#include <array>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <string>
++#include <vector>
++
++namespace {
++using Byte = unsigned char;
++using Bytes = std::vector<Byte>;
++using Head = std::array<Byte, 18>;
++constexpr HWFILE handle = 0x7105u;
++constexpr Head heads[] = {
++    {1,0xa1,0xb2,0xc3, 0x78,0x56,0x34,0x92, 0xe5,0xd4,0x31,0xc7,
++     0x81,0xf2,0x9b,0xe6,0x57,0xfe},
++    {0xa5,0x3d,0x4e,0x5f, 0xef,0xcd,0xab,0x12, 0x73,0x6a,0xba,0x48,
++     0x37,0xa4,0x61,0x7b,0xc2,0x8d}
++};
++constexpr Head initial = {
++    1,0x11,0x22,0x33, 0x10,0x20,0x30,0x40, 0x50,0x60,0x70,0x80,
++    0x90,0xa0,0xb0,0xc0,0xd0,0xe0
++};
++constexpr unsigned widths[] = {18,5,4,48,4};
++
++enum Mode { ok, reject, raise };
++struct Interrupted {};
++struct Step { char op; unsigned at, n, done; Mode mode; };
++
++Bytes disk, wire;
++std::vector<Step> plan;
++unsigned pos, base, next, cases, failures, exceptions;
++std::array<unsigned, 256> calls{};
++const char* label = "Initialisierung";
++int index, fault;
++bool mapMode;
++
++void check(bool pass, const char* what) {
++    if (pass) return;
++    std::fprintf(stderr, "%s: Fall %u, Satz %d, Map %d, Fehlerstelle %d, "
++                         "Aufruf %u, Position %u: %s\n",
++                 label, cases + 1, index, int(mapMode), fault, next, pos, what);
++    std::abort();
++}
++const Step& take(HWFILE h, char op) {
++    check(h == handle, "Handle");
++    check(next < plan.size(), "zusätzlicher Dateiaufruf");
++    const auto& s = plan[next++];
++    check(s.op == op && s.at == pos, "Dateiaufruf/Reihenfolge/Position");
++    ++calls[static_cast<unsigned char>(op)];
++    return s;
++}
++BOOLEAN transfer(HWFILE h, char op, const void* src, void* dst,
++                 UINT32 n, UINT32* count) {
++    const auto& s = take(h, op);
++    check(n == s.n && count && s.done <= n, "Transferparameter");
++    if (op == 'W') {
++        check(src && pos >= base && pos - base + n <= wire.size(),
++              "Schreibquelle");
++        check(std::memcmp(src, wire.data() + pos - base, n) == 0,
++              "angeforderte Schreibbytes");
++        check(pos == disk.size(), "Schreiben muss anhängen");
++        const auto* p = static_cast<const Byte*>(src);
++        disk.insert(disk.end(), p, p + s.done);
++    } else {
++        check(dst && pos + s.done <= disk.size(), "Lesegrenze");
++        if (s.done) std::memcpy(dst, disk.data() + pos, s.done);
++    }
++    *count = s.mode == raise ? 0 : s.done;
++    pos += s.done;
++    if (s.mode == raise) throw Interrupted{};
++    return s.mode == ok ? TRUE : FALSE;
++}
++
++#ifdef P710_RUST_SAVE
++unsigned encodes, decodes, totalEncodes, totalDecodes;
++bool mutate;
++#endif
++} // namespace
++
++namespace {
++extern bool karte_aktiv;
++BOOLEAN karte_io(HWFILE,char,const void*,void*,UINT32,UINT32*);
++BOOLEAN karte_seek(HWFILE,UINT32,UINT8);
++void karte_handle(HWFILE);
++}
++extern "C" BOOLEAN __wrap__Z9FileWritejPKvjPj(
++    HWFILE h, const void* p, UINT32 n, UINT32* count) {
++    if (karte_aktiv) return karte_io(h,'W',p,nullptr,n,count);
++    return transfer(h, 'W', p, nullptr, n, count);
++}
++extern "C" BOOLEAN __wrap__Z8FileReadjPvjPj(
++    HWFILE h, void* p, UINT32 n, UINT32* count) {
++    if (karte_aktiv) return karte_io(h,'R',nullptr,p,n,count);
++    return transfer(h, 'R', nullptr, p, n, count);
++}
++extern "C" BOOLEAN __wrap__Z8FileSeekjjh(HWFILE h, UINT32 n, UINT8 how) {
++    if (karte_aktiv) return karte_seek(h,n,how);
++    const auto& s = take(h, 'S');
++    check(how == FILE_SEEK_FROM_START && n == s.n && n <= disk.size(),
++          "Seek-Argumente");
++    pos = n;
++    return TRUE;
++}
++extern "C" INT32 __wrap__Z10FileGetPosj(HWFILE h) {
++    if (karte_aktiv) { karte_handle(h); return INT32(pos); }
++    return static_cast<INT32>(take(h, 'P').at);
++}
++extern "C" UINT32 __wrap__Z11FileGetSizej(HWFILE h) {
++    if (karte_aktiv) { karte_handle(h); return UINT32(disk.size()); }
++    const auto& s = take(h, 'Z');
++    check(disk.size() == s.n, "Dateigröße");
++    return s.n;
++}
++
++#ifdef P710_RUST_SAVE
++extern "C" Ja2WorldItemWire __real_ja2_save_world_item_encode(Ja2WorldItemFields);
++extern "C" Ja2WorldItemFields __real_ja2_save_world_item_decode(Ja2WorldItemWire);
++
++extern "C" Ja2WorldItemWire __wrap_ja2_save_world_item_encode(Ja2WorldItemFields f) {
++    ++encodes;
++    ++totalEncodes;
++    auto out = __real_ja2_save_world_item_encode(f);
++    if (mutate) out.bytes[8] ^= 0x5a;
++    const auto* fault = std::getenv("JA2_MATRIX_CHECK");
++    if (fault && !std::strcmp(fault, "padding")) out.bytes[15] = 0xff;
++    if (fault && !std::strcmp(fault, "grid")) std::swap(out.bytes[4], out.bytes[7]);
++    if (fault && !std::strcmp(fault, "flags")) out.bytes[11] = 0;
++    if (fault && !std::strcmp(fault, "id")) out.bytes[17] = 0;
++    return out;
++}
++extern "C" Ja2WorldItemFields __wrap_ja2_save_world_item_decode(Ja2WorldItemWire w) {
++    ++decodes;
++    ++totalDecodes;
++    auto out = __real_ja2_save_world_item_decode(w);
++    if (mutate) out.level ^= 0x5a;
++    const auto* fault = std::getenv("JA2_MATRIX_CHECK");
++    if (fault && !std::strcmp(fault, "visible")) out.visible = 0;
++    if (fault && !std::strcmp(fault, "soldier")) out.soldier_id_le[1] = 1;
++    return out;
++}
++#endif
++
++namespace {
++void append(Bytes& out, const void* src, unsigned n) {
++    const auto* p = static_cast<const Byte*>(src);
++    out.insert(out.end(), p, p + n);
++}
++
++Bytes body(const OBJECTTYPE& o) {
++    check(o.usItem == NONE && o.objectStack.size() == 1, "leeres OBJECTTYPE");
++    const auto& stack = o.objectStack.front();
++    check(stack.attachments.empty(), "leere Attachment-Liste");
++    Bytes out;
++    append(out, &o, 5);
++    out.insert(out.end(), {1,0,0,0});
++    append(out, &stack.data, 48);
++    out.insert(out.end(), {0,0,0,0});
++    check(out.size() == 61, "Objektlänge");
++    return out;
++}
++
++Bytes record(const Head& head, const Bytes& object) {
++    Bytes out(head.begin(), head.end());
++    out.insert(out.end(), object.begin(), object.end());
++    check(out.size() == 79, "Satzlänge");
++    return out;
++}
++
++void reset() {
++    disk = {0x53,0x17,0xdf}; // Wächter vor dem ersten Satz
++    pos = static_cast<unsigned>(disk.size());
++}
++
++void one(bool writing, bool map, int id, int failAt = -1,
++         Mode mode = ok, unsigned partial = 0, bool probe = false) {
++    label = writing ? "Schreiben" : "Lesen";
++    index = id;
++    fault = failAt;
++    mapMode = map;
++    base = pos;
++    plan.clear();
++    next = 0;
++    const Bytes before = disk;
++    WORLDITEM w;
++    const auto defaultBody = body(w.object);
++    const Head& seed = writing ? heads[id] : initial;
++    std::memcpy(static_cast<void*>(&w), seed.data(), seed.size());
++
++    Head fileHead = heads[id];
++    if (writing)
++        for (unsigned i : {1u,2u,3u,9u,15u}) fileHead[i] = 0;
++#ifdef P710_RUST_SAVE
++    mutate = probe;
++    encodes = decodes = 0;
++    if (writing && probe) fileHead[8] ^= 0x5a;
++#else
++    (void)probe;
++#endif
++    wire = record(fileHead, defaultBody);
++
++    unsigned cursor = base;
++    const auto io = [&](unsigned i) {
++        const bool hit = static_cast<int>(i) == failAt;
++        const unsigned n = hit ? partial : widths[i];
++        check(n <= widths[i], "Test-Transferlänge");
++        plan.push_back({writing ? 'W' : 'R', cursor, widths[i], n,
++                        hit ? mode : ok});
++        cursor += n;
++        return !hit;
++    };
++    const auto tell = [&] { plan.push_back({'P', cursor, 0, 0, ok}); };
++    const auto remaining = [&] {
++        tell();
++        plan.push_back({'Z', cursor, static_cast<unsigned>(disk.size()), 0, ok});
++    };
++
++    if (io(0)) {
++        if (writing) {
++            for (unsigned i = 1; i < 5 && io(i); ++i) {}
++        } else {
++            const unsigned objectStart = cursor;
++            tell();
++            if (!io(1)) {
++                plan.push_back({'S', cursor, objectStart, 0, ok});
++                cursor = objectStart;
++            } else {
++                check(failAt == -1, "nicht vorgesehener Lesefehler");
++                io(2);
++                remaining();
++                tell();
++                io(3);
++                io(4);
++                remaining();
++            }
++        }
++    }
++    if (failAt < 0) check(cursor - base == 79, "erwartete Satzlänge");
++
++    BOOLEAN result = 0x7f;
++    bool caught = false;
++    try {
++        result = writing ? w.Save(handle, map) : w.Load(handle);
++    } catch (const Interrupted&) {
++        caught = true;
++    } catch (...) {
++        check(false, "unerwartete Ausnahme");
++    }
++    check(caught == (mode == raise), "Ausnahme weitergereicht");
++    check(result == (mode == raise ? 0x7f : mode == reject ? FALSE : TRUE),
++          "Rückgabewert");
++    check(next == plan.size() && pos == cursor, "Aufrufzahl/Endposition");
++
++    Head want = seed;
++    Bytes expectedDisk = before;
++    if (writing) {
++        append(expectedDisk, wire.data(), cursor - base);
++    } else {
++        const unsigned n = failAt == 0 ? partial : 18;
++        std::copy_n(heads[id].begin(), n, want.begin());
++#ifdef P710_RUST_SAVE
++        if (probe) want[8] ^= 0x5a;
++#endif
++    }
++    check(std::memcmp(&w, want.data(), want.size()) == 0, "Kopf im Objekt");
++    check(body(w.object) == defaultBody, "Folgeobjekt");
++    check(disk == expectedDisk, "Dateibytes");
++#ifdef P710_RUST_SAVE
++    check(encodes == (writing ? 1u : 0u), "Rust-Encode-Aufrufzahl");
++    check(decodes == (!writing && failAt != 0 ? 1u : 0u),
++          "Rust-Decode-Aufrufzahl");
++#endif
++    ++cases;
++    failures += mode == reject;
++    exceptions += mode == raise;
++}
++} // namespace
++
++
++void SaveWorldItemsToMap(HWFILE, float, UINT8);
++BOOLEAN SaveWorldItemsToTempItemFile(INT16, INT16, INT8, UINT32,
++                                    std::vector<WORLDITEM>&);
++BOOLEAN LoadWorldItemsFromTempItemFile(INT16, INT16, INT8,
++                                      std::vector<WORLDITEM>&);
++
++namespace {
++bool karte_aktiv = false;
++enum class KDatei { zu, lesen, schreiben };
++KDatei karte_modus = KDatei::zu;
++std::string karte_name;
++unsigned karte_opens, karte_closes;
++
++void karte_handle(HWFILE h) {
++    check(karte_aktiv && h == handle && karte_modus != KDatei::zu,
++          "Speicherdatei: Handle/Modus");
++}
++
++BOOLEAN karte_io(HWFILE h, char op, const void* src, void* dst,
++                 UINT32 n, UINT32* count) {
++    karte_handle(h);
++    check(count && (op == 'W' ? src != nullptr : dst != nullptr),
++          "Speicherdatei: Transferparameter");
++    if (op == 'W') {
++        check(karte_modus == KDatei::schreiben && pos == disk.size(),
++              "Speicherdatei: Schreiben nur am Ende");
++        if (n) append(disk, src, n);
++    } else {
++        check(karte_modus == KDatei::lesen &&
++              pos <= disk.size() && n <= disk.size() - pos,
++              "Speicherdatei: Lesegrenze");
++        if (n) std::memcpy(dst, disk.data() + pos, n);
++    }
++    *count = n;
++    pos += n;
++    return TRUE;
++}
++
++BOOLEAN karte_seek(HWFILE h, UINT32 n, UINT8 how) {
++    karte_handle(h);
++    check(how == FILE_SEEK_FROM_START && n <= disk.size(),
++          "Speicherdatei: Seek");
++    pos = n;
++    return TRUE;
++}
++
++bool karte_exists(const char* name) {
++    return name && !karte_name.empty() && karte_name == name;
++}
++
++void karte_codec_reset() {
++#ifdef P710_RUST_SAVE
++    mutate = false;
++    encodes = decodes = 0;
++#endif
++}
++
++void karte_codec_check(unsigned e, unsigned d) {
++#ifdef P710_RUST_SAVE
++    check(encodes == e && decodes == d, "Rust: Encode-/Decode-Aufrufzahl");
++#else
++    (void)e;
++    (void)d;
++#endif
++}
++
++constexpr unsigned karte_padding[] = {1, 2, 3, 9, 15};
++
++void karte_seed(WORLDITEM& w, const Head& head) {
++    std::memcpy(static_cast<void*>(&w), head.data(), head.size());
++}
++
++Bytes karte_expected(const Bytes& object) {
++    Bytes out{2, 0, 0, 0};
++    for (auto head : heads) {
++        for (unsigned i : karte_padding) head[i] = 0;
++        const auto bytes = record(head, object);
++        append(out, bytes.data(), static_cast<unsigned>(bytes.size()));
++    }
++    return out;
++}
++
++void karte_result(const WORLDITEM& w, const Byte* head, const Bytes& object) {
++    check(std::memcmp(&w, head, Head{}.size()) == 0,
++          "WORLDITEM-Felder einschließlich aller Kopfbytes");
++    check(body(w.object) == object, "modernes Folgeobjekt");
++}
++} // namespace
++
++extern "C" {
++HWFILE __real__Z8FileOpenPcjhS_(STR, UINT32, BOOLEAN, STR);
++void __real__Z9FileClosej(HWFILE);
++BOOLEAN __real__Z10FileExistsPKc(const char*);
++BOOLEAN __real__Z14FileExistsNoDBPKc(const char*);
++
++HWFILE __wrap__Z8FileOpenPcjhS_(STR name, UINT32 opts, BOOLEAN del, STR profile) {
++    if (!karte_aktiv) return __real__Z8FileOpenPcjhS_(name, opts, del, profile);
++    check(name && *name && !del && !profile && karte_modus == KDatei::zu,
++          "Speicherdatei: Open-Parameter");
++    if (opts == (FILE_ACCESS_WRITE | FILE_OPEN_ALWAYS)) {
++        check(karte_opens == 0 && karte_name.empty(), "unerwartetes Schreib-Open");
++        karte_name = name;
++        disk.clear();
++        karte_modus = KDatei::schreiben;
++    } else {
++        check(opts == (FILE_ACCESS_READ | FILE_OPEN_EXISTING) &&
++              karte_opens == 1 && karte_closes == 1 && karte_exists(name),
++              "Speicherdatei: Lese-Open");
++        karte_modus = KDatei::lesen;
++    }
++    ++karte_opens;
++    pos = 0;
++    return handle;
++}
++
++void __wrap__Z9FileClosej(HWFILE h) {
++    if (!karte_aktiv) {
++        __real__Z9FileClosej(h);
++        return;
++    }
++    karte_handle(h);
++    karte_modus = KDatei::zu;
++    ++karte_closes;
++}
++
++BOOLEAN __wrap__Z10FileExistsPKc(const char* name) {
++    if (!karte_aktiv) return __real__Z10FileExistsPKc(name);
++    return karte_exists(name) ? TRUE : FALSE;
++}
++
++BOOLEAN __wrap__Z14FileExistsNoDBPKc(const char* name) {
++    if (!karte_aktiv) return __real__Z14FileExistsNoDBPKc(name);
++    return karte_exists(name) ? TRUE : FALSE;
++}
++} // extern "C"
++
++namespace {
++void kartenprobe() {
++    label = "Karte 8.0/31";
++    index = fault = -1;
++    mapMode = true;
++    check(31 == MINOR_MAP_VERSION &&
++          guiCurrentSaveGameVersion >= NIV_SAVEGAME_DATATYPE_CHANGE,
++          "Versionszweige für moderne und PRE-ITS-Objekte");
++    WORLDITEM defaults;
++    const Bytes object = body(defaults.object);
++    const Bytes expected = karte_expected(object);
++    constexpr unsigned countBytes = 4, recordBytes = 79;
++
++    std::vector<WORLDITEM> saved(3);
++    gWorldItems.swap(saved);
++    const auto savedCount = guiNumWorldItems;
++    guiNumWorldItems = 3;
++    Head gap = heads[1];
++    gap[0] = 0;
++    karte_seed(gWorldItems[0], heads[0]);
++    karte_seed(gWorldItems[1], gap);
++    karte_seed(gWorldItems[2], heads[1]);
++
++    karte_aktiv = true;
++    karte_modus = KDatei::schreiben; // Karten-Handle ist bereits offen
++    disk.clear();
++    pos = 0;
++    karte_codec_reset();
++    SaveWorldItemsToMap(handle, 8.0f, 31);
++    karte_codec_check(2, 0);
++    karte_modus = KDatei::zu;
++    gWorldItems.swap(saved);
++    guiNumWorldItems = savedCount;
++    check(disk == expected && pos == expected.size(), "vollständiger Kartenstrom");
++
++    auto* p = reinterpret_cast<INT8*>(disk.data() + countBytes);
++    const auto* end = reinterpret_cast<const INT8*>(disk.data() + disk.size());
++    karte_codec_reset();
++    for (unsigned i = 0; i < 2; ++i) {
++        WORLDITEM loaded;
++        karte_seed(loaded, initial);
++        const Byte* head = expected.data() + countBytes + i * recordBytes;
++        check(loaded.Load(&p, 8.0f, 31) == TRUE, "Karten-Puffer-Load");
++        check(p == end - (1 - i) * recordBytes, "Karten-Puffer-Restabstand");
++        karte_result(loaded, head, object);
++    }
++    karte_codec_check(0, 0);
++
++    label = "Karte 7.0/31";
++    // 16 Kopfbytes, OBJECTTYPE-Präfix und Stackzahl 1, PRE-ITS-Daten,
++    // Attachmentzahl 0. Das moderne 48-Byte-ObjectData nicht übernehmen.
++    Bytes legacy(heads[0].begin(), heads[0].begin() + 16);
++    append(legacy, object.data(), 9);
++    legacy.resize(legacy.size()+sizeof(ObjectData_PRE_ITS)+4,0);
++    WORLDITEM old;
++    karte_seed(old, initial);
++    auto* before = reinterpret_cast<INT8*>(legacy.data());
++    p = before;
++    check(old.Load(&p,7.0f,31) == TRUE, "7.x-Puffer");
++    check(_SIZEOF_WORLDITEM_INT8_ID_POD == 16 && offsetof(_WORLDITEM_INT8_ID, soldierID)==15, "7.x Layout");
++    check(p == before + legacy.size() && old.soldierID.i == 0xe0d0, "7.x bestehende ID");
++    check(std::memcmp(&old, legacy.data(),16) == 0, "7.x Präfix");
++    karte_codec_check(0,0);
++
++    label = "Karte 6.0/27";
++    _OLD_WORLDITEM v6{};
++    v6.fExists=1; v6.sGridNo=-92; v6.ubLevel=5;
++    v6.bVisible=-1; v6.bRenderZHeightAboveLevel=-5; v6.usFlags=0x9eca;
++    v6.ubNonExistChance=17; v6.soldierID=23;
++    Bytes early;
++    append(early,&v6,_OLD_SIZEOF_WORLDITEM_POD);
++    append(early,object.data(),9);
++    early.resize(early.size()+SIZEOF_OBJECTDATA_POD_PRE_ITS+1+4,0);
++    before=reinterpret_cast<INT8*>(early.data());
++    p=before;
++    WORLDITEM converted;
++    check(converted.Load(&p,6.0f,27)==TRUE && p==before+early.size(),"6.x Cursor");
++    check(converted.fExists==1 && converted.sGridNo==-92 && converted.ubLevel==5 &&
++          converted.bVisible==-1 && converted.bRenderZHeightAboveLevel==-5 &&
++          converted.usFlags==0x9eca && converted.ubNonExistChance==17 &&
++          converted.soldierID.i==NOBODY, "6.x Felder");
++    karte_codec_check(0,0);
++
++    label="Sektordatei 102";
++    mapMode=false;
++    std::vector<WORLDITEM> src(2), dst(2);
++    for (unsigned i=0;i<2;++i) {
++        karte_seed(src[i],heads[i]);
++        karte_seed(dst[i],initial);
++    }
++    karte_codec_reset();
++    check(SaveWorldItemsToTempItemFile(9,1,0,2,src)==TRUE && karte_closes==1,
++          "Sektordatei schließen");
++    karte_codec_check(2,0);
++    check(disk==expected && pos==disk.size(),"vollständiger Sektorstrom");
++    for (unsigned i=0;i<2;++i) {
++        karte_result(src[i],heads[i].data(),object);
++        for (auto off : karte_padding) disk[4+i*79+off]=heads[i][off];
++    }
++    check(LoadWorldItemsFromTempItemFile(9,1,0,dst)==TRUE &&
++          karte_closes==2 && karte_opens==2 &&
++          pos==disk.size() && karte_modus==KDatei::zu,"Sektor laden");
++    karte_codec_check(2,2);
++    for (unsigned i=0;i<2;++i) karte_result(dst[i],heads[i].data(),object);
++
++    label="Spielstand 101";
++    guiCurrentSaveGameVersion=101;
++    karte_codec_reset();
++    OLD_WORLDITEM_101 historic{};
++    historic.fExists=1;historic.sGridNo=-176;historic.ubLevel=2;
++    historic.usFlags=0x96a1;historic.bRenderZHeightAboveLevel=-16;
++    historic.bVisible=11;historic.ubNonExistChance=27;
++    disk.clear();pos=0;
++    append(disk,&historic,sizeof(historic));
++    karte_modus=KDatei::lesen;
++    WORLDITEM from101;
++    check(from101.Load(handle)==TRUE && pos==disk.size(),"101er Datei");
++    check(from101.fExists==1 && from101.sGridNo==-176 && from101.ubLevel==2 &&
++          from101.usFlags==0x96a1 && from101.bRenderZHeightAboveLevel==-16 &&
++          from101.bVisible==11 && from101.ubNonExistChance==27 && from101.soldierID.i==NOBODY,"101er Felder");
++    karte_codec_check(0,0);
++    guiCurrentSaveGameVersion=102;
++    karte_modus=KDatei::zu;
++    karte_aktiv=false;
++}
++}
++int main(int argc, char** argv) {
++    check(SIZEOF_WORLDITEM_POD == 18 && SIZEOF_OBJECTTYPE_POD == 5 &&
++          sizeof(ObjectData) == 48 && sizeof(int) == 4 && NONE == 0,
++          "JA2-Layout");
++    guiCurrentSaveGameVersion = 102;
++    WORLDITEM defaults;
++    const Bytes object = body(defaults.object);
++    const auto feed = [&](int id, unsigned n = 79) {
++        const auto bytes = record(heads[id], object);
++        append(disk, bytes.data(), n);
++    };
++
++    for (bool map : {false, true}) {
++        reset();
++        one(true, map, 0);
++        one(true, map, 1);
++        for (Mode mode : {reject, raise}) {
++            for (unsigned n = 0; n <= 18; ++n) {
++                reset();
++                one(true, map, 0, 0, mode, n);
++            }
++            reset();
++            one(true, map, 1, 1, mode, 2);
++            reset();
++            one(true, map, 1, 4, mode, 4); // Fehler nach allen 79 Bytes
++        }
++    }
++
++    reset();
++    feed(0);
++    feed(1);
++    one(false, false, 0);
++    one(false, false, 1);
++    for (Mode mode : {reject, raise}) {
++        for (unsigned n = 0; n <= 18; ++n) {
++            reset();
++            const int id = static_cast<int>(n % 2);
++            feed(id, n);
++            one(false, false, id, 0, mode, n);
++        }
++        reset();
++        feed(1, 20);
++        one(false, false, 1, 1, mode, 2);
++    }
++
++    // Nur im Rust-Build wird der ABI-Rückgabewert verändert.
++    reset();
++    one(true, false, 0, -1, ok, 0, true);
++    reset();
++    feed(1);
++    one(false, false, 1, -1, ok, 0, true);
++
++    kartenprobe();
++    check(cases == 132 && failures == 62 && exceptions == 62, "Fälle");
++    check(calls['W'] == 129 && calls['R'] == 57 && calls['S'] == 2 &&
++          calls['P'] == 14 && calls['Z'] == 6, "Dateiaufrufe");
++#ifdef P710_RUST_SAVE
++    check(totalEncodes == 93 && totalDecodes == 7, "ABI-Gesamtzahl");
++    if (argc == 2 && !std::strcmp(argv[1], "--dispatch")) {
++        std::printf("PASS: %u world item encodes and %u decodes\n", totalEncodes, totalDecodes);
++        return 0;
++    }
++#endif
++    check(argc == 1, "Parameter");
++    std::printf("PASS: %u world item cases and map/sector compatibility\n", cases);
++}

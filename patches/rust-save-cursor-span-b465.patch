@@ -1,0 +1,294 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -6936,7 +6936,7 @@
+         memcpy(&value, next, sizeof(value));
+         return skip(sizeof(value));
+     }
+-    enum class ObjectRules { Soldier, Dealer, Physics };
++    enum class ObjectRules { Soldier, Dealer, Standalone };
+     bool object(unsigned depth, ObjectRules rules = ObjectRules::Soldier) {
+         UINT16 item;
+         UINT8 number;
+@@ -6970,6 +6970,21 @@
+             }
+         }
+         return true;
++    }
++    bool cursorItems() {
++        static_assert(TOTAL_SOLDIERS == 1284 && NUM_WATCHED_LOCS == 3 && NUM_CIV_QUOTES == 1040);
++        static_assert(NUM_INV_SLOTS == 55 && static_cast<UINT8>(NO_SLOT) == 255);
++        static_assert(sizeof(SoldierID) == 2 && sizeof(BOOLEAN) == 1);
++        UINT16 soldier;
++        UINT8 slot, active;
++        if (!skip(TOTAL_SOLDIERS * NUM_WATCHED_LOCS * (sizeof(INT16) + 3)) ||
++            !read(soldier) || !read(slot) || !read(active) || !skip(4) || active > 1) return false;
++        if (active) {
++            // Resolve the soldier's activity only against the newly loaded world.
++            if (soldier >= TOTAL_SOLDIERS || (slot >= NUM_INV_SLOTS && slot != 255) ||
++                left < 3 || (!next[0] && !next[1]) || !next[2]) return false;
++        }
++        return object(1, ObjectRules::Standalone) && skip(NUM_CIV_QUOTES * 2 * sizeof(UINT16));
+     }
+     bool strategicAi(INT32 initial, UINT8 definitions) {
+         static_assert(sizeof(STRATEGIC_STATUS) == 16124);
+@@ -7046,7 +7061,7 @@
+         UINT32 objects;
+         if (!read(objects) || objects > NUM_OBJECT_SLOTS) return false;
+         for (UINT32 i = 0; i < objects; ++i) {
+-            if (!skip(SIZEOF_REAL_OBJECT_POD) || !object(1, ObjectRules::Physics)) return false;
++            if (!skip(SIZEOF_REAL_OBJECT_POD) || !object(1, ObjectRules::Standalone)) return false;
+         }
+         return true;
+     }
+@@ -7259,6 +7274,19 @@
+ }
+ #endif
+ 
++size_t CursorSpan187(const CHAR8* start, size_t remaining) {
++    SaveSpan187 cursor{start, remaining};
++    const size_t native = cursor.cursorItems() ? remaining - cursor.left : 0;
++#ifdef P710_RUST_SAVE
++    UINT8 classes[MAXITEMS];
++    SaveItemClasses187(classes);
++    const auto bytes = ja2_save_cursor_span_187(
++        {reinterpret_cast<const UINT8*>(start), remaining}, {classes, sizeof(classes)});
++    if (bytes == native) return bytes;
++#endif
++    return native;
++}
++
+ size_t StrategicAiSpan187(const CHAR8* start, size_t remaining) {
+     SaveSpan187 cursor{start, remaining};
+     const auto initial = iOrigGarrisonArraySize;
+@@ -7389,6 +7417,10 @@
+ }
+ 
+ #if defined(P710_NATIVE_HOST)
++size_t NativeTestCursorSpan187(const CHAR8* start, size_t remaining) {
++    return CursorSpan187(start, remaining);
++}
++
+ size_t NativeTestStrategicAiSpan187(const CHAR8* start, size_t remaining) {
+     return StrategicAiSpan187(start, remaining);
+ }
+@@ -7765,9 +7797,10 @@
+ 			!consume(FlightSpan187(cursor, remaining)) ||
+ 			!consume(TurnSpan187(cursor, remaining)) ||
+ 			!consume(ExplosionSpan187(cursor, remaining)) ||
+-			!consume(StrategicAiSpan187(cursor, remaining)))
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Invalid save block between soldiers and strategic AI before teardown"));
++			!consume(StrategicAiSpan187(cursor, remaining)) ||
++			!consume(CursorSpan187(cursor, remaining)))
++		{
++			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Invalid save block between soldiers and civilian quotes before teardown"));
+ 			saveInput.FreeBuffer();
+ 			return FALSE;
+ 		}
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1781,6 +1781,13 @@
+ endif()
+ add_test(NAME saves.original_leave_item_lifecycle COMMAND p710_native_leave_item_save_tests)
+ add_test(NAME saves.original_item_cursor_lifecycle COMMAND p710_native_item_cursor_save_tests)
++add_test(NAME save.cursor_span_matrix COMMAND p710_native_item_cursor_save_tests --cursor-span)
++if(P710_RUST_SAVE)
++  add_dependencies(p710_native_item_cursor_save_tests p710_rust_save_header)
++  target_compile_definitions(p710_native_item_cursor_save_tests PRIVATE P710_RUST_SAVE)
++  target_link_options(p710_native_item_cursor_save_tests PRIVATE "LINKER:--wrap=ja2_save_cursor_span_187")
++  add_test(NAME save.cursor_span_dispatch COMMAND p710_native_item_cursor_save_tests --cursor-span-dispatch)
++endif()
+ add_test(NAME saves.original_arms_dealer_lifecycle COMMAND p710_native_arms_dealer_save_tests)
+ add_executable(p710_native_map_placement_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_map_placement_tests.cpp")
+diff --git a/tests/native-core/native_item_cursor_save_tests.cpp b/tests/native-core/native_item_cursor_save_tests.cpp
+--- a/tests/native-core/native_item_cursor_save_tests.cpp
++++ b/tests/native-core/native_item_cursor_save_tests.cpp
+@@ -94,8 +94,183 @@
+ }
+ }
+ 
+-int main()
+-{
++#include "Items.h"
++#include <cstring>
++#include <cstdio>
++extern BOOLEAN LoadWatchedLocsFromSavedGame(CHAR8**);
++extern BOOLEAN LoadCivQuotesFromSavedGame(CHAR8**);
++#include <cstdlib>
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++#endif
++extern size_t NativeTestCursorSpan187(const CHAR8*, size_t);
++#ifdef P710_RUST_SAVE
++namespace {
++const UINT8* spanData;
++size_t spanLength, spanExpected, spanCalls;
++unsigned spanFault;
++UINT8 spanClasses[MAXITEMS];
++}
++extern "C" decltype(ja2_save_cursor_span_187) __real_ja2_save_cursor_span_187;
++extern "C" size_t __wrap_ja2_save_cursor_span_187(Ja2SaveBytes input, Ja2SaveBytes flags) {
++    const auto bytes = __real_ja2_save_cursor_span_187(input, flags);
++    check(flags.data && flags.len == MAXITEMS && !std::memcmp(flags.data, spanClasses, MAXITEMS),
++          "cursor class view");
++    check(input.data == spanData && input.len == spanLength && bytes == spanExpected,
++          "cursor span arguments and extent");
++    ++spanCalls;
++    switch (spanFault) {
++        case 1: return bytes ? 0 : 23437;
++        case 2: return bytes + 1;
++        case 3: return SIZE_MAX;
++        default: return bytes;
++    }
++}
++#endif
++namespace {
++bool record;
++void region(const Bytes& data, size_t limit, size_t expected) {
++    check(limit <= data.size(), "cursor span input range");
++#ifdef P710_RUST_SAVE
++    spanData = reinterpret_cast<const UINT8*>(data.data());
++    spanLength = limit;
++    spanExpected = expected;
++    spanCalls = 0;
++#endif
++    const auto bytes = NativeTestCursorSpan187(reinterpret_cast<const CHAR8*>(data.data()), limit);
++    check(bytes == expected, "cursor span extent");
++#ifdef P710_RUST_SAVE
++    check(spanCalls == 1, "one cursor span call");
++    spanData = nullptr;
++#endif
++    if (failures) std::exit(1);
++    if (record) {
++        const UINT32 pair[] = {UINT32(limit), UINT32(bytes)};
++        check(std::fwrite(pair, 4, 2, stdout) == 2, "cursor record");
++    }
++}
++}
++namespace {
++constexpr size_t watchedBytes = 19260, cursorObject = watchedBytes + 8, quoteBytes = 4160;
++template<class T> void put(Bytes& bytes, size_t at, T value) {
++    check(at + sizeof(value) <= bytes.size(), "cursor fixture offset");
++    std::memcpy(bytes.data() + at, &value, sizeof(value));
++}
++Bytes cursorFixture() {
++    // Active from the ground: a bag, a gun, and an attached action item.
++    Bytes b(cursorObject + 207 + quoteBytes);
++    b[watchedBytes+2] = 255;
++    b[watchedBytes+3] = 1;
++    put(b, watchedBytes+4, 0xdecafbadU);
++    const auto bag = cursorObject, gun = bag + 85, trigger = gun + 61;
++    for (auto off : {bag, gun, trigger}) {
++        b[off+2] = 1;
++        put(b, off+5, 1);
++    }
++    put(b, bag, UINT16(1));
++    b[bag+11] = 255;
++    put(b, bag+73, 72);
++    put(b, bag+81, 1);
++    put(b, gun, UINT16(16000));
++    put(b, gun+15, UINT16(16000));
++    put(b, gun+57, 1);
++    put(b, trigger, UINT16(234));
++    put(b, trigger+13, UINT16(16000));
++    b[trigger+19] = 3;
++    return b;
++}
++void setupCursorSpan() {
++    guiCurrentSaveGameVersion = 187;
++    Item[1].usItemClass = IC_LBEGEAR;
++    Item[16000].usItemClass = IC_GUN;
++    gMAXITEMS_READ = 15;
++#ifdef P710_RUST_SAVE
++    for (unsigned i = 0; i < MAXITEMS; ++i) {
++        const auto type = Item[i].usItemClass;
++        spanClasses[i] = unsigned(type == IC_LBEGEAR) + 2 * bool(type & (IC_GUN | IC_LAUNCHER));
++    }
++#endif
++}
++void cursorSpans() {
++    setupCursorSpan();
++    const auto layout = cursorRecord(SoldierID(1283), 54, TRUE);
++    check(layout.size() == 8 + 9 + 52 && layout[0] == 3 && layout[1] == 5 &&
++          layout[2] == 54 && layout[3] == 1, "cursor prefix layout");
++    const auto full = cursorFixture();
++    const auto again = [&] { region(full, full.size(), full.size()); };
++    again();
++    for (size_t cut = 0; cut < full.size(); ++cut) {
++        region(full, cut, 0);
++        again();
++    }
++    auto trial = [&](size_t at, auto value, size_t extent = 0) {
++        auto bytes = full;
++        put(bytes, at, value);
++        region(bytes, bytes.size(), extent);
++        again();
++    };
++    for (unsigned active : {0, 1, 2, 255}) {
++        for (unsigned soldier : {0, 1283, 1284, 65535}) {
++            for (unsigned slot : {0, 54, 55, 254, 255}) {
++                auto bytes = full;
++                put(bytes, watchedBytes, UINT16(soldier));
++                bytes[watchedBytes+2] = slot;
++                bytes[watchedBytes+3] = active;
++                const bool valid = !active || (active == 1 && soldier < 1284 && (slot < 55 || slot == 255));
++                region(bytes, bytes.size(), valid ? bytes.size() : 0);
++                again();
++            }
++        }
++    }
++    const auto bag = cursorObject, gun = bag + 85, trigger = gun + 61;
++    for (auto at : {bag, gun, trigger, gun+15, trigger+13}) trial(at, UINT16(16001));
++    for (auto at : {bag, gun, trigger}) {
++        trial(at+5, INT32(-1));
++        trial(at+5, 512);
++        trial(at+57, INT32(-1));
++        trial(at+2, UINT8(2));
++    }
++    trial(bag+73, INT32(-1));
++    trial(bag+73, INT32_MAX);
++    trial(bag+81, INT32(-1));
++    trial(bag+81, 0, gun+quoteBytes);
++    trial(gun+57, 0, trigger+quoteBytes);
++    trial(bag+11, UINT8(0), bag+61+quoteBytes);
++    trial(watchedBytes+4, UINT32(0), full.size());
++    for (unsigned active : {0, 1}) {
++        for (unsigned item : {0, 2}) {
++            for (unsigned number : {0, 1}) {
++                for (unsigned count : {0, 1, 2}) {
++                    Bytes data(bag+9+count*52+quoteBytes+1);
++                    data[watchedBytes+3] = active;
++                    put(data, bag, UINT16(item));
++                    data[bag+2] = number;
++                    put(data, bag+5, count);
++                    const bool valid = count >= number && (count || !item) && (!active || (item && number));
++                    region(data, data.size(), valid ? data.size()-1 : 0);
++                    again();
++                }
++            }
++        }
++    }
++}
++}
++
++int main(int argc, char** argv)
++{
++#ifdef P710_RUST_SAVE
++    if (argc == 2 && !std::strcmp(argv[1], "--cursor-span-dispatch")) {
++        for (spanFault = 1; spanFault <= 3; ++spanFault) cursorSpans();
++        std::puts("PASS: cursor span substitutions and retries");
++        return 0;
++    }
++#endif
++    record = argc == 2 && !std::strcmp(argv[1], "--cursor-span-record");
++    if (record || (argc == 2 && !std::strcmp(argv[1], "--cursor-span"))) {
++        cursorSpans();
++        if (!record) std::puts("PASS: cursor span boundaries before teardown");
++        return std::ferror(stdout) ? 1 : 0;
++    }
+ 	guiCurrentSaveGameVersion = SAVE_GAME_VERSION;
+ 
+ 	SOLDIERTYPE* const oldSlot0 = MercPtrs[0];

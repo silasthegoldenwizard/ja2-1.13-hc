@@ -1,0 +1,233 @@
+diff --git a/Strategic/Strategic Mines LUA.cpp b/Strategic/Strategic Mines LUA.cpp
+--- a/Strategic/Strategic Mines LUA.cpp	
++++ b/Strategic/Strategic Mines LUA.cpp	
+@@ -439,6 +439,10 @@
+ 	lua_close(m_L);
+ }
+ 
++#if defined(P710_NATIVE_HOST) && defined(P710_RUST_SAVE)
++// Only the native dispatch test supplies this observer. No alternate loader.
++extern "C" void NativeTestMineSelection(UINT16, bool) __attribute__((weak));
++#endif
+ namespace {
+ enum class MineList : UINT16 { Complete = 0, Mines = 1, Sectors = 2, HeadMiners = 3 };
+ struct MineRecords {
+@@ -465,13 +469,15 @@
+ }
+ 
+ template<class T>
+-bool ReadMineList(CHAR8*& cursor, MineList& list, UINT8* dispatch, vector<T>& values, const char* countLabel, const char* label)
++bool ReadMineList(CHAR8*& cursor, MineList& list, vector<T>& values, const char* countLabel, const char* label)
+ {
+ 	values.clear();
+ 	INT32 count;
+ 	if (!LoadDataFromBuffer(&count, cursor, sizeof(count), countLabel)) return false;
+ 	const auto plan = SavedMineRecords(list, count);
+-	if (dispatch && plan.fromRust) *dispatch |= 1u << (static_cast<UINT16>(list) - 1);
++#if defined(P710_NATIVE_HOST) && defined(P710_RUST_SAVE)
++	if (NativeTestMineSelection) NativeTestMineSelection(static_cast<UINT16>(list), plan.fromRust);
++#endif
+ 	if (plan.width != sizeof(T)) return false;
+ 	for (UINT32 i = 0; i < plan.count; ++i)
+ 	{
+@@ -486,13 +492,7 @@
+ 
+ BOOLEAN LuaMines::Load(CHAR8** ppBuffer)
+ {
+-	return LoadLists(ppBuffer, nullptr);
+-}
+-
+-BOOLEAN LuaMines::LoadLists(CHAR8** ppBuffer, UINT8* dispatch)
+-{
+ 	Reset();
+-	if (dispatch) *dispatch = 0;
+ 	MineList list = MineList::Mines;
+ 	bool ok = true;
+ 	while (ok && list != MineList::Complete)
+@@ -500,14 +500,14 @@
+ 		switch (list)
+ 		{
+ 		case MineList::Mines:
+-			ok = ReadMineList(*ppBuffer, list, dispatch, gMineStatus, "numMines", "MINE_STATUS_TYPE");
++			ok = ReadMineList(*ppBuffer, list, gMineStatus, "numMines", "MINE_STATUS_TYPE");
+ 			if (ok) MAX_NUMBER_OF_MINES = gMineStatus.size();
+ 			break;
+ 		case MineList::Sectors:
+-			ok = ReadMineList(*ppBuffer, list, dispatch, associatedMineSectors, "AssociatedMineSector amount", "AssociatedMineSector");
++			ok = ReadMineList(*ppBuffer, list, associatedMineSectors, "AssociatedMineSector amount", "AssociatedMineSector");
+ 			break;
+ 		case MineList::HeadMiners:
+-			ok = ReadMineList(*ppBuffer, list, dispatch, gHeadMinerData, "HeadMiner amount", "HEAD_MINER_TYPE");
++			ok = ReadMineList(*ppBuffer, list, gHeadMinerData, "HeadMiner amount", "HEAD_MINER_TYPE");
+ 			if (ok) NUM_HEAD_MINERS = gHeadMinerData.size();
+ 			break;
+ 		case MineList::Complete:
+diff --git a/Strategic/Strategic Mines LUA.h b/Strategic/Strategic Mines LUA.h
+--- a/Strategic/Strategic Mines LUA.h	
++++ b/Strategic/Strategic Mines LUA.h	
+@@ -49,12 +49,7 @@
+ 	LuaMines();
+ 	virtual ~LuaMines();
+ 
+-#if defined(P710_NATIVE_HOST)
+-	BOOLEAN NativeTestLoad(CHAR8** ppBuffer, UINT8& dispatch) { return LoadLists(ppBuffer, &dispatch); }
+-#endif
+-
+ private:
+-	BOOLEAN LoadLists(CHAR8** ppBuffer, UINT8* dispatch);
+ 	void Reset();
+ 	void InitMinerFaces();
+ 
+diff --git a/tests/native-core/native_mine_save_tests.cpp b/tests/native-core/native_mine_save_tests.cpp
+--- a/tests/native-core/native_mine_save_tests.cpp
++++ b/tests/native-core/native_mine_save_tests.cpp
+@@ -4,6 +4,7 @@
+ #include "Strategic Mines.h"
+ #include "BufferMan.h"
+ #include "faces.h"
++#include <cstddef>
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
+@@ -12,6 +13,21 @@
+ using Words=std::vector<UINT32>;
+ using Bytes=std::vector<CHAR8>;
+ Words reads,actions,writes;
++static_assert(sizeof(MINE_STATUS_TYPE)==52 && offsetof(MINE_STATUS_TYPE,filler)==32 &&
++              offsetof(MINE_STATUS_TYPE,sSectorX)==44 && offsetof(MINE_STATUS_TYPE,fInfectible)==49);
++static_assert(sizeof(AssociatedMineSector)==4 && sizeof(HEAD_MINER_TYPE)==8 &&
++              offsetof(HEAD_MINER_TYPE,ubExternalFaceIndex)==6);
++Words wire;
++void written(const void* ptr,unsigned n){
++    const auto* bytes=static_cast<const unsigned char*>(ptr);
++    for(unsigned i=0;i<n;++i){
++        // Explicit filler arrays belong to the save; compiler padding does not.
++        if(n==52 && (i==43 || i>=50))continue;
++        if(n==8 && i==7)continue;
++        wire.push_back(bytes[i]);
++    }
++}
++
+ bool record;
+ Words trace;
+ unsigned cases;
+@@ -41,11 +57,14 @@
+ }
+ #ifdef P710_RUST_SAVE
+ #include "ja2_save.h"
+-#include "Strategic Mines LUA.h"
+-namespace { bool observe; }
+ namespace {
+-unsigned plans,substitute;
++unsigned plans,substitute,selected;
+ int expectedCount[3];
++}
++extern "C" void NativeTestMineSelection(UINT16 table,bool fromRust){
++    check(table==plans && table==selected+1,"selection after count");
++    ++selected;
++    check(fromRust==!substitute,"selected adapter branches");
+ }
+ extern "C" Ja2SaveMineRecords __real_ja2_save_mine_records(UINT16,INT32);
+ extern "C" Ja2SaveMineRecords __wrap_ja2_save_mine_records(UINT16 table,INT32 count){
+@@ -79,14 +98,25 @@
+     else if(i<=m){auto& a=gMineStatus[i-1];check(ptr==&a && n==sizeof(a),"mine");val=a.uiRemainingOreSupply;}
+     else if(i<=m+s+1){auto& a=associatedMineSectors[i-m-2];check(ptr==&a && n==sizeof(a),"sector");val=a.y;}
+     else{auto& a=gHeadMinerData.at(i-m-s-3);check(ptr==&a && n==sizeof(a),"miner");val=a.ubExternalFaceIndex;}
++    written(ptr,n);
+     writes.insert(writes.end(),{n,val});*put=n;return TRUE;
+ }
+ namespace {
+ Bytes fixture(int mines,int sectors,int miners){
+     Bytes b;append(b,mines);
+     for(int i=0;i<mines;i++){
+-        MINE_STATUS_TYPE a{};a.ubMineType=i%2;a.uiRemainingOreSupply=3000000+i;a.sSectorX=1+i%16;
+-        a.fEmpty=i%3==0;a.bAssociatedTown=i%9;a.fInfectible=i%2;append(b,a);
++        MINE_STATUS_TYPE a{};
++        a.ubMineType=i%2;
++        for(int j=0;j<3;j++)a.filler1[j]=31+i+j;
++        a.uiMaxRemovalRate=100000+i;a.uiRemainingOreSupply=3000000+i;a.uiOreRunningOutPoint=200000+i;
++        a.fEmpty=i%3==0;a.fRunningOut=i%3==2;a.fWarnedOfRunningOut=(i>>1)&1;
++        a.fShutDownIsPermanent=(i>>2)&1;a.fShutDown=(i>>3)&1;a.fPrevInvadedByMonsters=!(i&1);
++        a.fSpokeToHeadMiner=!(i&2);a.fMineHasProducedForPlayer=!(i&4);a.fQueenRetookProducingMine=!(i&8);
++        a.fAttackedHeadMiner=i%3==1;a.usValidDayCreaturesCanInfest=400+i;
++        a.uiTimePlayerProductionStarted=500000+i;
++        for(int j=0;j<11;j++)a.filler[j]=111+i+j;
++        a.sSectorX=1+i%16;a.sSectorY=16-i%16;a.bAssociatedTown=i%9;a.fInfectible=i%5==2;
++        append(b,a);
+     }
+     append(b,sectors);
+     for(int i=0;i<sectors;i++){
+@@ -100,26 +130,40 @@
+     }
+     return b;
+ }
++void checkWire(unsigned mines,unsigned sectors,unsigned miners){
++    const auto input=fixture(mines,sectors,miners);
++    unsigned offset=0,face=2;
++    for(unsigned i=0;i<input.size();i++){
++        const unsigned sectorCount=4+52*mines, heads=sectorCount+8+4*sectors;
++        auto byte=static_cast<unsigned char>(input[i]);
++        if(i>=4 && i<sectorCount){
++            unsigned field=(i-4)%52;
++            if(field==43 || field>=50)continue;
++        }
++        if(i>=heads){
++            unsigned record=(i-heads)/8,field=(i-heads)%8;
++            if(field==7)continue;
++            if(field==6)byte=record%5==1?255:UINT8(face++);
++        }
++        check(offset<wire.size() && wire[offset++]==byte,"defined writer byte");
++    }
++    check(offset==wire.size(),"writer size");
++}
+ void run(int mines,int sectors,int miners,int cut){
+-    ++cases;reads.clear();writes.clear();actions.clear();
++    ++cases;reads.clear();writes.clear();actions.clear();wire.clear();
+     auto data=fixture(mines,sectors,miners);data.push_back(0);
+     gMineStatus.assign(2,{});associatedMineSectors.assign(2,{});gHeadMinerData.assign(2,{});
+     MAX_NUMBER_OF_MINES=NUM_HEAD_MINERS=2;uiExternalStaticNPCFaces={99};
+     auto* p=gpLoadBufferStart=data.data();giLoadBufferSize=cut<0?data.size():cut;gfBufferLoadFailed=FALSE;
+ #ifdef P710_RUST_SAVE
+-    plans=0;expectedCount[0]=mines;expectedCount[1]=sectors;expectedCount[2]=miners;
+-#endif
+-#ifdef P710_RUST_SAVE
+-    UINT8 dispatch=255;
+-    bool ok=observe ? g_luaMines.NativeTestLoad(&p,dispatch) : LoadMineStatusFromSavedGame(&p);
+-#else
++    plans=selected=0;expectedCount[0]=mines;expectedCount[1]=sectors;expectedCount[2]=miners;
++#endif
+     bool ok=LoadMineStatusFromSavedGame(&p);
+-#endif
+ #ifdef P710_RUST_SAVE
+     unsigned loaded=0;
+     for(unsigned i=0;i<reads.size();i+=5)if(reads[i]%2==0 && reads[i+3])++loaded;
+     check(plans==loaded,"one plan per count");
+-    if(observe)check(dispatch==(substitute?0u:(1u<<loaded)-1),"selected adapter branches");
++    check(selected==plans,"one selection per count");
+ #endif
+     if(!ok)check(!MAX_NUMBER_OF_MINES && !NUM_HEAD_MINERS && gMineStatus.empty() &&
+                  gHeadMinerData.empty() && associatedMineSectors.empty(),"clear on failure");
+@@ -135,6 +179,7 @@
+         }
+         check(uiExternalStaticNPCFaces.size()==faces && actions.size()==2+h*3,"activation");
+         check(SaveMineStatusToSaveGameFile(29) && writes.size()==2*(3+m+s+h),"write");
++        checkWire(m,s,h);
+     }else check(actions==Words{1,2} && uiExternalStaticNPCFaces==Words{411,412},"activation on failure");
+     emit({UINT32(mines),UINT32(sectors),UINT32(miners),UINT32(cut),ok,gfBufferLoadFailed,UINT32(p-data.data()),
+           UINT32(reads.size()),UINT32(actions.size()),UINT32(writes.size()),UINT32(uiExternalStaticNPCFaces.size())});
+@@ -145,6 +190,7 @@
+         for(auto& a:associatedMineSectors)emit({a.mineID,a.x,a.y,a.z});
+         for(auto& a:gHeadMinerData)emit({a.usProfileId,UINT32(a.bQuoteNum[0]),UINT32(a.bQuoteNum[1]),UINT32(a.bQuoteNum[2]),UINT32(a.bQuoteNum[3]),a.ubExternalFaceIndex});
+     }
++    emit(wire);
+     gpLoadBufferStart=nullptr;giLoadBufferSize=0;gfBufferLoadFailed=FALSE;
+ }
+ void matrix(){
+@@ -160,7 +206,6 @@
+ #ifdef P710_RUST_SAVE
+     if(argc==2 && !std::strcmp(argv[1],"--mines-dispatch")){
+         matrix();const auto reference=trace;
+-        observe=true;matrix();check(reference==trace,"observed trace");
+         for(unsigned bad=1;bad<=3;bad++){
+             substitute=bad;matrix();check(reference==trace,"substitution trace");
+             substitute=0;matrix();check(reference==trace,"follow-up trace");

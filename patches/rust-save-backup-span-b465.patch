@@ -1,0 +1,300 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -99,6 +99,7 @@
+ #include "Interface Items.h"
+ #include "Civ Quotes.h"
+ #include "Scheduling.h"
++extern BOOLEAN gfSchedulesHosed;
+ #include "Animation Data.h"
+ #include "Game Init.h"
+ #include "Cheats.h"
+@@ -7200,6 +7201,21 @@
+         return skip(MAX_QUESTS + NUM_FACTS + MODDER_LUA_DATA_MAX * sizeof(INT32) +
+             3 * (MAXTEAMS + TOTAL_SOLDIERS) * TOTAL_SOLDIERS + 2 * MAXTEAMS);
+     }
++    bool quotes(int slots) {
++        static_assert(NUM_PROFILES == 255 && NUM_NPC_QUOTE_RECORDS == 50 && sizeof(NPCQuoteInfo) == 40);
++        for (int i = 0; i < slots; ++i) {
++            UINT8 present;
++            if (!read(present) || (present && !skip(NUM_NPC_QUOTE_RECORDS * sizeof(NPCQuoteInfo)))) return false;
++        }
++        return true;
++    }
++    bool backup(BOOLEAN retry) {
++        static_assert(NUM_MEANWHILES == 17 && sizeof(MEANWHILE_DEFINITION) == 8 &&
++            sizeof(SCHEDULENODE) == 64);
++        UINT8 count;
++        if (!quotes(NUM_PROFILES) || !skip(sizeof(gMeanwhileDef)) || !read(count)) return false;
++        return skip((count + (retry ? 256 : 0)) * sizeof(SCHEDULENODE));
++    }
+     bool dialogue() {
+         // All slots are present on disk, regardless of the three ring indices.
+         if (!skip(3)) return false;
+@@ -7209,12 +7225,7 @@
+             // UTF-16 bytes followed by the 28-byte StringSaveStruct only for text.
+             if (bytes && !skip(bytes + 28)) return false;
+         }
+-        static_assert(NUM_PROFILES == 255 && NUM_NPC_QUOTE_RECORDS == 50 && sizeof(NPCQuoteInfo) == 40);
+-        // Main NPC list, then 20 civilian slots. Not the later backup list.
+-        for (int i = 0; i < NUM_PROFILES + 20; ++i) {
+-            UINT8 present;
+-            if (!read(present) || (present && !skip(NUM_NPC_QUOTE_RECORDS * sizeof(NPCQuoteInfo)))) return false;
+-        }
++        if (!quotes(NUM_PROFILES + 20)) return false;
+         static_assert(NUM_KEYS == 255 && sizeof(KEY) == 8 && sizeof(guiPreRandomNums) == 256 * 4);
+         UINT32 file;
+         return skip(NUM_KEYS * sizeof(KEY)) && read(file) && skip(file) &&
+@@ -7274,6 +7285,17 @@
+ }
+ #endif
+ 
++size_t BackupSpan187(const CHAR8* start, size_t remaining, BOOLEAN retry) {
++    SaveSpan187 cursor{start, remaining};
++    const size_t native = cursor.backup(retry) ? remaining - cursor.left : 0;
++#ifdef P710_RUST_SAVE
++    const auto bytes = ja2_save_backup_span_187(
++        {reinterpret_cast<const UINT8*>(start), remaining}, retry);
++    if (bytes == native) return bytes;
++#endif
++    return native;
++}
++
+ size_t CursorSpan187(const CHAR8* start, size_t remaining) {
+     SaveSpan187 cursor{start, remaining};
+     const size_t native = cursor.cursorItems() ? remaining - cursor.left : 0;
+@@ -7417,6 +7439,10 @@
+ }
+ 
+ #if defined(P710_NATIVE_HOST)
++size_t NativeTestBackupSpan187(const CHAR8* start, size_t remaining, BOOLEAN retry) {
++    return BackupSpan187(start, remaining, retry);
++}
++
+ size_t NativeTestCursorSpan187(const CHAR8* start, size_t remaining) {
+     return CursorSpan187(start, remaining);
+ }
+@@ -7798,9 +7824,10 @@
+ 			!consume(TurnSpan187(cursor, remaining)) ||
+ 			!consume(ExplosionSpan187(cursor, remaining)) ||
+ 			!consume(StrategicAiSpan187(cursor, remaining)) ||
+-			!consume(CursorSpan187(cursor, remaining)))
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Invalid save block between soldiers and civilian quotes before teardown"));
++			!consume(CursorSpan187(cursor, remaining)) ||
++			!consume(BackupSpan187(cursor, remaining, gfSchedulesHosed)))
++		{
++			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Invalid save block between soldiers and schedules before teardown"));
+ 			saveInput.FreeBuffer();
+ 			return FALSE;
+ 		}
+diff --git a/TacticalAI/NPC.cpp b/TacticalAI/NPC.cpp
+--- a/TacticalAI/NPC.cpp
++++ b/TacticalAI/NPC.cpp
+@@ -3433,7 +3433,11 @@
+ 				//allocate memory for the quote
+ 				gpNPCQuoteInfoArray[cnt] = (NPCQuoteInfo*)MemAlloc(sizeof(NPCQuoteInfo) * NUM_NPC_QUOTE_RECORDS);
+ 				if ( gpNPCQuoteInfoArray[cnt] == NULL )
+-					return(FALSE);
++				{
++					// The save loader checks the buffer flag, not our return value.
++					gfBufferLoadFailed = TRUE;
++					return FALSE;
++				}
+ 				memset(gpNPCQuoteInfoArray[cnt], 0, sizeof(NPCQuoteInfo) * NUM_NPC_QUOTE_RECORDS);
+ 			}
+ 
+@@ -3645,7 +3649,11 @@
+ 				//allocate memory for the quote
+ 				gpBackupNPCQuoteInfoArray[cnt] = (NPCQuoteInfo*)MemAlloc(sizeof(NPCQuoteInfo) * NUM_NPC_QUOTE_RECORDS);
+ 				if ( gpBackupNPCQuoteInfoArray[cnt] == NULL )
+-					return(FALSE);
++				{
++					// The save loader checks the buffer flag, not our return value.
++					gfBufferLoadFailed = TRUE;
++					return FALSE;
++				}
+ 				memset(gpBackupNPCQuoteInfoArray[cnt], 0, sizeof(NPCQuoteInfo) * NUM_NPC_QUOTE_RECORDS);
+ 			}
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -962,6 +962,8 @@
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ target_link_options(p710_native_npc_save_tests PRIVATE "LINKER:--wrap=_Z9FileWritejPKvjPj")
+ add_test(NAME save.dialogue_matrix COMMAND p710_native_npc_save_tests --dialogue)
++target_link_options(p710_native_npc_save_tests PRIVATE "LINKER:--wrap=malloc")
++add_test(NAME save.backup_span_matrix COMMAND p710_native_npc_save_tests --backup-span)
+ add_test(NAME save.npc_matrix COMMAND p710_native_npc_save_tests --npc)
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_npc_save_tests p710_rust_save_header)
+@@ -969,6 +971,8 @@
+   target_link_options(p710_native_npc_save_tests PRIVATE "LINKER:--wrap=ja2_save_npc_quotes")
+   target_link_options(p710_native_npc_save_tests PRIVATE "LINKER:--wrap=ja2_save_dialogue_span_187")
+   add_test(NAME save.dialogue_dispatch COMMAND p710_native_npc_save_tests --dialogue-dispatch)
++  target_link_options(p710_native_npc_save_tests PRIVATE "LINKER:--wrap=ja2_save_backup_span_187")
++  add_test(NAME save.backup_span_dispatch COMMAND p710_native_npc_save_tests --backup-span-dispatch)
+   add_test(NAME save.npc_dispatch COMMAND p710_native_npc_save_tests --npc-dispatch)
+ endif()
+ 
+diff --git a/tests/native-core/native_npc_save_tests.cpp b/tests/native-core/native_npc_save_tests.cpp
+--- a/tests/native-core/native_npc_save_tests.cpp
++++ b/tests/native-core/native_npc_save_tests.cpp
+@@ -279,7 +279,156 @@
+ }
+ }
+ 
++namespace {
++unsigned failQuoteAllocation;
++}
++extern "C" void* __real_malloc(size_t);
++extern "C" void* __wrap_malloc(size_t n) {
++    if (failQuoteAllocation && n == current && !--failQuoteAllocation) return nullptr;
++    return __real_malloc(n);
++}
++namespace {
++void quoteAllocationFailures(bool backup) {
++    for (unsigned fail : {1u, 2u, 3u}) {
++        Bytes block(255 + 3*current + (backup ? 0 : 20));
++        for (unsigned i=0; i<3; ++i) block[i*(current+1)]=1;
++        for (unsigned attempt : {0u, 1u}) {
++            guiCurrentSaveGameVersion=187;
++            auto cursor=gpLoadBufferStart=block.data();
++            giLoadBufferSize=INT32(block.size());
++            gfBufferLoadFailed=FALSE;
++            startPlan(187,backup);
++            failQuoteAllocation=attempt ? 0 : fail;
++            bool loaded=backup ? LoadBackupNPCInfoFromSavedGame(&cursor,187)
++                               : LoadNPCInfoFromSavedGameFile(&cursor,187);
++            finishPlan();
++            check(!failQuoteAllocation && loaded==bool(attempt),"quote allocation outcome");
++            check(bool(gfBufferLoadFailed)==!loaded,"quote allocation flag");
++            size_t consumed=cursor-gpLoadBufferStart;
++            check(consumed==(loaded ? block.size() : (fail-1)*(current+1)+1),"quote allocation position");
++            for (unsigned i=0; i<3; ++i)
++                check(bool(backup ? gpBackupNPCQuoteInfoArray[i] : gpNPCQuoteInfoArray[i])==(loaded || i+1<fail),"quote allocation publication");
++            gpLoadBufferStart=nullptr;
++            giLoadBufferSize=0;
++            gfBufferLoadFailed=FALSE;
++        }
++        clear();
++    }
++}
++}
++extern size_t NativeTestBackupSpan187(const CHAR8*, size_t, BOOLEAN);
++#ifdef P710_RUST_SAVE
++namespace { UINT8 expectedRetry; }
++extern "C" decltype(ja2_save_backup_span_187) __real_ja2_save_backup_span_187;
++extern "C" size_t __wrap_ja2_save_backup_span_187(Ja2SaveBytes input, UINT8 retry) {
++    const auto bytes = __real_ja2_save_backup_span_187(input, retry);
++    check(input.data == spanData && input.len == spanLength && retry == expectedRetry && bytes == spanExpected,
++          "backup arguments and extent");
++    ++spanCalls;
++    switch (spanFault) {
++        case 1: return bytes ? 0 : 392;
++        case 2: return bytes + 1;
++        case 3: return SIZE_MAX;
++        default: return bytes;
++    }
++}
++#endif
++#include "Scheduling.h"
++#include "Meanwhile.h"
++extern BOOLEAN LoadMeanwhileDefsFromSaveGame(CHAR8**);
++extern BOOLEAN gfSchedulesHosed;
++namespace {
++constexpr size_t defsBytes = 17 * 8, nodeBytes = 64;
++Bytes backupFixture(unsigned present, unsigned nodes) {
++    Bytes data;
++    for (unsigned j = 0; j < 255; ++j) {
++        const unsigned flag = j < present ? 1 + j : 0;
++        data.push_back(CHAR8(flag));
++        if (flag) {
++            for (unsigned i = 0; i < current; ++i) data.push_back(CHAR8(1 + i + 37 * j));
++        }
++    }
++    data.insert(data.end(), defsBytes, CHAR8(0x74));
++    data.push_back(CHAR8(nodes));
++    for (unsigned i = 0; i < nodes; ++i) {
++        SCHEDULENODE node{};
++        node.ubScheduleID = UINT8(i+1);
++        node.usTime[0] = UINT16(16 + i);
++        node.next = reinterpret_cast<SCHEDULENODE*>(size_t(0x1234)); // The stored pointer is not a link in the new world.
++        const auto* begin = reinterpret_cast<const CHAR8*>(&node);
++        data.insert(data.end(), begin, begin + sizeof(node));
++    }
++    return data;
++}
++void region(const Bytes& data, size_t limit, UINT8 retry, size_t expected) {
++    check(limit <= data.size(), "backup input range");
++#ifdef P710_RUST_SAVE
++    spanData = reinterpret_cast<const UINT8*>(data.data());
++    spanLength = limit;
++    expectedRetry = retry;
++    spanExpected = expected;
++    spanCalls = 0;
++#endif
++    const auto bytes = NativeTestBackupSpan187(data.data(), limit, retry);
++    check(bytes == expected, "backup extent");
++#ifdef P710_RUST_SAVE
++    check(spanCalls == 1, "one backup call");
++    spanData = nullptr;
++#endif
++    record(limit);
++    record(retry);
++    record(bytes);
++}
++void backupMatrix() {
++    const auto empty=backupFixture(0,0);
++    const auto again=[&] {region(empty,empty.size(),0,empty.size());};
++    again();
++    const auto full=backupFixture(1,3);
++    for (size_t cut=0;cut<full.size();++cut) {
++        region(full,cut,0,0);
++        again();
++    }
++    for (unsigned flag=0;flag<256;++flag) {
++        for (unsigned index:{0,127,254}) {
++            Bytes data=empty;
++            data[index]=CHAR8(flag);
++            if (flag) data.insert(data.begin()+index+1,current,CHAR8(flag));
++            region(data,data.size(),0,data.size());
++            data.push_back(71);
++            region(data,data.size(),0,data.size()-1);
++        }
++    }
++    for (unsigned retry:{0,1,2,255}) {
++        for (unsigned count=0;count<256;++count) {
++            const auto data=backupFixture(0,count+(retry?256:0));
++            region(data,data.size()-1,UINT8(retry),0);
++            region(data,data.size(),UINT8(retry),data.size());
++        }
++    }
++    const auto all=backupFixture(255,511);
++    region(all,all.size(),1,all.size());
++    region(all,all.size()-1,1,0);
++    region(all,all.size(),0,all.size()-256*nodeBytes);
++    again();
++}
++}
++
+ int main(int argc,char** argv){
++#ifdef P710_RUST_SAVE
++    if (argc == 2 && !std::strcmp(argv[1], "--backup-span-dispatch")) {
++        for (spanFault = 1; spanFault <= 3; ++spanFault) backupMatrix();
++        std::puts("PASS: backup span substitutions and retries");
++        return 0;
++    }
++#endif
++    recording = argc == 2 && !std::strcmp(argv[1], "--backup-span-record");
++    if (recording || (argc == 2 && !std::strcmp(argv[1], "--backup-span"))) {
++        quoteAllocationFailures(false);
++        quoteAllocationFailures(true);
++        backupMatrix();
++        if (!recording) std::puts("PASS: backup span boundaries before teardown");
++        return std::ferror(stdout) ? 1 : 0;
++    }
+     for (auto& profile:gMercProfiles) profile.Type=PROFILETYPE_NONE;
+ #ifdef P710_RUST_SAVE
+     if (argc == 2 && !std::strcmp(argv[1], "--dialogue-dispatch")) {

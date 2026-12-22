@@ -1,0 +1,603 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -49,6 +49,7 @@
+ #include "strategic.h"
+ #include "Isometric Utils.h"
+ #include "Quests.h"
++#include "SaveKnowledge.h"
+ #include "opplist.h"
+ #include "message.h"
+ #include "NPC.h"
+@@ -7593,36 +7594,20 @@
+ 
+ 	ReportLoadProgress( L"Quest Info...", 1 );
+ 
+-	if( guiCurrentSaveGameVersion < QUESTS_DATATYPE_CHANGE )
+-	{
+-		LoadQuestInfoFromSavedGameFile(&fileBuffer, MAX_OLD_QUESTS);
+-		if ( gfBufferLoadFailed )
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadQuestInfoFromSavedGameFile failed"));
+-			saveInput.FreeBuffer();
+-			return(FALSE);
+-		}
++	LoadQuestInfoFromSavedGameFile(&fileBuffer, save_knowledge::QuestCount(guiCurrentSaveGameVersion));
++	if ( gfBufferLoadFailed )
++	{
++		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadQuestInfoFromSavedGameFile failed"));
++		saveInput.FreeBuffer();
++		return(FALSE);
++	}
+ #ifdef JA2BETAVERSION
+-			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Quest Info");
+-		#endif
+-	}
+-	else
+-	{
+-		LoadQuestInfoFromSavedGameFile(&fileBuffer, MAX_QUESTS);
+-		if ( gfBufferLoadFailed )
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadQuestInfoFromSavedGameFile failed"));
+-			saveInput.FreeBuffer();
+-			return(FALSE);
+-		}
+-#ifdef JA2BETAVERSION
+-			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Quest Info");
+-		#endif
+-	}
++	LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Quest Info");
++#endif
+ 
+ 	ReportLoadProgress( L"LUA Modder Data...", 1 );
+ 
+-	if ( guiCurrentSaveGameVersion >= LUA_MODDERDATA )
++	if (save_knowledge::ReadLua(guiCurrentSaveGameVersion))
+ 	{
+ 		LoadLUAModderDataFromSavedGameFile(&fileBuffer);
+ 		if ( gfBufferLoadFailed )
+@@ -10232,131 +10217,57 @@
+ }
+ 
+ 
+-BOOLEAN SaveOppListInfoToSavedGame( HWFILE hFile )
+-{
+-	UINT32	uiSaveSize=0;
+-	UINT32	uiNumBytesWritten=0;
+-
+-
+-	// Save the Public Opplist
+-	uiSaveSize = MAXTEAMS * TOTAL_SOLDIERS;
+-	FileWrite( hFile, gbPublicOpplist, uiSaveSize, &uiNumBytesWritten );
+-	if( uiNumBytesWritten != uiSaveSize )
+-	{
+-		return( FALSE );
+-	}
+-
+-	// Save the Seen Oppenents
+-	uiSaveSize = TOTAL_SOLDIERS * TOTAL_SOLDIERS;
+-	FileWrite( hFile, gbSeenOpponents, uiSaveSize, &uiNumBytesWritten );
+-	if( uiNumBytesWritten != uiSaveSize )
+-	{
+-		return( FALSE );
+-	}
+-
+-
+-
+-	// Save the Last Known Opp Locations
+-	uiSaveSize = TOTAL_SOLDIERS * TOTAL_SOLDIERS;
+-	FileWrite( hFile, gsLastKnownOppLoc, uiSaveSize, &uiNumBytesWritten );
+-	if( uiNumBytesWritten != uiSaveSize )
+-	{
+-		return( FALSE );
+-	}
+-
+-	// Save the Last Known Opp Level
+-	uiSaveSize = TOTAL_SOLDIERS * TOTAL_SOLDIERS;
+-	FileWrite( hFile, gbLastKnownOppLevel, uiSaveSize, &uiNumBytesWritten );
+-	if( uiNumBytesWritten != uiSaveSize )
+-	{
+-		return( FALSE );
+-	}
+-
+-
+-	// Save the Public Last Known Opp Locations
+-	uiSaveSize = MAXTEAMS * TOTAL_SOLDIERS;
+-	FileWrite( hFile, gsPublicLastKnownOppLoc, uiSaveSize, &uiNumBytesWritten );
+-	if( uiNumBytesWritten != uiSaveSize )
+-	{
+-		return( FALSE );
+-	}
+-
+-	// Save the Public Last Known Opp Level
+-	uiSaveSize = MAXTEAMS * TOTAL_SOLDIERS;
+-	FileWrite( hFile, gbPublicLastKnownOppLevel, uiSaveSize, &uiNumBytesWritten );
+-	if( uiNumBytesWritten != uiSaveSize )
+-	{
+-		return( FALSE );
+-	}
+-
+-
+-	// Save the Public Noise Volume
+-	uiSaveSize = MAXTEAMS;
+-	FileWrite( hFile, gubPublicNoiseVolume, uiSaveSize, &uiNumBytesWritten );
+-	if( uiNumBytesWritten != uiSaveSize )
+-	{
+-		return( FALSE );
+-	}
+-
+-	// Save the Public Last Noise Gridno
+-	uiSaveSize = MAXTEAMS;
+-	FileWrite( hFile, gsPublicNoiseGridNo, uiSaveSize, &uiNumBytesWritten );
+-	if( uiNumBytesWritten != uiSaveSize )
+-	{
+-		return( FALSE );
+-	}
+-
+-
+-
+-	return( TRUE );
+-}
+-
++namespace {
++struct OpponentBlock {
++	save_knowledge::Field field;
++	void* data;
++	UINT32 size;
++	const char* label;
++
++	UINT32 Bytes() const { return save_knowledge::Bytes(field, size); }
++};
++
++// The original wire format stores one contiguous byte per element even
++// for INT32 arrays. In particular these are NOT strides or sizeof(array).
++template<class T>
++constexpr OpponentBlock Opponent(save_knowledge::Field field, T& data, const char* label)
++{
++	using Element = std::remove_all_extents_t<T>;
++	static_assert(std::is_array_v<T> && sizeof(T) / sizeof(Element) <= INT32_MAX);
++	return { field, data, sizeof(T) / sizeof(Element), label };
++}
++
++using OppField = save_knowledge::Field;
++constexpr OpponentBlock Opponents[] = {
++	Opponent(OppField::PublicList, gbPublicOpplist, "Public Opplist"),
++	Opponent(OppField::Seen, gbSeenOpponents, "Seen Opponents"),
++	Opponent(OppField::Location, gsLastKnownOppLoc, "Last Known Opp Locations"),
++	Opponent(OppField::Level, gbLastKnownOppLevel, "Last Known Opp Level"),
++	Opponent(OppField::PublicLocation, gsPublicLastKnownOppLoc, "Public Last Known Opp Locations"),
++	Opponent(OppField::PublicLevel, gbPublicLastKnownOppLevel, "Public Last Known Opp Level"),
++	Opponent(OppField::Volume, gubPublicNoiseVolume, "Public Noise Volume"),
++	Opponent(OppField::NoiseGrid, gsPublicNoiseGridNo, "Public Noise GridNo")
++};
++}
++
++BOOLEAN SaveOppListInfoToSavedGame(HWFILE hFile)
++{
++	UINT32 written = 0;
++	for (const auto& block : Opponents)
++	{
++		const auto size = block.Bytes();
++		FileWrite(hFile, block.data, size, &written);
++		if (written != size) return FALSE;
++	}
++	return TRUE;
++}
+ 
+ BOOLEAN LoadOppListInfoFromSavedGame(CHAR8** ppBuffer)
+ {
+-	UINT32	uiLoadSize = 0;
+-
+-	// Load the Public Opplist
+-	uiLoadSize = MAXTEAMS * TOTAL_SOLDIERS;
+-	if ( !LoadDataFromBuffer(gbPublicOpplist, *ppBuffer, uiLoadSize, "Public Opplist") )
+-		return(FALSE);
+-
+-	// Load the Seen Opponents
+-	uiLoadSize = TOTAL_SOLDIERS * TOTAL_SOLDIERS;
+-	if ( !LoadDataFromBuffer(gbSeenOpponents, *ppBuffer, uiLoadSize, "Seen Opponents") )
+-		return(FALSE);
+-
+-	// Load the Last Known Opp Locations
+-	uiLoadSize = TOTAL_SOLDIERS * TOTAL_SOLDIERS;
+-	if ( !LoadDataFromBuffer(gsLastKnownOppLoc, *ppBuffer, uiLoadSize, "Last Known Opp Locations") )
+-		return(FALSE);
+-
+-	// Load the Last Known Opp Level
+-	uiLoadSize = TOTAL_SOLDIERS * TOTAL_SOLDIERS;
+-	if ( !LoadDataFromBuffer(gbLastKnownOppLevel, *ppBuffer, uiLoadSize, "Last Known Opp Level") )
+-		return(FALSE);
+-
+-	// Load the Public Last Known Opp Locations
+-	uiLoadSize = MAXTEAMS * TOTAL_SOLDIERS;
+-	if ( !LoadDataFromBuffer(gsPublicLastKnownOppLoc, *ppBuffer, uiLoadSize, "Public Last Known Opp Locations") )
+-		return(FALSE);
+-
+-	// Load the Public Last Known Opp Level
+-	uiLoadSize = MAXTEAMS * TOTAL_SOLDIERS;
+-	if ( !LoadDataFromBuffer(gbPublicLastKnownOppLevel, *ppBuffer, uiLoadSize, "Public Last Known Opp Level") )
+-		return(FALSE);
+-
+-	// Load the Public Noise Volume
+-	uiLoadSize = MAXTEAMS;
+-	if ( !LoadDataFromBuffer(gubPublicNoiseVolume, *ppBuffer, uiLoadSize, "Public Noise Volume") )
+-		return(FALSE);
+-
+-	// Load the Public Last Noise Gridno
+-	uiLoadSize = MAXTEAMS;
+-	if ( !LoadDataFromBuffer(gsPublicNoiseGridNo, *ppBuffer, uiLoadSize, "Public Noise GridNo") )
+-		return(FALSE);
+-
+-	return(TRUE);
++	for (const auto& block : Opponents)
++		if (!LoadDataFromBuffer(block.data, *ppBuffer, static_cast<INT32>(block.Bytes()), block.label))
++			return FALSE;
++	return TRUE;
+ }
+ 
+ BOOLEAN SaveWatchedLocsToSavedGame( HWFILE hFile )
+diff --git a/Strategic/Quests.cpp b/Strategic/Quests.cpp
+--- a/Strategic/Quests.cpp
++++ b/Strategic/Quests.cpp
+@@ -1,6 +1,7 @@
+ 	#include "sgp.h"
+ 	#include "message.h"
+ 	#include "Quests.h"
++	#include "SaveKnowledge.h"
+ 	#include "Game Clock.h"
+ 	#include "strategicmap.h"
+ 	#include "Soldier Profile.h"
+@@ -1630,27 +1631,17 @@
+ }
+ 
+ 
+-BOOLEAN SaveQuestInfoToSavedGameFile( HWFILE hFile )
+-{
+-	UINT32	uiNumBytesWritten;
+-
+-	//Save all the states if the Quests
+-	FileWrite( hFile, gubQuest, MAX_QUESTS, &uiNumBytesWritten );
+-	if( uiNumBytesWritten != MAX_QUESTS )
+-	{
+-		return(FALSE);
+-	}
+-
+-	//Save all the states for the facts
+-	FileWrite( hFile, gubFact, NUM_FACTS, &uiNumBytesWritten );
+-	if( uiNumBytesWritten != NUM_FACTS )
+-	{
+-		return(FALSE);
+-	}
+-
+-	return( TRUE );
+-}
+-
++BOOLEAN SaveQuestInfoToSavedGameFile(HWFILE hFile)
++{
++	UINT32 written = 0;
++	const auto quests = save_knowledge::Bytes(save_knowledge::Quests, MAX_QUESTS);
++	FileWrite(hFile, gubQuest, quests, &written);
++	if (written != quests) return FALSE;
++
++	const auto facts = save_knowledge::Bytes(save_knowledge::Facts, NUM_FACTS);
++	FileWrite(hFile, gubFact, facts, &written);
++	return written == facts;
++}
+ 
+ BOOLEAN LoadQuestInfoFromSavedGameFile(CHAR8** ppBuffer, UINT8 MaxQuest)
+ {
+@@ -1659,25 +1650,19 @@
+ 		return false;
+ 
+ 	//Save all the states for the facts
+-	if ( !LoadDataFromBuffer(gubFact, *ppBuffer, NUM_FACTS, "QuestInfo NUM_FACTS") )
++	if ( !LoadDataFromBuffer(gubFact, *ppBuffer, save_knowledge::Bytes(save_knowledge::Facts, NUM_FACTS), "QuestInfo NUM_FACTS") )
+ 		return false;
+ 
+ 	return(TRUE);
+ }
+ 
+ // Flugente: a huge array that can be used exclusively by modders
+-BOOLEAN SaveLUAModderDataToSavedGameFile( HWFILE hFile )
+-{
+-	UINT32	uiNumBytesWritten;
+-	
+-	//Save all the states for the facts
+-	FileWrite( hFile, gubModderLuaData, sizeof(INT32)* MODDER_LUA_DATA_MAX, &uiNumBytesWritten );
+-	if ( uiNumBytesWritten != sizeof(INT32)* MODDER_LUA_DATA_MAX )
+-	{
+-		return(FALSE);
+-	}
+-
+-	return(TRUE);
++BOOLEAN SaveLUAModderDataToSavedGameFile(HWFILE hFile)
++{
++	UINT32 written = 0;
++	const auto size = save_knowledge::Bytes(save_knowledge::Lua, sizeof(gubModderLuaData));
++	FileWrite(hFile, gubModderLuaData, size, &written);
++	return written == size;
+ }
+ 
+ BOOLEAN LoadLUAModderDataFromSavedGameFile(CHAR8** ppBuffer)
+diff --git a/Ja2/SaveKnowledge.h b/Ja2/SaveKnowledge.h
+new file mode 100644
+--- /dev/null
++++ b/Ja2/SaveKnowledge.h
+@@ -0,0 +1,37 @@
++#pragma once
++
++#include "GameVersion.h"
++#include "Quests.h"
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++#endif
++
++namespace save_knowledge {
++enum Field : UINT8 {
++	Quests = 0, Facts = 1, Lua = 2, PublicList = 3, Seen = 4, Location = 5,
++	Level = 6, PublicLocation = 7, PublicLevel = 8, Volume = 9, NoiseGrid = 10
++};
++
++// Fixed fields and the writer always use the current layout. Direct calls
++// to the quest reader with an explicit length remain independent of it.
++inline UINT32 Bytes(Field field, UINT32 expected, UINT32 version = UINT32_MAX)
++{
++#ifdef P710_RUST_SAVE
++	const auto n = ja2_save_knowledge_bytes(field, version);
++	if (n == expected) return n;
++#endif
++	return expected;
++}
++
++inline UINT8 QuestCount(UINT32 version)
++{
++	return static_cast<UINT8>(Bytes(Quests,
++		version < QUESTS_DATATYPE_CHANGE ? MAX_OLD_QUESTS : MAX_QUESTS, version));
++}
++
++constexpr UINT32 LuaSize = sizeof(INT32) * MODDER_LUA_DATA_MAX;
++inline bool ReadLua(UINT32 version)
++{
++	return Bytes(Lua, version < LUA_MODDERDATA ? 0 : LuaSize, version) != 0;
++}
++}
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -391,6 +391,7 @@
+                           "${P710_ENGINE_ROOT}/Strategic/MilitiaSquads.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Scheduling.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Queen Command.cpp"
++                          "${P710_ENGINE_ROOT}/Strategic/Quests.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Map Screen Interface Map Inventory.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Map Screen Interface Bottom.cpp")
+     set_property(SOURCE "${source}" APPEND PROPERTY COMPILE_DEFINITIONS
+@@ -673,6 +674,19 @@
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ add_test(NAME saves.original_strategic_ai_bounds
+   COMMAND p710_native_strategic_ai_save_tests)
++add_executable(p710_native_knowledge_save_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_knowledge_save_tests.cpp")
++target_link_libraries(p710_native_knowledge_save_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++target_link_options(p710_native_knowledge_save_tests PRIVATE "LINKER:--wrap=_Z9FileWritejPKvjPj")
++add_test(NAME save.quests_matrix COMMAND p710_native_knowledge_save_tests --quests)
++if(P710_RUST_SAVE)
++  add_dependencies(p710_native_knowledge_save_tests p710_rust_save_header)
++  target_compile_definitions(p710_native_knowledge_save_tests PRIVATE P710_RUST_SAVE)
++  target_link_options(p710_native_knowledge_save_tests PRIVATE "LINKER:--wrap=ja2_save_knowledge_bytes")
++  add_test(NAME save.quests_dispatch COMMAND p710_native_knowledge_save_tests --quests-dispatch)
++endif()
++
+ add_executable(p710_native_map_file_save_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_map_file_save_tests.cpp")
+ target_link_libraries(p710_native_map_file_save_tests PRIVATE
+diff --git a/tests/native-core/native_knowledge_save_tests.cpp b/tests/native-core/native_knowledge_save_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_knowledge_save_tests.cpp
+@@ -0,0 +1,204 @@
++#include "FileMan.h"
++#include "GameSettings.h"
++#include "Overhead.h"
++#include "Quests.h"
++#include "opplist.h"
++#include "BufferMan.h"
++#include "GameVersion.h"
++#include "SaveKnowledge.h"
++#include "SaveLoadGame.h"
++#include <array>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <vector>
++
++extern INT32 gubModderLuaData[MODDER_LUA_DATA_MAX];
++BOOLEAN SaveOppListInfoToSavedGame(HWFILE);
++BOOLEAN LoadOppListInfoFromSavedGame(CHAR8**);
++namespace {
++constexpr unsigned soldiers=1284, teams=11;
++constexpr HWFILE stream=739;
++struct Field { void* data; unsigned size, bytes; };
++#define FIELD(array, count) {array, sizeof(array), count}
++const Field fields[] = {
++    FIELD(gubQuest,255), FIELD(gubFact,500), FIELD(gubModderLuaData,4000),
++    FIELD(gbPublicOpplist,teams*soldiers), FIELD(gbSeenOpponents,soldiers*soldiers),
++    FIELD(gsLastKnownOppLoc,soldiers*soldiers), FIELD(gbLastKnownOppLevel,soldiers*soldiers),
++    FIELD(gsPublicLastKnownOppLoc,teams*soldiers), FIELD(gbPublicLastKnownOppLevel,teams*soldiers),
++    FIELD(gubPublicNoiseVolume,teams), FIELD(gsPublicNoiseGridNo,teams)
++};
++#undef FIELD
++static_assert(MAXTEAMS==teams && TOTAL_SOLDIERS==soldiers && MAX_QUESTS==255 && MAX_OLD_QUESTS==30);
++static_assert(NUM_FACTS==500 && MODDER_LUA_DATA_MAX==1000 && sizeof(INT32)==4);
++constexpr unsigned count=sizeof(fields)/sizeof(fields[0]);
++std::array<std::vector<unsigned char>,count> fixture;
++std::vector<CHAR8> bytes;
++unsigned calls, stop, cases;
++bool recording, falseReply;
++void check(bool valid,const char* why) {
++    if (!valid) {
++        std::fprintf(stderr,"FAIL: quest case %u step %u: %s\n", cases,calls,why);
++        std::exit(1);
++    }
++}
++void record(unsigned n) {
++    if (recording) for (unsigned i=0;i<32;i+=8) std::putchar(UINT8(n >> i));
++}
++void prepare(unsigned salt) {
++    for (unsigned j=0;j<count;++j) {
++        const auto f=fields[j];
++        check(f.size>=f.bytes,"field bound");
++        fixture[j].resize(f.size);
++        for (unsigned i=0;i<f.size;++i) fixture[j][i]=UINT8(salt+31*i+(i>>10)+47*j);
++    }
++}
++}
++extern "C" BOOLEAN __wrap__Z9FileWritejPKvjPj(HWFILE file,const void* source,UINT32 length,UINT32* written) {
++    check(file==stream && written && calls<count,"write target");
++    const auto& f=fields[calls++];
++    check(source==f.data && length==f.bytes,"field order and byte width");
++    *written=length-(stop==calls);
++    const auto* start=static_cast<const CHAR8*>(source);
++    bytes.insert(bytes.end(),start,start+*written);
++    return !falseReply;
++}
++namespace {
++#ifdef P710_RUST_SAVE
++unsigned decisions, expectedVersion;
++bool loading;
++unsigned substitution;
++void beginFields(bool read, unsigned version) {
++    decisions=0;
++    expectedVersion=version;
++    loading=read;
++}
++void endFields(unsigned last) {
++    check(decisions==(last ? last : count),"number of field decisions");
++}
++#else
++void beginFields(bool, unsigned) {}
++void endFields(unsigned) {}
++#endif
++}
++#ifdef P710_RUST_SAVE
++extern "C" UINT32 __real_ja2_save_knowledge_bytes(UINT8,UINT32);
++extern "C" UINT32 __wrap_ja2_save_knowledge_bytes(UINT8 field,UINT32 version) {
++    check(field<count && field==decisions++,"field order");
++    const bool historical=loading && (field==0 || field==2);
++    check(version==(historical ? expectedVersion : UINT32_MAX),"version source");
++    const auto n=__real_ja2_save_knowledge_bytes(field,version);
++    check(n==(field==0 && version<125 ? 30u : field==2 && version<171 ? 0u : fields[field].bytes),"Rust layout");
++    switch (substitution) {
++        case 1:return n==0 ? 4000 : 0;
++        case 2:return n==30 ? 255 : n==255 ? 30 : n==4000 ? 0 : n+1;
++        case 3:return UINT32_MAX;
++        default:return n;
++    }
++}
++#endif
++namespace {
++void write(unsigned fail,bool negative) {
++    ++cases;
++    calls=0;stop=fail;falseReply=negative;
++    bytes.clear();
++    for (unsigned j=0;j<count;++j) std::memcpy(fields[j].data,fixture[j].data(),fields[j].size);
++    beginFields(false,UINT32_MAX);
++    const bool ok=SaveQuestInfoToSavedGameFile(stream) && SaveLUAModderDataToSavedGameFile(stream) &&
++                  SaveOppListInfoToSavedGame(stream);
++    endFields(fail);
++    check(ok==!fail && calls==(fail ? fail : count),"writer result");
++    unsigned offset=0;
++    for (unsigned j=0;j<count;++j) {
++        check(!std::memcmp(fields[j].data,fixture[j].data(),fields[j].size),"source unchanged");
++        if (j>=calls) continue;
++        const auto n=fields[j].bytes-(fail==j+1);
++        check(offset+n<=bytes.size() && !std::memcmp(bytes.data()+offset,fixture[j].data(),n),"writer bytes");
++        offset+=n;
++    }
++    check(offset==bytes.size(),"writer size");
++    record(fail);record(negative);record(ok);record(calls);record(offset);
++}
++void read(unsigned version,unsigned shortField,unsigned missing) {
++    ++cases;
++    guiCurrentSaveGameVersion=version;
++    unsigned consumed=0;
++    bytes.clear();
++    std::array<unsigned,count> widths{};
++    for (unsigned j=0;j<count;++j) {
++        const auto f=fields[j];
++        std::memset(f.data,0x55,f.size);
++        const auto n=widths[j]=j==0 && version<125 ? 30u : j==2 && version<171 ? 0u : f.bytes;
++        const auto* start=reinterpret_cast<const CHAR8*>(fixture[j].data());
++        if (!shortField || j+1<=shortField) {
++            check(j+1!=shortField || (n && missing<=n),"truncation");
++            bytes.insert(bytes.end(),start,start+n-(j+1==shortField ? missing : 0));
++            if (j+1!=shortField) consumed+=n;
++        }
++    }
++    giLoadBufferSize=static_cast<INT32>(bytes.size());
++    bytes.push_back(0x33);
++    CHAR8* cursor=gpLoadBufferStart=bytes.data();
++    gfBufferLoadFailed=FALSE;
++    beginFields(true,version);
++    bool ok=LoadQuestInfoFromSavedGameFile(&cursor,save_knowledge::QuestCount(version));
++    if (ok) {
++        if (save_knowledge::ReadLua(version)) ok=LoadLUAModderDataFromSavedGameFile(&cursor);
++        else InitLUAModderData();
++    }
++    if (ok) ok=LoadOppListInfoFromSavedGame(&cursor);
++    endFields(shortField);
++    check(ok==!shortField && bool(gfBufferLoadFailed)==!ok,"reader result");
++    check(cursor==bytes.data()+consumed && bytes.back()==0x33,"reader cursor");
++    for (unsigned j=0;j<count;++j) {
++        const bool reached=!shortField || j+1<shortField;
++        const auto n=reached ? widths[j] : 0;
++        const auto f=fields[j];
++        const auto* dest=static_cast<const unsigned char*>(f.data);
++        check(!std::memcmp(dest,fixture[j].data(),n),"live field");
++        const auto rest=reached && j==2 && !n ? 0 : 0x55;
++        if (n<f.size) {
++            check(dest[n]==rest && !std::memcmp(dest+n,dest+n+1,f.size-n-1),"untouched or initialized tail");
++        }
++    }
++    record(version);record(shortField);record(missing);record(ok);record(consumed);record(giLoadBufferSize);
++    gpLoadBufferStart=nullptr;giLoadBufferSize=0;gfBufferLoadFailed=FALSE;
++}
++void matrix() {
++    prepare(29);
++    write(0,false);
++    if (recording) check(std::fwrite(bytes.data(),1,bytes.size(),stdout)==bytes.size(),"record payload");
++    for (unsigned j=1;j<=count;++j) {
++        write(j,false);
++        write(0,true);
++    }
++    for (unsigned version : {0u,124u,125u,170u,171u,187u,UINT32_MAX}) read(version,0,0);
++    for (unsigned version : {124u,125u,171u,187u}) {
++        for (unsigned j=1;j<=count;++j) {
++            if (j==3 && version<171) continue;
++            read(version,j,1);
++            read(version,0,0);
++        }
++    }
++}
++}
++int main(int argc,char** argv) {
++#ifdef P710_RUST_SAVE
++    if (argc==2 && !std::strcmp(argv[1],"--quests-dispatch")) {
++        for (auto answer : {1u,2u,3u}) {
++            substitution=answer;
++            matrix();
++            substitution=0;
++            write(0,false);
++            read(187,0,0);
++        }
++        std::puts("PASS: knowledge field substitutions with clean follow-ups");
++        return 0;
++    }
++#endif
++    recording=argc==2 && !std::strcmp(argv[1],"--quests-record");
++    if (!recording && (argc!=2 || std::strcmp(argv[1],"--quests"))) return 2;
++    matrix();
++    if (!recording) std::printf("PASS: %u quest and opponent sequences\n", cases);
++    return std::ferror(stdout) ? 1 : 0;
++}

@@ -1,0 +1,672 @@
+diff --git a/TacticalAI/NPC.cpp b/TacticalAI/NPC.cpp
+--- a/TacticalAI/NPC.cpp
++++ b/TacticalAI/NPC.cpp
+@@ -7,6 +7,7 @@
+ 	#include "NPC.h"
+ #include <cstddef>
+ #include <initializer_list>
++#include <utility>
+ #ifdef P710_RUST_SAVE
+ #include "ja2_save.h"
+ #endif
+@@ -3391,181 +3392,148 @@
+ 	while (index < RefreshCount && QuoteRefresh[index].before <= version) ++index;
+ 	return {profiles, sectors, index};
+ }
++
++// A backup retains only the first record, but consumes the entire block.
++bool ReadQuoteBlock(CHAR8** ppBuffer, NPCQuoteInfo* quotes, bool backup)
++{
++	UINT32 numBytesRead = 0;
++	INT8 padding;
++	const UINT32 records = backup ? 1 : NUM_NPC_QUOTE_RECORDS;
++	for (UINT32 i = 0; i < records; ++i)
++	{
++		auto& quote = quotes[i];
++		if ( guiCurrentSaveGameVersion >= STOMP12_SAVEGAME_DATATYPE_CHANGE )
++		{
++			numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &quote.fFlags, sizeof(quote.fFlags), sizeof(UINT16), numBytesRead);
++			numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &quote.sRequiredItem, sizeof(quote.sRequiredItem), sizeof(INT16), numBytesRead);
++			numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &quote.usFactMustBeTrue, sizeof(quote.usFactMustBeTrue), sizeof(UINT16), numBytesRead);
++			numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &quote.usFactMustBeFalse, sizeof(quote.usFactMustBeFalse), sizeof(UINT16), numBytesRead);
++			numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &quote.ubQuest, sizeof(quote.ubQuest), sizeof(UINT8), numBytesRead);
++			numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &quote.ubFirstDay, sizeof(quote.ubFirstDay), sizeof(UINT8), numBytesRead);
++			numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &quote.ubLastDay, sizeof(quote.ubLastDay), sizeof(UINT8), numBytesRead);
++			numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &quote.ubApproachRequired, sizeof(quote.ubApproachRequired), sizeof(UINT8), numBytesRead);
++			numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &quote.ubOpinionRequired, sizeof(quote.ubOpinionRequired), sizeof(UINT8), numBytesRead);
++			numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &quote.ubQuoteNum, sizeof(quote.ubQuoteNum), sizeof(UINT8), numBytesRead);
++			numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &quote.ubNumQuotes, sizeof(quote.ubNumQuotes), sizeof(UINT8), numBytesRead);
++			numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &quote.ubStartQuest, sizeof(quote.ubStartQuest), sizeof(UINT8), numBytesRead);
++			numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &quote.ubEndQuest, sizeof(quote.ubEndQuest), sizeof(UINT8), numBytesRead);
++			numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &quote.ubTriggerNPC, sizeof(quote.ubTriggerNPC), sizeof(UINT8), numBytesRead);
++			numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &quote.ubTriggerNPCRec, sizeof(quote.ubTriggerNPCRec), sizeof(UINT8), numBytesRead);
++			numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &quote.ubFiller, sizeof(quote.ubFiller), sizeof(UINT8), numBytesRead);
++			numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &quote.usSetFactTrue, sizeof(quote.usSetFactTrue), sizeof(UINT16), numBytesRead);
++			numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &quote.usGiftItem, sizeof(quote.usGiftItem), sizeof(UINT16), numBytesRead);
++			numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &quote.usUnused, sizeof(quote.usUnused), sizeof(UINT16), numBytesRead);
++			numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &quote.sActionData, sizeof(quote.sActionData), sizeof(INT16), numBytesRead);
++			numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &quote.sRequiredGridNo, sizeof(quote.sRequiredGridNo), sizeof(INT32), numBytesRead);
++			numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &quote.usGoToGridNo, sizeof(quote.usGoToGridNo), sizeof(INT32), numBytesRead);
++			numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &quote.usSourceDialogueLevel, sizeof(quote.usSourceDialogueLevel), sizeof(UINT16), numBytesRead);
++			numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &quote.usDestDialogueLevel, sizeof(quote.usDestDialogueLevel), sizeof(UINT16), numBytesRead);
++		}
++		else
++		{
++			numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &quote.fFlags, sizeof(quote.fFlags), sizeof(UINT16), numBytesRead);
++			numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &quote.sRequiredItem, sizeof(quote.sRequiredItem), sizeof(INT16), numBytesRead);
++			numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &quote.sRequiredGridNo, sizeof(quote.sRequiredGridNo), sizeof(INT32), numBytesRead);
++			numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &quote.usFactMustBeTrue, sizeof(quote.usFactMustBeTrue), sizeof(UINT16), numBytesRead);
++			numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &quote.usFactMustBeFalse, sizeof(quote.usFactMustBeFalse), sizeof(UINT16), numBytesRead);
++			numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &quote.ubQuest, sizeof(quote.ubQuest), sizeof(UINT8), numBytesRead);
++			numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &quote.ubFirstDay, sizeof(quote.ubFirstDay), sizeof(UINT8), numBytesRead);
++			numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &quote.ubLastDay, sizeof(quote.ubLastDay), sizeof(UINT8), numBytesRead);
++			numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &quote.ubApproachRequired, sizeof(quote.ubApproachRequired), sizeof(UINT8), numBytesRead);
++			numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &quote.ubOpinionRequired, sizeof(quote.ubOpinionRequired), sizeof(UINT8), numBytesRead);
++			numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &padding, sizeof(padding), sizeof(UINT8), numBytesRead);	//previous ubUnused no longer exists
++			numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &quote.ubQuoteNum, sizeof(quote.ubQuoteNum), sizeof(UINT8), numBytesRead);
++			numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &quote.ubNumQuotes, sizeof(quote.ubNumQuotes), sizeof(UINT8), numBytesRead);
++			numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &quote.ubStartQuest, sizeof(quote.ubStartQuest), sizeof(UINT8), numBytesRead);
++			numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &quote.ubEndQuest, sizeof(quote.ubEndQuest), sizeof(UINT8), numBytesRead);
++			numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &quote.ubTriggerNPC, sizeof(quote.ubTriggerNPC), sizeof(UINT8), numBytesRead);
++			numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &quote.ubTriggerNPCRec, sizeof(quote.ubTriggerNPCRec), sizeof(UINT8), numBytesRead);
++			numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &quote.usSetFactTrue, sizeof(quote.usSetFactTrue), sizeof(UINT16), numBytesRead);
++			numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &quote.usGiftItem, sizeof(quote.usGiftItem), sizeof(UINT16), numBytesRead);
++			numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &quote.sActionData, sizeof(quote.sActionData), sizeof(INT16), numBytesRead);
++			numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &quote.usGoToGridNo, sizeof(quote.usGoToGridNo), sizeof(INT32), numBytesRead);
++		}
++	}
++	const UINT32 bytes = guiCurrentSaveGameVersion >= STOMP12_SAVEGAME_DATATYPE_CHANGE ?
++		sizeof(NPCQuoteInfo) * NUM_NPC_QUOTE_RECORDS : 1800;
++	while (numBytesRead < bytes)
++	{
++		const auto next = ReadFieldByFieldFromBuffer(ppBuffer, &padding, sizeof(padding), sizeof(INT8), numBytesRead);
++		if (next <= numBytesRead) return false;
++		numBytesRead = next;
++	}
++	return !gfBufferLoadFailed && numBytesRead == bytes;
++}
++
++// Own the tentative lists until the whole request succeeds. After the
++// swaps the same owner disposes of the displaced lists, before any refresh.
++struct PendingQuotes
++{
++	NPCQuoteInfo* profiles[NUM_PROFILES]{};
++	NPCQuoteInfo* civilians[NUM_CIVQUOTE_SECTORS]{};
++
++	PendingQuotes() = default;
++	PendingQuotes(const PendingQuotes&) = delete;
++	PendingQuotes& operator=(const PendingQuotes&) = delete;
++	~PendingQuotes()
++	{
++		for (auto* p : profiles) if (p) MemFree(p);
++		for (auto* p : civilians) if (p) MemFree(p);
++	}
++};
++
++bool ReadQuoteSlot(CHAR8** buffer, NPCQuoteInfo*& slot, bool backup, bool civilian)
++{
++	UINT8 present = 0;
++	const auto label = civilian ? "NPCInfo old quote" : backup ? "ubLoadQuote" : "NPC quote flag";
++	if (!LoadDataFromBuffer(&present, *buffer, sizeof(present), label)) return false;
++	if (!present) return true;
++	constexpr auto bytes = sizeof(NPCQuoteInfo) * NUM_NPC_QUOTE_RECORDS;
++	slot = static_cast<NPCQuoteInfo*>(MemAlloc(bytes));
++	if (!slot) return false;
++	memset(slot, 0, bytes);
++	if (civilian) return LoadDataFromBuffer(slot, *buffer, bytes, "NPCInfo old quote entry");
++	return ReadQuoteBlock(buffer, slot, backup);
++}
++
++bool ReplaceQuotes(CHAR8** buffer, UINT32 version, bool backup, const QuoteLoadPlan& plan)
++{
++	PendingQuotes pending;
++	UINT32 profiles = 0, sectors = 0;
++	// Pre-44 main blocks requested more profiles than fit in the roster.
++	while (profiles < plan.profiles && profiles < NUM_PROFILES &&
++	       ReadQuoteSlot(buffer, pending.profiles[profiles], backup, false)) ++profiles;
++	if (profiles == plan.profiles)
++		while (sectors < plan.sectors && sectors < NUM_CIVQUOTE_SECTORS &&
++		       ReadQuoteSlot(buffer, pending.civilians[sectors], false, true)) ++sectors;
++
++	enum : UINT8 { Keep, Profiles, WithCivilians, Backup };
++	const UINT8 native = profiles != plan.profiles || sectors != plan.sectors ? Keep :
++		backup ? Backup : sectors ? WithCivilians : Profiles;
++#ifdef P710_RUST_SAVE
++	const auto result = ja2_save_npc_replacement(version, backup, profiles, sectors);
++	const UINT8 action = result == native ? result : native;
++#else
++	(void)version;
++	const UINT8 action = native;
++#endif
++	if (action == Keep || gfBufferLoadFailed)
++	{
++		gfBufferLoadFailed = TRUE;
++		return false;
++	}
++	auto* destination = action == Backup ? gpBackupNPCQuoteInfoArray : gpNPCQuoteInfoArray;
++	for (UINT32 i = 0; i < profiles; ++i) std::swap(destination[i], pending.profiles[i]);
++	if (action == WithCivilians)
++		for (UINT32 i = 0; i < sectors; ++i) std::swap(gpCivQuoteInfoArray[i], pending.civilians[i]);
++	return true;
++}
+ }
+ 
+ BOOLEAN LoadNPCInfoFromSavedGameFile(CHAR8** ppBuffer, UINT32 uiSaveGameVersion)
+ {
+-	UINT32		cnt;
+-	UINT8			ubLoadQuote = 0;
+-	INT32		numBytesRead = 0;
+-	INT8		padding;
+-
+-
+ 	const auto plan = QuotePlan(uiSaveGameVersion, false);
+-
+-	//Loop through all the NPC quotes
+-	for ( cnt = 0; cnt < plan.profiles; cnt++ )
+-	{
+-		// Pre-44 used MAX_NUM_SOLDIERS, now larger than the quote array.
+-		// Preserve any earlier read failure; never index past the last slot.
+-		if (cnt >= NUM_PROFILES)
+-		{
+-			gfBufferLoadFailed = TRUE;
+-			return FALSE;
+-		}
+-		//Load a byte specify that there is an npc quote Loadd
+-		LoadDataFromBuffer(&ubLoadQuote, *ppBuffer, sizeof(UINT8), "NPC quote flag");
+-
+-		//if there is an existing quote
+-		if ( gpNPCQuoteInfoArray[cnt] )
+-		{
+-			//delete it
+-			MemFree(gpNPCQuoteInfoArray[cnt]);
+-			gpNPCQuoteInfoArray[cnt] = NULL;
+-		}
+-
+-		//if there is a npc quote
+-		if ( ubLoadQuote )
+-		{
+-			//if there is no memory allocated
+-			if ( gpNPCQuoteInfoArray[cnt] == NULL )
+-			{
+-				//allocate memory for the quote
+-				gpNPCQuoteInfoArray[cnt] = (NPCQuoteInfo*)MemAlloc(sizeof(NPCQuoteInfo) * NUM_NPC_QUOTE_RECORDS);
+-				if ( gpNPCQuoteInfoArray[cnt] == NULL )
+-				{
+-					// The save loader checks the buffer flag, not our return value.
+-					gfBufferLoadFailed = TRUE;
+-					return FALSE;
+-				}
+-				memset(gpNPCQuoteInfoArray[cnt], 0, sizeof(NPCQuoteInfo) * NUM_NPC_QUOTE_RECORDS);
+-			}
+-
+-			//Load the NPC quote entry
+-			numBytesRead = 0;
+-			for ( UINT32 cnt2 = 0; cnt2 < NUM_NPC_QUOTE_RECORDS; cnt2++ )
+-			{
+-				if ( guiCurrentSaveGameVersion >= STOMP12_SAVEGAME_DATATYPE_CHANGE )
+-				{
+-					numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpNPCQuoteInfoArray[cnt][cnt2].fFlags, sizeof(gpNPCQuoteInfoArray[cnt]->fFlags), sizeof(UINT16), numBytesRead);
+-					numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpNPCQuoteInfoArray[cnt][cnt2].sRequiredItem, sizeof(gpNPCQuoteInfoArray[cnt]->sRequiredItem), sizeof(INT16), numBytesRead);
+-					numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpNPCQuoteInfoArray[cnt][cnt2].usFactMustBeTrue, sizeof(gpNPCQuoteInfoArray[cnt]->usFactMustBeTrue), sizeof(UINT16), numBytesRead);
+-					numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpNPCQuoteInfoArray[cnt][cnt2].usFactMustBeFalse, sizeof(gpNPCQuoteInfoArray[cnt]->usFactMustBeFalse), sizeof(UINT16), numBytesRead);
+-					numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpNPCQuoteInfoArray[cnt][cnt2].ubQuest, sizeof(gpNPCQuoteInfoArray[cnt]->ubQuest), sizeof(UINT8), numBytesRead);
+-					numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpNPCQuoteInfoArray[cnt][cnt2].ubFirstDay, sizeof(gpNPCQuoteInfoArray[cnt]->ubFirstDay), sizeof(UINT8), numBytesRead);
+-					numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpNPCQuoteInfoArray[cnt][cnt2].ubLastDay, sizeof(gpNPCQuoteInfoArray[cnt]->ubLastDay), sizeof(UINT8), numBytesRead);
+-					numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpNPCQuoteInfoArray[cnt][cnt2].ubApproachRequired, sizeof(gpNPCQuoteInfoArray[cnt]->ubApproachRequired), sizeof(UINT8), numBytesRead);
+-					numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpNPCQuoteInfoArray[cnt][cnt2].ubOpinionRequired, sizeof(gpNPCQuoteInfoArray[cnt]->ubOpinionRequired), sizeof(UINT8), numBytesRead);
+-					numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpNPCQuoteInfoArray[cnt][cnt2].ubQuoteNum, sizeof(gpNPCQuoteInfoArray[cnt]->ubQuoteNum), sizeof(UINT8), numBytesRead);
+-					numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpNPCQuoteInfoArray[cnt][cnt2].ubNumQuotes, sizeof(gpNPCQuoteInfoArray[cnt]->ubNumQuotes), sizeof(UINT8), numBytesRead);
+-					numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpNPCQuoteInfoArray[cnt][cnt2].ubStartQuest, sizeof(gpNPCQuoteInfoArray[cnt]->ubStartQuest), sizeof(UINT8), numBytesRead);
+-					numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpNPCQuoteInfoArray[cnt][cnt2].ubEndQuest, sizeof(gpNPCQuoteInfoArray[cnt]->ubEndQuest), sizeof(UINT8), numBytesRead);
+-					numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpNPCQuoteInfoArray[cnt][cnt2].ubTriggerNPC, sizeof(gpNPCQuoteInfoArray[cnt]->ubTriggerNPC), sizeof(UINT8), numBytesRead);
+-					numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpNPCQuoteInfoArray[cnt][cnt2].ubTriggerNPCRec, sizeof(gpNPCQuoteInfoArray[cnt]->ubTriggerNPCRec), sizeof(UINT8), numBytesRead);
+-					numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpNPCQuoteInfoArray[cnt][cnt2].ubFiller, sizeof(gpNPCQuoteInfoArray[cnt]->ubFiller), sizeof(UINT8), numBytesRead);
+-					numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpNPCQuoteInfoArray[cnt][cnt2].usSetFactTrue, sizeof(gpNPCQuoteInfoArray[cnt]->usSetFactTrue), sizeof(UINT16), numBytesRead);
+-					numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpNPCQuoteInfoArray[cnt][cnt2].usGiftItem, sizeof(gpNPCQuoteInfoArray[cnt]->usGiftItem), sizeof(UINT16), numBytesRead);
+-					numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpNPCQuoteInfoArray[cnt][cnt2].usUnused, sizeof(gpNPCQuoteInfoArray[cnt]->usUnused), sizeof(UINT16), numBytesRead);
+-					numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpNPCQuoteInfoArray[cnt][cnt2].sActionData, sizeof(gpNPCQuoteInfoArray[cnt]->sActionData), sizeof(INT16), numBytesRead);
+-					numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpNPCQuoteInfoArray[cnt][cnt2].sRequiredGridNo, sizeof(gpNPCQuoteInfoArray[cnt]->sRequiredGridNo), sizeof(INT32), numBytesRead);
+-					numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpNPCQuoteInfoArray[cnt][cnt2].usGoToGridNo, sizeof(gpNPCQuoteInfoArray[cnt]->usGoToGridNo), sizeof(INT32), numBytesRead);
+-					numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpNPCQuoteInfoArray[cnt][cnt2].usSourceDialogueLevel, sizeof(gpNPCQuoteInfoArray[cnt]->usSourceDialogueLevel), sizeof(UINT16), numBytesRead);
+-					numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpNPCQuoteInfoArray[cnt][cnt2].usDestDialogueLevel, sizeof(gpNPCQuoteInfoArray[cnt]->usDestDialogueLevel), sizeof(UINT16), numBytesRead);
+-				}
+-				else
+-				{
+-					numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpNPCQuoteInfoArray[cnt][cnt2].fFlags, sizeof(gpNPCQuoteInfoArray[cnt]->fFlags), sizeof(UINT16), numBytesRead);
+-					numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpNPCQuoteInfoArray[cnt][cnt2].sRequiredItem, sizeof(gpNPCQuoteInfoArray[cnt]->sRequiredItem), sizeof(INT16), numBytesRead);
+-					numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpNPCQuoteInfoArray[cnt][cnt2].sRequiredGridNo, sizeof(gpNPCQuoteInfoArray[cnt]->sRequiredGridNo), sizeof(INT32), numBytesRead);
+-					numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpNPCQuoteInfoArray[cnt][cnt2].usFactMustBeTrue, sizeof(gpNPCQuoteInfoArray[cnt]->usFactMustBeTrue), sizeof(UINT16), numBytesRead);
+-					numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpNPCQuoteInfoArray[cnt][cnt2].usFactMustBeFalse, sizeof(gpNPCQuoteInfoArray[cnt]->usFactMustBeFalse), sizeof(UINT16), numBytesRead);
+-					numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpNPCQuoteInfoArray[cnt][cnt2].ubQuest, sizeof(gpNPCQuoteInfoArray[cnt]->ubQuest), sizeof(UINT8), numBytesRead);
+-					numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpNPCQuoteInfoArray[cnt][cnt2].ubFirstDay, sizeof(gpNPCQuoteInfoArray[cnt]->ubFirstDay), sizeof(UINT8), numBytesRead);
+-					numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpNPCQuoteInfoArray[cnt][cnt2].ubLastDay, sizeof(gpNPCQuoteInfoArray[cnt]->ubLastDay), sizeof(UINT8), numBytesRead);
+-					numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpNPCQuoteInfoArray[cnt][cnt2].ubApproachRequired, sizeof(gpNPCQuoteInfoArray[cnt]->ubApproachRequired), sizeof(UINT8), numBytesRead);
+-					numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpNPCQuoteInfoArray[cnt][cnt2].ubOpinionRequired, sizeof(gpNPCQuoteInfoArray[cnt]->ubOpinionRequired), sizeof(UINT8), numBytesRead);
+-					numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &padding, sizeof(padding), sizeof(UINT8), numBytesRead);	//previous ubUnused no longer exists
+-					numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpNPCQuoteInfoArray[cnt][cnt2].ubQuoteNum, sizeof(gpNPCQuoteInfoArray[cnt]->ubQuoteNum), sizeof(UINT8), numBytesRead);
+-					numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpNPCQuoteInfoArray[cnt][cnt2].ubNumQuotes, sizeof(gpNPCQuoteInfoArray[cnt]->ubNumQuotes), sizeof(UINT8), numBytesRead);
+-					numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpNPCQuoteInfoArray[cnt][cnt2].ubStartQuest, sizeof(gpNPCQuoteInfoArray[cnt]->ubStartQuest), sizeof(UINT8), numBytesRead);
+-					numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpNPCQuoteInfoArray[cnt][cnt2].ubEndQuest, sizeof(gpNPCQuoteInfoArray[cnt]->ubEndQuest), sizeof(UINT8), numBytesRead);
+-					numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpNPCQuoteInfoArray[cnt][cnt2].ubTriggerNPC, sizeof(gpNPCQuoteInfoArray[cnt]->ubTriggerNPC), sizeof(UINT8), numBytesRead);
+-					numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpNPCQuoteInfoArray[cnt][cnt2].ubTriggerNPCRec, sizeof(gpNPCQuoteInfoArray[cnt]->ubTriggerNPCRec), sizeof(UINT8), numBytesRead);
+-					numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpNPCQuoteInfoArray[cnt][cnt2].usSetFactTrue, sizeof(gpNPCQuoteInfoArray[cnt]->usSetFactTrue), sizeof(UINT16), numBytesRead);
+-					numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpNPCQuoteInfoArray[cnt][cnt2].usGiftItem, sizeof(gpNPCQuoteInfoArray[cnt]->usGiftItem), sizeof(UINT16), numBytesRead);
+-					numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpNPCQuoteInfoArray[cnt][cnt2].sActionData, sizeof(gpNPCQuoteInfoArray[cnt]->sActionData), sizeof(INT16), numBytesRead);
+-					numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpNPCQuoteInfoArray[cnt][cnt2].usGoToGridNo, sizeof(gpNPCQuoteInfoArray[cnt]->usGoToGridNo), sizeof(INT32), numBytesRead);
+-				}
+-			}
+-			if ( guiCurrentSaveGameVersion >= STOMP12_SAVEGAME_DATATYPE_CHANGE )
+-			{
+-				while ( numBytesRead != (sizeof(NPCQuoteInfo) * NUM_NPC_QUOTE_RECORDS) )
+-					numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &padding, sizeof(padding), sizeof(INT8), numBytesRead);
+-			}
+-			else
+-			{
+-				while ( numBytesRead != 1800 )
+-					numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &padding, sizeof(padding), sizeof(INT8), numBytesRead);
+-				numBytesRead += 200;
+-			}
+-			//FileRead( hFile, gpNPCQuoteInfoArray[ cnt ], sizeof( NPCQuoteInfo )  * NUM_NPC_QUOTE_RECORDS, &uiNumBytesRead );
+-			//if( uiNumBytesRead != sizeof( NPCQuoteInfo )  * NUM_NPC_QUOTE_RECORDS )
+-			if ( gfBufferLoadFailed || numBytesRead != sizeof(NPCQuoteInfo) * NUM_NPC_QUOTE_RECORDS )
+-			{
+-				return(FALSE);
+-			}
+-		}
+-		else
+-		{
+-		}
+-	}
+-
+-	if ( plan.sectors )
+-	{
+-		for ( cnt = 0; cnt < plan.sectors; cnt++ )
+-		{
+-			if ( !LoadDataFromBuffer(&ubLoadQuote, *ppBuffer, sizeof(UINT8), "NPCInfo old quote") )
+-			{
+-				break;
+-			}
+-
+-			//if there is an existing quote
+-			if ( gpCivQuoteInfoArray[cnt] )
+-			{
+-				//delete it
+-				MemFree(gpCivQuoteInfoArray[cnt]);
+-				gpCivQuoteInfoArray[cnt] = NULL;
+-			}
+-
+-			// if there is a civ quote file
+-			if ( ubLoadQuote )
+-			{
+-				//if there is no memory allocated
+-				if ( gpCivQuoteInfoArray[cnt] == NULL )
+-				{
+-					//allocate memory for the quote
+-					gpCivQuoteInfoArray[cnt] = (NPCQuoteInfo*)MemAlloc(sizeof(NPCQuoteInfo) * NUM_NPC_QUOTE_RECORDS);
+-					if ( gpCivQuoteInfoArray[cnt] == NULL )
+-					{
+-						gfBufferLoadFailed = true;
+-						break;
+-					}
+-					memset(gpCivQuoteInfoArray[cnt], 0, sizeof(NPCQuoteInfo) * NUM_NPC_QUOTE_RECORDS);
+-				}
+-
+-				//Load the civ quote entry
+-				if (!LoadDataFromBuffer(gpCivQuoteInfoArray[cnt], *ppBuffer, sizeof(NPCQuoteInfo) * NUM_NPC_QUOTE_RECORDS, "NPCInfo old quote entry"))
+-				{
+-					break;
+-				}
+-			}
+-		}
+-	}
+-
+-	if ( gfBufferLoadFailed )
+-	{
+-		return false;
+-	}
++	if (!ReplaceQuotes(ppBuffer, uiSaveGameVersion, false, plan)) return FALSE;
+ 
+ 	for (UINT32 i = plan.firstRefresh; i < RefreshCount; ++i)
+ 		for (const auto& entry : QuoteRefresh[i].records)
+@@ -3618,112 +3586,8 @@
+ 
+ BOOLEAN LoadBackupNPCInfoFromSavedGame(CHAR8** ppBuffer, UINT32 uiSaveGameVersion)
+ {
+-	UINT32		cnt;
+-	UINT8			ubLoadQuote = 0;
+-	INT32		numBytesRead = 0;
+-	INT8		padding;
+-
+-	const auto plan = QuotePlan(guiCurrentSaveGameVersion, true);
+-	for ( cnt = 0; cnt < plan.profiles; cnt++ )
+-	{
+-		//Load a byte specify that there is an npc quote Loadd
+-		if ( !LoadDataFromBuffer(&ubLoadQuote, *ppBuffer, sizeof(UINT8), "ubLoadQuote") )
+-		{
+-			return(FALSE);
+-		}
+-
+-		//if there is an existing quote
+-		if ( gpBackupNPCQuoteInfoArray[cnt] )
+-		{
+-			//delete it
+-			MemFree(gpBackupNPCQuoteInfoArray[cnt]);
+-			gpBackupNPCQuoteInfoArray[cnt] = NULL;
+-		}
+-
+-		//if there is a npc quote
+-		if ( ubLoadQuote )
+-		{
+-			//if there is no memory allocated
+-			if ( gpBackupNPCQuoteInfoArray[cnt] == NULL )
+-			{
+-				//allocate memory for the quote
+-				gpBackupNPCQuoteInfoArray[cnt] = (NPCQuoteInfo*)MemAlloc(sizeof(NPCQuoteInfo) * NUM_NPC_QUOTE_RECORDS);
+-				if ( gpBackupNPCQuoteInfoArray[cnt] == NULL )
+-				{
+-					// The save loader checks the buffer flag, not our return value.
+-					gfBufferLoadFailed = TRUE;
+-					return FALSE;
+-				}
+-				memset(gpBackupNPCQuoteInfoArray[cnt], 0, sizeof(NPCQuoteInfo) * NUM_NPC_QUOTE_RECORDS);
+-			}
+-
+-			//Load the NPC quote entry
+-			numBytesRead = 0;
+-			if ( guiCurrentSaveGameVersion >= STOMP12_SAVEGAME_DATATYPE_CHANGE )
+-			{
+-				numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpBackupNPCQuoteInfoArray[cnt]->fFlags, sizeof(gpBackupNPCQuoteInfoArray[cnt]->fFlags), sizeof(UINT16), numBytesRead);
+-				numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpBackupNPCQuoteInfoArray[cnt]->sRequiredItem, sizeof(gpBackupNPCQuoteInfoArray[cnt]->sRequiredItem), sizeof(INT16), numBytesRead);
+-				numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpBackupNPCQuoteInfoArray[cnt]->usFactMustBeTrue, sizeof(gpBackupNPCQuoteInfoArray[cnt]->usFactMustBeTrue), sizeof(UINT16), numBytesRead);
+-				numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpBackupNPCQuoteInfoArray[cnt]->usFactMustBeFalse, sizeof(gpBackupNPCQuoteInfoArray[cnt]->usFactMustBeFalse), sizeof(UINT16), numBytesRead);
+-				numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpBackupNPCQuoteInfoArray[cnt]->ubQuest, sizeof(gpBackupNPCQuoteInfoArray[cnt]->ubQuest), sizeof(UINT8), numBytesRead);
+-				numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpBackupNPCQuoteInfoArray[cnt]->ubFirstDay, sizeof(gpBackupNPCQuoteInfoArray[cnt]->ubFirstDay), sizeof(UINT8), numBytesRead);
+-				numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpBackupNPCQuoteInfoArray[cnt]->ubLastDay, sizeof(gpBackupNPCQuoteInfoArray[cnt]->ubLastDay), sizeof(UINT8), numBytesRead);
+-				numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpBackupNPCQuoteInfoArray[cnt]->ubApproachRequired, sizeof(gpBackupNPCQuoteInfoArray[cnt]->ubApproachRequired), sizeof(UINT8), numBytesRead);
+-				numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpBackupNPCQuoteInfoArray[cnt]->ubOpinionRequired, sizeof(gpBackupNPCQuoteInfoArray[cnt]->ubOpinionRequired), sizeof(UINT8), numBytesRead);
+-				numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpBackupNPCQuoteInfoArray[cnt]->ubQuoteNum, sizeof(gpBackupNPCQuoteInfoArray[cnt]->ubQuoteNum), sizeof(UINT8), numBytesRead);
+-				numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpBackupNPCQuoteInfoArray[cnt]->ubNumQuotes, sizeof(gpBackupNPCQuoteInfoArray[cnt]->ubNumQuotes), sizeof(UINT8), numBytesRead);
+-				numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpBackupNPCQuoteInfoArray[cnt]->ubStartQuest, sizeof(gpBackupNPCQuoteInfoArray[cnt]->ubStartQuest), sizeof(UINT8), numBytesRead);
+-				numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpBackupNPCQuoteInfoArray[cnt]->ubEndQuest, sizeof(gpBackupNPCQuoteInfoArray[cnt]->ubEndQuest), sizeof(UINT8), numBytesRead);
+-				numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpBackupNPCQuoteInfoArray[cnt]->ubTriggerNPC, sizeof(gpBackupNPCQuoteInfoArray[cnt]->ubTriggerNPC), sizeof(UINT8), numBytesRead);
+-				numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpBackupNPCQuoteInfoArray[cnt]->ubTriggerNPCRec, sizeof(gpBackupNPCQuoteInfoArray[cnt]->ubTriggerNPCRec), sizeof(UINT8), numBytesRead);
+-				numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpBackupNPCQuoteInfoArray[cnt]->ubFiller, sizeof(gpBackupNPCQuoteInfoArray[cnt]->ubFiller), sizeof(UINT8), numBytesRead);
+-				numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpBackupNPCQuoteInfoArray[cnt]->usSetFactTrue, sizeof(gpBackupNPCQuoteInfoArray[cnt]->usSetFactTrue), sizeof(UINT16), numBytesRead);
+-				numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpBackupNPCQuoteInfoArray[cnt]->usGiftItem, sizeof(gpBackupNPCQuoteInfoArray[cnt]->usGiftItem), sizeof(UINT16), numBytesRead);
+-				numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpBackupNPCQuoteInfoArray[cnt]->usUnused, sizeof(gpBackupNPCQuoteInfoArray[cnt]->usUnused), sizeof(UINT16), numBytesRead);
+-				numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpBackupNPCQuoteInfoArray[cnt]->sActionData, sizeof(gpBackupNPCQuoteInfoArray[cnt]->sActionData), sizeof(INT16), numBytesRead);
+-				numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpBackupNPCQuoteInfoArray[cnt]->sRequiredGridNo, sizeof(gpBackupNPCQuoteInfoArray[cnt]->sRequiredGridNo), sizeof(INT32), numBytesRead);
+-				numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpBackupNPCQuoteInfoArray[cnt]->usGoToGridNo, sizeof(gpBackupNPCQuoteInfoArray[cnt]->usGoToGridNo), sizeof(INT32), numBytesRead);
+-				numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpBackupNPCQuoteInfoArray[cnt]->usSourceDialogueLevel, sizeof(gpBackupNPCQuoteInfoArray[cnt]->usSourceDialogueLevel), sizeof(UINT16), numBytesRead);
+-				numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpBackupNPCQuoteInfoArray[cnt]->usDestDialogueLevel, sizeof(gpBackupNPCQuoteInfoArray[cnt]->usDestDialogueLevel), sizeof(UINT16), numBytesRead);
+-				while ( numBytesRead != (sizeof(NPCQuoteInfo) * NUM_NPC_QUOTE_RECORDS) )
+-					numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &padding, sizeof(padding), sizeof(INT8), numBytesRead);
+-			}
+-			else
+-			{
+-				numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpBackupNPCQuoteInfoArray[cnt]->fFlags, sizeof(gpBackupNPCQuoteInfoArray[cnt]->fFlags), sizeof(UINT16), numBytesRead);
+-				numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpBackupNPCQuoteInfoArray[cnt]->sRequiredItem, sizeof(gpBackupNPCQuoteInfoArray[cnt]->sRequiredItem), sizeof(INT16), numBytesRead);
+-				numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpBackupNPCQuoteInfoArray[cnt]->sRequiredGridNo, sizeof(gpBackupNPCQuoteInfoArray[cnt]->sRequiredGridNo), sizeof(INT32), numBytesRead);
+-				numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpBackupNPCQuoteInfoArray[cnt]->usFactMustBeTrue, sizeof(gpBackupNPCQuoteInfoArray[cnt]->usFactMustBeTrue), sizeof(UINT16), numBytesRead);
+-				numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpBackupNPCQuoteInfoArray[cnt]->usFactMustBeFalse, sizeof(gpBackupNPCQuoteInfoArray[cnt]->usFactMustBeFalse), sizeof(UINT16), numBytesRead);
+-				numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpBackupNPCQuoteInfoArray[cnt]->ubQuest, sizeof(gpBackupNPCQuoteInfoArray[cnt]->ubQuest), sizeof(UINT8), numBytesRead);
+-				numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpBackupNPCQuoteInfoArray[cnt]->ubFirstDay, sizeof(gpBackupNPCQuoteInfoArray[cnt]->ubFirstDay), sizeof(UINT8), numBytesRead);
+-				numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpBackupNPCQuoteInfoArray[cnt]->ubLastDay, sizeof(gpBackupNPCQuoteInfoArray[cnt]->ubLastDay), sizeof(UINT8), numBytesRead);
+-				numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpBackupNPCQuoteInfoArray[cnt]->ubApproachRequired, sizeof(gpBackupNPCQuoteInfoArray[cnt]->ubApproachRequired), sizeof(UINT8), numBytesRead);
+-				numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpBackupNPCQuoteInfoArray[cnt]->ubOpinionRequired, sizeof(gpBackupNPCQuoteInfoArray[cnt]->ubOpinionRequired), sizeof(UINT8), numBytesRead);
+-				numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &padding, sizeof(padding), sizeof(UINT8), numBytesRead);	//previous ubUnused no longer exists
+-				numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpBackupNPCQuoteInfoArray[cnt]->ubQuoteNum, sizeof(gpBackupNPCQuoteInfoArray[cnt]->ubQuoteNum), sizeof(UINT8), numBytesRead);
+-				numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpBackupNPCQuoteInfoArray[cnt]->ubNumQuotes, sizeof(gpBackupNPCQuoteInfoArray[cnt]->ubNumQuotes), sizeof(UINT8), numBytesRead);
+-				numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpBackupNPCQuoteInfoArray[cnt]->ubStartQuest, sizeof(gpBackupNPCQuoteInfoArray[cnt]->ubStartQuest), sizeof(UINT8), numBytesRead);
+-				numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpBackupNPCQuoteInfoArray[cnt]->ubEndQuest, sizeof(gpBackupNPCQuoteInfoArray[cnt]->ubEndQuest), sizeof(UINT8), numBytesRead);
+-				numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpBackupNPCQuoteInfoArray[cnt]->ubTriggerNPC, sizeof(gpBackupNPCQuoteInfoArray[cnt]->ubTriggerNPC), sizeof(UINT8), numBytesRead);
+-				numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpBackupNPCQuoteInfoArray[cnt]->ubTriggerNPCRec, sizeof(gpBackupNPCQuoteInfoArray[cnt]->ubTriggerNPCRec), sizeof(UINT8), numBytesRead);
+-				numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpBackupNPCQuoteInfoArray[cnt]->usSetFactTrue, sizeof(gpBackupNPCQuoteInfoArray[cnt]->usSetFactTrue), sizeof(UINT16), numBytesRead);
+-				numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpBackupNPCQuoteInfoArray[cnt]->usGiftItem, sizeof(gpBackupNPCQuoteInfoArray[cnt]->usGiftItem), sizeof(UINT16), numBytesRead);
+-				numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpBackupNPCQuoteInfoArray[cnt]->sActionData, sizeof(gpBackupNPCQuoteInfoArray[cnt]->sActionData), sizeof(INT16), numBytesRead);
+-				numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &gpBackupNPCQuoteInfoArray[cnt]->usGoToGridNo, sizeof(gpBackupNPCQuoteInfoArray[cnt]->usGoToGridNo), sizeof(INT32), numBytesRead);
+-				while ( numBytesRead != 1800 )
+-					numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &padding, sizeof(padding), sizeof(INT8), numBytesRead);
+-				numBytesRead += 200;
+-			}
+-
+-			if ( gfBufferLoadFailed || numBytesRead != sizeof(NPCQuoteInfo) * NUM_NPC_QUOTE_RECORDS )
+-			{
+-				return(FALSE);
+-			}
+-		}
+-	}
+-
+-	return(TRUE);
++	const auto version = guiCurrentSaveGameVersion;
++	return ReplaceQuotes(ppBuffer, version, true, QuotePlan(version, true));
+ }
+ 
+ void TriggerFriendWithHostileQuote( UINT8 ubNPC )
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -969,6 +969,7 @@
+ add_test(NAME save.dialogue_matrix COMMAND p710_native_npc_save_tests --dialogue)
+ target_link_options(p710_native_npc_save_tests PRIVATE "LINKER:--wrap=malloc")
+ add_test(NAME save.backup_span_matrix COMMAND p710_native_npc_save_tests --backup-span)
++add_test(NAME save.quote_replace_matrix COMMAND p710_native_npc_save_tests --quote-replace)
+ add_test(NAME save.npc_matrix COMMAND p710_native_npc_save_tests --npc)
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_npc_save_tests p710_rust_save_header)
+@@ -978,6 +979,8 @@
+   add_test(NAME save.dialogue_dispatch COMMAND p710_native_npc_save_tests --dialogue-dispatch)
+   target_link_options(p710_native_npc_save_tests PRIVATE "LINKER:--wrap=ja2_save_backup_span_187")
+   add_test(NAME save.backup_span_dispatch COMMAND p710_native_npc_save_tests --backup-span-dispatch)
++  target_link_options(p710_native_npc_save_tests PRIVATE "LINKER:--wrap=ja2_save_npc_replacement")
++  add_test(NAME save.quote_replace_dispatch COMMAND p710_native_npc_save_tests --quote-replace-dispatch)
+   add_test(NAME save.npc_dispatch COMMAND p710_native_npc_save_tests --npc-dispatch)
+ endif()
+ 
+diff --git a/tests/native-core/native_npc_save_tests.cpp b/tests/native-core/native_npc_save_tests.cpp
+--- a/tests/native-core/native_npc_save_tests.cpp
++++ b/tests/native-core/native_npc_save_tests.cpp
+@@ -64,12 +64,12 @@
+ #ifdef P710_RUST_SAVE
+ #include "ja2_save.h"
+ namespace {
+-unsigned substitution,decisions,expectedVersion;
++unsigned substitution,decisions,expectedVersion,replacements,completedProfiles,completedSectors;
+ bool secondList;
+ void startPlan(unsigned version,bool backup){
+-    expectedVersion=version;secondList=backup;decisions=0;
+-}
+-void finishPlan(){check(decisions==1,"one quote plan per reader");}
++    expectedVersion=version;secondList=backup;decisions=replacements=0;
++}
++void finishPlan(){check(decisions==1 && replacements==1,"one plan and replacement per reader");}
+ }
+ extern "C" Ja2SaveNpcQuotes __real_ja2_save_npc_quotes(UINT32,UINT8);
+ extern "C" Ja2SaveNpcQuotes __wrap_ja2_save_npc_quotes(UINT32 v,UINT8 backup){
+@@ -307,7 +307,7 @@
+             size_t consumed=cursor-gpLoadBufferStart;
+             check(consumed==(loaded ? block.size() : (fail-1)*(current+1)+1),"quote allocation position");
+             for (unsigned i=0; i<3; ++i)
+-                check(bool(backup ? gpBackupNPCQuoteInfoArray[i] : gpNPCQuoteInfoArray[i])==(loaded || i+1<fail),"quote allocation publication");
++                check(bool(backup ? gpBackupNPCQuoteInfoArray[i] : gpNPCQuoteInfoArray[i])==loaded,"quote allocation publication");
+             gpLoadBufferStart=nullptr;
+             giLoadBufferSize=0;
+             gfBufferLoadFailed=FALSE;
+@@ -413,7 +413,124 @@
+ }
+ }
+ 
++#ifdef P710_RUST_SAVE
++namespace {
++unsigned replacementFault;
++}
++extern "C" decltype(ja2_save_npc_replacement) __real_ja2_save_npc_replacement;
++extern "C" UINT8 __wrap_ja2_save_npc_replacement(UINT32 version, UINT8 backup, UINT32 profiles, UINT32 sectors) {
++    check(decisions==1 && !replacements++ && version==expectedVersion && backup==secondList,
++          "replacement order or version");
++    const unsigned n=version<111?170:255, s=!backup && version>=56?20:0;
++    check(profiles<=(!backup && version<44?255:n) && sectors<=s && (!sectors || profiles==n),
++          "replacement counts");
++    const bool ready=(backup || version>=44) && profiles==n && sectors==s;
++    const auto action=__real_ja2_save_npc_replacement(version,backup,profiles,sectors);
++    check(action==(!ready?0:backup?3:s?2:1),"Rust replacement");
++    completedProfiles=profiles;
++    completedSectors=sectors;
++    if (replacementFault==1) return action?0:1;
++    if (replacementFault==2) return action==3?2:3;
++    if (replacementFault==3) return 255;
++    return action;
++}
++#endif
++namespace {
++void replaceQuotes(bool backup,unsigned arg,unsigned version,unsigned fail,unsigned limit,unsigned flag){
++    const Fixture old(backup,arg,version,1,71),next(backup,arg,version,flag,31);
++    const unsigned size=limit<next.input.size()?limit:next.input.size();
++    const bool output=recording;
++    recording=false;
++    old.read();
++    auto* group=backup?gpBackupNPCQuoteInfoArray:gpNPCQuoteInfoArray;
++    auto* other=backup?gpNPCQuoteInfoArray:gpBackupNPCQuoteInfoArray;
++    auto allocate=[](){
++        auto* p=static_cast<NPCQuoteInfo*>(MemAlloc(current));
++        check(p!=nullptr,"quote fixture allocation");
++        std::memset(p,0,current);
++        return p;
++    };
++    auto* sentinel=other[1]=allocate();
++    auto* tail=old.profiles<255?group[254]=allocate():nullptr;
++    auto* outside=!old.civilians?gpCivQuoteInfoArray[19]=allocate():nullptr;
++    auto* absent=group[1]=allocate();
++    auto* first=group[0];auto* last=group[old.profiles-1];
++    auto* city=gpCivQuoteInfoArray[0];auto* finalCity=gpCivQuoteInfoArray[19];
++    auto bytes=next.input;
++    auto cursor=gpLoadBufferStart=bytes.data();
++    giLoadBufferSize=size;
++    gfBufferLoadFailed=FALSE;
++    startPlan(backup?version:arg,backup);
++    failQuoteAllocation=fail;
++    const bool ok=backup?LoadBackupNPCInfoFromSavedGame(&cursor,arg):LoadNPCInfoFromSavedGameFile(&cursor,arg);
++    finishPlan();
++    check(!failQuoteAllocation && ok==!gfBufferLoadFailed && ok==(!fail && size==bytes.size()),
++          "replacement result");
++    check(other[1]==sentinel && (!tail || group[254]==tail) && (!outside || gpCivQuoteInfoArray[19]==outside),
++          "replacement outside plan");
++    if (!ok) {
++        check(group[0]==first && group[1]==absent && group[old.profiles-1]==last &&
++              gpCivQuoteInfoArray[0]==city && gpCivQuoteInfoArray[19]==finalCity,"replacement owner");
++        MemFree(group[1]);group[1]=nullptr;
++    }
++    if (tail) {MemFree(group[254]);group[254]=nullptr;}
++    if (outside) {MemFree(gpCivQuoteInfoArray[19]);gpCivQuoteInfoArray[19]=nullptr;}
++    (ok?next:old).checkLive();
++#ifdef P710_RUST_SAVE
++    unsigned pos=0,filled=0;
++    for (;filled<next.profiles+next.civilians && pos<size;++filled){
++        if (next.input[pos++]) {
++            if (fail && !--fail) break;
++            pos+=filled>=next.profiles || version>=111?current:legacy;
++            if (pos>size) break;
++        }
++    }
++    check(completedProfiles==(filled<next.profiles?filled:next.profiles) &&
++          completedSectors==(filled>next.profiles?filled-next.profiles:0),"replacement progress");
++#endif
++    recording=output;
++    record(ok);record(gfBufferLoadFailed);record(cursor-bytes.data());record(old.profiles);
++    record(old.civilians!=0);record((ok?(flag?2:0):1)*(old.civilians?85:80));
++    gpLoadBufferStart=nullptr;giLoadBufferSize=0;gfBufferLoadFailed=FALSE;
++    recording=false;
++    next.read();
++    clear();
++    recording=output;
++}
++void replacementMatrix(){
++    for (bool backup:{false,true}) {
++        auto layout=[&](unsigned arg,unsigned v){
++            for (unsigned flag:{0u,1u,2u,255u}) replaceQuotes(backup,arg,v,0,UINT32_MAX,flag);
++            for (unsigned fail=1;fail<=(backup || arg<56?2u:4u);++fail)
++                replaceQuotes(backup,arg,v,fail,UINT32_MAX,1);
++        };
++        for (unsigned v:{44u,53u,55u,56u,110u,111u,148u,149u,187u,UINT32_MAX}) layout(v,v);
++        layout(110,111);layout(111,110);
++    }
++    for (bool backup:{false,true}) {
++        for (unsigned v:{110u,187u}) {
++            Fixture sample(backup,v,v,1,31);
++            for (unsigned n=0;n<sample.input.size();++n)
++                if (n<43 || n%31==0 || n>=sample.input.size()-43)
++                    replaceQuotes(backup,v,v,0,n,1);
++        }
++    }
++}
++}
+ int main(int argc,char** argv){
++    recording=argc==2 && !std::strcmp(argv[1],"--quote-replace-record");
++    if (recording || (argc==2 && !std::strcmp(argv[1],"--quote-replace"))) {
++        replacementMatrix();
++        if (!recording) std::puts("PASS: NPC quote replacement and retries");
++        return std::ferror(stdout)?1:0;
++    }
++#ifdef P710_RUST_SAVE
++    if (argc==2 && !std::strcmp(argv[1],"--quote-replace-dispatch")) {
++        for (replacementFault=1;replacementFault<=3;++replacementFault) replacementMatrix();
++        std::puts("PASS: NPC replacement substitutions");
++        return 0;
++    }
++#endif
+ #ifdef P710_RUST_SAVE
+     if (argc == 2 && !std::strcmp(argv[1], "--backup-span-dispatch")) {
+         for (spanFault = 1; spanFault <= 3; ++spanFault) backupMatrix();
+diff --git a/tests/native-core/native_npc_script_save_tests.cpp b/tests/native-core/native_npc_script_save_tests.cpp
+--- a/tests/native-core/native_npc_script_save_tests.cpp
++++ b/tests/native-core/native_npc_script_save_tests.cpp
+@@ -146,6 +146,41 @@
+     }
+ }
+ }
++extern NPCQuoteInfo* gpNPCQuoteInfoArray[NUM_PROFILES];
++namespace {
++// Version 87 reads only 170 profiles, then refreshes record 5 for all
++// eligible mercs, including already present profiles outside that range.
++void refreshOutsidePlan(){
++    for (auto& profile:gMercProfiles) profile.Type=PROFILETYPE_NONE;
++    constexpr unsigned target=254;
++    gMercProfiles[target].Type=PROFILETYPE_AIM;
++    std::array<NPCQuoteInfo,NUM_NPC_QUOTE_RECORDS> tail{};
++    check(!gpNPCQuoteInfoArray[target],"unused tail");
++    gpNPCQuoteInfoArray[target]=tail.data();
++    bytes.fill(0x5a);
++    std::memcpy(bytes.data(),"B113",4);
++    for (unsigned attempt=0;attempt<3;++attempt){
++        trace={};trace.limit=bytes.size();trace.format=2;
++        std::memset(tail.data(),0,sizeof(tail));
++        std::array<CHAR8,190> flags{};
++        guiCurrentSaveGameVersion=attempt==1?88:87;
++        gfBufferLoadFailed=FALSE;
++        giLoadBufferSize=attempt?190:189;
++        auto cursor=gpLoadBufferStart=flags.data();
++        const bool ok=LoadNPCInfoFromSavedGameFile(&cursor,guiCurrentSaveGameVersion);
++        check(ok==(attempt!=0) && ok==!gfBufferLoadFailed && cursor==flags.data()+giLoadBufferSize,
++              "legacy main quote result");
++        check(gpNPCQuoteInfoArray[target]==tail.data() && !opened && trace.closed==(attempt==2),
++              "legacy tail owner and refresh count");
++        std::array<UINT8,sizeof(tail)> expected{};
++        if (attempt==2) std::memset(expected.data()+5*40,0x5a,40);
++        check(!std::memcmp(tail.data(),expected.data(),expected.size()),"legacy tail refresh");
++    }
++    gpNPCQuoteInfoArray[target]=nullptr;
++    gMercProfiles[target].Type=PROFILETYPE_NONE;
++    gpLoadBufferStart=nullptr;giLoadBufferSize=0;gfBufferLoadFailed=FALSE;
++}
++}
+ int main(int argc,char** argv){
+ #ifdef P710_RUST_SAVE
+     if(argc==2 && !std::strcmp(argv[1],"--scripts-dispatch")){
+@@ -160,6 +195,7 @@
+     recording=argc==2 && !std::strcmp(argv[1],"--scripts-record");
+     if(!recording && (argc!=2 || std::strcmp(argv[1],"--scripts"))) return 2;
+     matrix();
++    if(!recording) refreshOutsidePlan();
+     if(!recording) std::printf("PASS: %u NPC script sequences\n",cases);
+     return 0;
+ }

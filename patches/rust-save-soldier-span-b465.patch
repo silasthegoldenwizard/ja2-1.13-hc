@@ -1,0 +1,304 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -4358,7 +4358,8 @@
+ 		numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &this->ubPercentDamageInflictedByTeam, sizeof(ubPercentDamageInflictedByTeam), sizeof(UINT8), numBytesRead);
+ #endif
+ 		numBytesRead += buffer;
+-		const UINT32 PODsize = SIZEOF_SOLDIERTYPE_POD;
++		constexpr UINT32 PODsize = SIZEOF_SOLDIERTYPE_POD;
++		static_assert(PODsize == 1916);
+ 		if ( gfBufferLoadFailed || numBytesRead != PODsize )
+ 			return(FALSE);
+ 
+@@ -6916,7 +6917,95 @@
+     return base + static_cast<size_t>(count) * 12;
+ }
+ 
+-static bool ProfilesFit(const CHAR8* start, size_t remaining, UINT32 version) {
++// Version 187, native Linux layout. This cursor only measures records: it must
++// not run inventory constructors, touch LBEArray or set the real failure flag.
++namespace {
++struct SoldierTable187 {
++    const CHAR8* next;
++    size_t left;
++
++    bool skip(size_t bytes) {
++        if (bytes > left) return false;
++        next += bytes;
++        left -= bytes;
++        return true;
++    }
++    template<class T> bool read(T& value) {
++        if (sizeof(value) > left) return false;
++        memcpy(&value, next, sizeof(value));
++        return skip(sizeof(value));
++    }
++    bool object(unsigned depth) {
++        UINT16 item;
++        UINT8 number;
++        int count;
++        if (depth > 64 || !read(item) || item >= MAXITEMS || !read(number) ||
++            !skip(2) || !read(count) || count < number || count >= 512 || (!count && item != NONE))
++            return false;
++        for (int i = 0; i < count; ++i) {
++            if (left < sizeof(ObjectData)) return false;
++            const bool bag = item != NONE && i < number && Item[item].usItemClass == IC_LBEGEAR &&
++                static_cast<UINT8>(next[2]) == 255;
++            int attachments;
++            if (!skip(sizeof(ObjectData)) || !read(attachments) || attachments < 0) return false;
++            for (int a = 0; a < attachments; ++a) if (!object(depth + 1)) return false;
++            if (bag) {
++                int id, slots;
++                if (!skip(12) || !read(id) || id < 0 || id == INT_MAX || !skip(4) ||
++                    !read(slots) || slots < 0 || slots > MAX_ITEMS_IN_LBE) return false;
++                for (int k = 0; k < slots; ++k) if (!object(depth + 1)) return false;
++            }
++        }
++        return true;
++    }
++    bool soldier() {
++        int inventory;
++        if (!skip(1916) || !read(inventory) || inventory < 0 || inventory > NUM_INV_SLOTS) return false;
++        for (int i = 0; i < inventory; ++i)
++            if (!object(1) || !skip(2 * sizeof(int))) return false;
++        UINT32 nodes;
++        UINT8 keys;
++        return skip(3103) && read(nodes) && nodes <= left / sizeof(PathSt) &&
++            skip(nodes * sizeof(PathSt)) && read(keys) && (!keys || skip(NUM_KEYS * sizeof(KEY_ON_RING)));
++    }
++    bool table() {
++        for (int i = 0; i < TOTAL_SOLDIERS; ++i) {
++            UINT8 active;
++            if (!read(active) || (active && !soldier())) return false;
++        }
++        return true;
++    }
++};
++
++size_t SoldierSpan187(const CHAR8* start, size_t remaining) {
++    static_assert(TOTAL_SOLDIERS == 1284 && MAXITEMS == 16001 && NUM_INV_SLOTS == 55 &&
++        MAX_ITEMS_IN_LBE == 12 && NONE == 0 && sizeof(int) == 4 && sizeof(UINT32) == 4);
++    static_assert(SIZEOF_LBENODE_POD == 20 && offsetof(LBENODE, uniqueID) == 12);
++    static_assert(sizeof(ObjectData) == 48 && offsetof(ObjectData, lbe.bLBE) == 2 &&
++        sizeof(PathSt) == 32 && NUM_KEYS == 255 && sizeof(KEY_ON_RING) == 2);
++    static_assert(sizeof(STRUCT_AIData) + sizeof(STRUCT_Flags) + sizeof(STRUCT_TimeChanges) +
++        sizeof(STRUCT_TimeCounters) + sizeof(DRUGS) + sizeof(STRUCT_Statistics) + sizeof(STRUCT_Pathing) == 3103);
++    SoldierTable187 cursor{start, remaining};
++    const size_t native = cursor.table() ? remaining - cursor.left : 0;
++#ifdef P710_RUST_SAVE
++    // Item is populated from the active mod. Never assume a built-in list of bags.
++    UINT8 gear[MAXITEMS];
++    for (size_t i = 0; i < MAXITEMS; ++i) gear[i] = Item[i].usItemClass == IC_LBEGEAR;
++    const auto bytes = ja2_save_soldier_span_187(
++        {reinterpret_cast<const UINT8*>(start), remaining}, {gear, sizeof(gear)});
++    if (bytes == native) return bytes;
++#endif
++    return native;
++}
++}
++
++#if defined(P710_NATIVE_HOST)
++size_t NativeTestSoldierSpan187(const CHAR8* start, size_t remaining) {
++    return SoldierSpan187(start, remaining);
++}
++#endif
++
++static bool ProfilesFit(const CHAR8* start, size_t& remaining, UINT32 version) {
+     // Unknown future layouts stay on the original reader's path.
+     if (version > 187) return true;
+     const size_t prefix = ProfilePrefix(version);
+@@ -7217,6 +7306,16 @@
+ 	if (!ProfilesFit(profiles, remaining, SaveGameHeader.uiSavedGameVersion))
+ 	{
+ 		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Mercenary profiles exceed save buffer before teardown"));
++		saveInput.FreeBuffer();
++		return FALSE;
++	}
++
++	// Only the current native layout has been measured. Later failures
++	// (including invalid checksums) still belong to the original loader.
++	if (SaveGameHeader.uiSavedGameVersion == 187 &&
++		!SoldierSpan187(gpLoadBufferStart + (static_cast<size_t>(giLoadBufferSize) - remaining), remaining))
++	{
++		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Invalid soldier table before teardown"));
+ 		saveInput.FreeBuffer();
+ 		return FALSE;
+ 	}
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1034,6 +1034,7 @@
+ endforeach()
+ add_test(NAME save.embedded_matrix COMMAND p710_native_save_header_tests --embedded)
+ add_test(NAME save.soldiers_matrix COMMAND p710_native_save_header_tests --soldiers)
++add_test(NAME save.soldier_span_matrix COMMAND p710_native_save_header_tests --soldier-span)
+ add_test(NAME save.soldier_paths_matrix COMMAND p710_native_save_header_tests --soldier-paths)
+ add_test(NAME save.profile_items_matrix COMMAND p710_native_save_header_tests --profile-items)
+ add_test(NAME save.profile_items_short COMMAND p710_native_save_header_tests --profile-items-short)
+@@ -1063,7 +1064,7 @@
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_save_header_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_save_header_tests PRIVATE P710_RUST_SAVE)
+-  foreach(symbol IN ITEMS embedded_step soldier_slot soldier_keys soldier_path_count soldier_waypoint profile_items profile_item opinion_columns expand_opinion profile_prefix profile_span profile_count profile_action header_route quick_load slot hint navigate shortcut turn layout select filename header version field read elements
++  foreach(symbol IN ITEMS embedded_step soldier_slot soldier_keys soldier_span_187 soldier_path_count soldier_waypoint profile_items profile_item opinion_columns expand_opinion profile_prefix profile_span profile_count profile_action header_route quick_load slot hint navigate shortcut turn layout select filename header version field read elements
+       history_encode history_decode finance_encode finance_decode
+       history_page finance_page ledger_count ledger_last
+       finance_scan finance_sum finance_debits posting cash_pack cash_unpack
+@@ -1072,6 +1073,7 @@
+   endforeach()
+   add_test(NAME save.embedded_dispatch COMMAND p710_native_save_header_tests --embedded-dispatch)
+   add_test(NAME save.soldiers_dispatch COMMAND p710_native_save_header_tests --soldiers-dispatch)
++  add_test(NAME save.soldier_span_dispatch COMMAND p710_native_save_header_tests --soldier-span-dispatch)
+   add_test(NAME save.soldier_paths_dispatch COMMAND p710_native_save_header_tests --soldier-paths-dispatch)
+   add_test(NAME save.profile_items_dispatch COMMAND p710_native_save_header_tests --profile-items-dispatch)
+   add_test(NAME save.profile_bounds_dispatch COMMAND p710_native_save_header_tests --profile-bounds-dispatch)
+diff --git a/tests/native-core/native_save_header_tests.cpp b/tests/native-core/native_save_header_tests.cpp
+--- a/tests/native-core/native_save_header_tests.cpp
++++ b/tests/native-core/native_save_header_tests.cpp
+@@ -144,6 +144,9 @@
+ #include "Keys.h"
+ extern BOOLEAN SaveSoldierStructure(HWFILE);
+ extern BOOLEAN LoadSoldierStructure(CHAR8**);
++#include "Items.h"
++extern int gLastLBEUniqueID;
++extern size_t NativeTestSoldierSpan187(const CHAR8*, size_t);
+ namespace fs = std::filesystem;
+ namespace {
+ unsigned checks = 0;
+@@ -952,6 +955,113 @@
+             head = ClearStrategicPathList(head, -1);
+         }
+     }
++}
++
++#ifdef P710_RUST_SAVE
++const CHAR8* spanInput;
++size_t spanLength, spanExpected, spanCalls;
++unsigned spanFault;
++extern "C" decltype(ja2_save_soldier_span_187) __real_ja2_save_soldier_span_187;
++extern "C" size_t __wrap_ja2_save_soldier_span_187(Ja2SaveBytes input, Ja2SaveBytes gear) {
++    const auto answer = __real_ja2_save_soldier_span_187(input, gear);
++    if (!spanInput) return answer;
++    check(input.data == reinterpret_cast<const UINT8*>(spanInput) && input.len == spanLength &&
++          gear.data && gear.len == MAXITEMS && answer == spanExpected, "soldier span arguments and extent");
++    for (unsigned i = 0; i < MAXITEMS; ++i)
++        if (gear.data[i] != (Item[i].usItemClass == IC_LBEGEAR)) throw std::runtime_error("soldier item classes");
++    ++spanCalls;
++    if (spanFault == 1) return answer ? 0 : TOTAL_SOLDIERS;
++    if (spanFault == 2) return answer + 1;
++    if (spanFault == 3) return SIZE_MAX;
++    return answer;
++}
++#endif
++
++void soldierSpans(unsigned fault) {
++    const auto saved = saveSoldiers();
++    const auto oldClass = Item[7].usItemClass;
++    Item[7].usItemClass = IC_LBEGEAR;
++    const auto bags = LBEArray.size();
++    const auto id = gLastLBEUniqueID;
++    const auto failed = gfBufferLoadFailed;
++    auto measure = [&](const SoldierBytes& data, size_t limit, size_t expected, unsigned error) {
++        SoldierBytes input(1, 42);
++        input.insert(input.end(), data.begin(), data.end());
++        check(limit <= data.size(), "soldier span fixture");
++#ifdef P710_RUST_SAVE
++        spanInput = input.data() + 1;
++        spanLength = limit;
++        spanExpected = expected;
++        spanCalls = 0;
++        spanFault = error;
++#else
++        (void)error;
++#endif
++        const auto result = NativeTestSoldierSpan187(input.data() + 1, limit);
++#ifdef P710_RUST_SAVE
++        spanInput = nullptr;
++        check(spanCalls == 1, "soldier span dispatch");
++#endif
++        check(result == expected && std::equal(data.begin(), data.end(), input.begin() + 1) &&
++              LBEArray.size() == bags && gLastLBEUniqueID == id && gfBufferLoadFailed == failed,
++              "read-only soldier table extent");
++        record32(limit);
++        record32(result);
++    };
++    auto exercise = [&](SoldierBytes data) {
++        const auto n = data.size();
++        data.push_back(1);
++        measure(data, n - 1, 0, fault);
++        measure(data, n, n, 0);
++        measure(data, n + 1, n, fault);
++        measure(data, n, n, 0);
++    };
++    exercise(SoldierBytes(TOTAL_SOLDIERS));
++    exercise(saved);
++    // First and last slots active. Last: attachment, active bag, one empty
++    // pocket, three waypoints and a key ring. No need for valid checksums.
++    SoldierBytes table(saved.begin() + savedSlot, saved.end() - (TOTAL_SOLDIERS - savedSlot - 1));
++    table.insert(table.end(), TOTAL_SOLDIERS - 2, 0);
++    const size_t last = table.size();
++    table.push_back(-1);
++    table.insert(table.end(), 1916, 0);
++    const auto word = [&](int n) {
++        const auto* p = reinterpret_cast<const CHAR8*>(&n);
++        table.insert(table.end(), p, p + 4);
++    };
++    word(1);
++    table.insert(table.end(), {7, 0, 1, 0, 0});
++    word(1);
++    const auto marker = table.size() + 2;
++    table.insert(table.end(), 48, 0);
++    table[marker] = -1;
++    word(1);
++    table.insert(table.end(), 9, 0);
++    table.insert(table.end(), 12, 0);
++    const auto uid = table.size();
++    word(92);
++    word(0);
++    word(1);
++    table.insert(table.end(), 9 + 8 + 3103, 0);
++    const auto route = table.size();
++    word(3);
++    table.insert(table.end(), 96, 42);
++    table.push_back(2);
++    table.insert(table.end(), 510, 5);
++    exercise(table);
++    const size_t cuts[] = {0, 1, last, last + 1916, marker, uid + 3, uid + 11, uid + 20,
++                           route - 1, route + 3, route + 99, route + 100, route + 101};
++    for (auto limit : cuts) {
++        measure(table, limit, 0, fault);
++        measure(table, table.size(), table.size(), 0);
++    }
++    for (auto pos : {uid, route, last + 1917}) {
++        auto bad = table;
++        std::fill_n(bad.begin() + pos, 4, -1);
++        measure(bad, bad.size(), 0, fault);
++        measure(table, table.size(), table.size(), 0);
++    }
++    Item[7].usItemClass = oldClass;
+ }
+ 
+ void soldierMatrix() {
+@@ -4259,6 +4369,21 @@
+             return std::cout ? 0 : 1;
+         }
+ #endif
++#ifdef P710_RUST_SAVE
++        if (argc == 2 && !std::strcmp(argv[1], "--soldier-span-dispatch")) {
++            for (unsigned fault = 1; fault <= 3; ++fault) soldierSpans(fault);
++            cleanup();
++            std::cout << "PASS: soldier span substitutions and retries\n";
++            return std::cout ? 0 : 1;
++        }
++#endif
++        recording = argc == 2 && !std::strcmp(argv[1], "--soldier-span-record");
++        if (recording || (argc == 2 && !std::strcmp(argv[1], "--soldier-span"))) {
++            soldierSpans(0);
++            cleanup();
++            if (!recording) std::cout << "PASS: soldier table boundaries before teardown\n";
++            return std::cout ? 0 : 1;
++        }
+         recording = argc == 2 && !std::strcmp(argv[1], "--soldier-paths-record");
+         if (recording || (argc == 2 && !std::strcmp(argv[1], "--soldier-paths"))) {
+             soldierPaths(0);

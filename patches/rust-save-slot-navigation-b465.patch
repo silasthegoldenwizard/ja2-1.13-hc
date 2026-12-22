@@ -1,0 +1,202 @@
+diff --git a/Ja2/SaveLoadScreen.cpp b/Ja2/SaveLoadScreen.cpp
+--- a/Ja2/SaveLoadScreen.cpp
++++ b/Ja2/SaveLoadScreen.cpp
+@@ -3041,6 +3041,29 @@
+ 
+ void MoveSelectionUpOrDown( BOOLEAN fUp )
+ {
++#if defined(P710_RUST_SAVE) && !defined(_WIN32)
++	static_assert(NUM_SAVE_GAMES_NEW == 19 && NUM_SAVE_GAMES_OLD == 11);
++	// Keep the legacy path for transient selections outside the visible page.
++	if ((NUM_SLOT == NUM_SAVE_GAMES_NEW || NUM_SLOT == NUM_SAVE_GAMES_OLD) &&
++		VAL_SLOT_START + NUM_SLOT <= NUM_SAVE_GAMES &&
++		gbSelectedSaveLocation >= -1 && gbSelectedSaveLocation < NUM_SLOT)
++	{
++		uint32_t occupied = 0;
++		if (!gfSaveGame)
++		{
++			for (UINT16 row = 0; row < NUM_SLOT; ++row)
++				if (gbSaveGameArray[VAL_SLOT_START + row]) occupied |= 1u << row;
++		}
++		const auto target = ja2_save_navigate(PAGE_SLOT, NUM_SLOT, gbSelectedSaveLocation,
++			gfSaveGame, fUp, occupied);
++		if (target < NUM_SLOT)
++		{
++			if (!gfSaveGame) ClearSelectedSaveSlot();
++			SetSelection(static_cast<UINT8>(target));
++		}
++		return;
++	}
++#endif
+ 	INT32	i;
+ 	UINT8 pSlot;
+ 	
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -723,6 +723,7 @@
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ add_test(NAME saves.original_header_boundaries COMMAND p710_native_save_header_tests)
+ add_test(NAME save.hint_matrix COMMAND p710_native_save_header_tests --hints)
++add_test(NAME save.navigation_matrix COMMAND p710_native_save_header_tests --navigation)
+ add_test(NAME save.header_matrix COMMAND p710_native_save_header_tests --headers)
+ add_test(NAME save.buffer_matrix COMMAND p710_native_save_header_tests --buffers)
+ add_test(NAME save.ledger_matrix COMMAND p710_native_save_header_tests --ledger)
+@@ -733,7 +734,7 @@
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_save_header_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_save_header_tests PRIVATE P710_RUST_SAVE)
+-  foreach(symbol IN ITEMS slot hint filename header version field read elements
++  foreach(symbol IN ITEMS slot hint navigate filename header version field read elements
+       history_encode history_decode finance_encode finance_decode
+       history_page finance_page ledger_count ledger_last
+       finance_scan finance_sum finance_debits posting cash_pack cash_unpack
+@@ -741,6 +742,7 @@
+     target_link_options(p710_native_save_header_tests PRIVATE "LINKER:--wrap=ja2_save_${symbol}")
+   endforeach()
+   add_test(NAME save.hint_dispatch COMMAND p710_native_save_header_tests --hints-dispatch)
++  add_test(NAME save.navigation_dispatch COMMAND p710_native_save_header_tests --navigation-dispatch)
+   add_test(NAME save.header_dispatch COMMAND p710_native_save_header_tests --headers-dispatch)
+   add_test(NAME save.buffer_dispatch COMMAND p710_native_save_header_tests --buffers-dispatch)
+   add_test(NAME save.ledger_dispatch COMMAND p710_native_save_header_tests --ledger-dispatch)
+diff --git a/tests/native-core/native_save_header_tests.cpp b/tests/native-core/native_save_header_tests.cpp
+--- a/tests/native-core/native_save_header_tests.cpp
++++ b/tests/native-core/native_save_header_tests.cpp
+@@ -98,6 +98,7 @@
+ 
+ #include "Text.h"
+ #include "mousesystem.h"
++extern void MoveSelectionUpOrDown(BOOLEAN);
+ extern UINT16 PAGE_SLOT;
+ extern void LoadSaveGameOldOrNew();
+ extern void InitMSysButtons(BOOLEAN);
+@@ -453,6 +454,106 @@
+             }
+         }
+         MSYS_Shutdown();
++    }
++}
++
++#ifdef P710_RUST_SAVE
++unsigned arrowCalls=0;
++bool editArrow=false;
++extern "C" uint32_t __real_ja2_save_navigate(uint16_t,uint16_t,int32_t,uint8_t,uint8_t,uint32_t);
++extern "C" uint32_t __wrap_ja2_save_navigate(uint16_t page, uint16_t width, int32_t current,
++                                            uint8_t saving, uint8_t up, uint32_t mask) {
++    const auto target=__real_ja2_save_navigate(page,width,current,saving,up,mask);
++    ++arrowCalls;
++    if (!editArrow) return target;
++    return target==8 ? 12 : target==12 ? UINT32_MAX : 8;
++}
++void navigationDispatch() {
++    gGameExternalOptions.fSaveGameSlot=TRUE;
++    LoadSaveGameOldOrNew();
++    PAGE_SLOT=1;
++    VAL_SLOT_START=19;
++    gfSaveLoadScreenExit=TRUE;
++    std::fill_n(gbSaveGameArray,NUM_SAVE_GAMES,FALSE);
++    gbSaveGameArray[27]=gbSaveGameArray[31]=TRUE;
++    auto move=[](bool saving, bool edit, int from, int to, bool redraw) {
++        gfSaveGame=saving;
++        editArrow=edit;
++        arrowCalls=0;
++        gfRedrawSaveLoadScreen=FALSE;
++        gbSelectedSaveLocation=from;
++        std::fill_n(gbSaveGameSelectedLocation,NUM_SAVE_GAMES,9);
++        MoveSelectionUpOrDown(FALSE);
++        check(arrowCalls==1 && gbSelectedSaveLocation==to,"arrow target reached selection");
++        check(bool(gfRedrawSaveLoadScreen)==redraw && gbSaveGameSelectedLocation[0]==
++              (!saving && redraw ? 0 : 9),"arrow reset and redraw");
++    };
++    move(false,false,1,8,true);
++    move(false,true,1,12,true);
++    move(false,false,8,12,true);
++    move(false,true,8,8,false);
++    move(false,false,12,12,false);
++    move(false,true,12,8,true);
++    move(true,true,7,12,true);
++    move(true,false,7,8,true);
++    // An absolute selection left by the loading code is not a visible row.
++    arrowCalls=0;
++    gbSelectedSaveLocation=20;
++    MoveSelectionUpOrDown(TRUE);
++    check(!arrowCalls && gbSelectedSaveLocation==19,"legacy out-of-page selection");
++}
++#endif
++
++void navigationMatrix() {
++    gfSaveLoadScreenExit=TRUE; // No text field or renderer in the native fixture.
++    for (unsigned width : {11u,19u}) {
++        gGameExternalOptions.fSaveGameSlot=width==19;
++        LoadSaveGameOldOrNew();
++        check(NUM_SLOT==width,"navigation width");
++        const unsigned all=(1u<<width)-1;
++        for (unsigned start : {0u,width,width==11 ? 19u : 38u,228u,255u-width}) {
++            VAL_SLOT_START=start;
++            PAGE_SLOT=start!=0;
++            for (unsigned pattern=0;pattern<width+4;++pattern) {
++                const unsigned mask=pattern==0 ? 0 : pattern==1 ? all : pattern==2 ? all&0x55555 :
++                                    pattern==3 ? all&0xaaaaa : 1u<<(pattern-4);
++                std::fill_n(gbSaveGameArray,NUM_SAVE_GAMES,TRUE);
++                for (unsigned i=0;i<width;++i) gbSaveGameArray[start+i]=(mask>>i)&1 ? 255 : 0;
++                for (int current=-1;current<int(width);++current) {
++                    for (unsigned action=0;action<4;++action) {
++                        gfSaveGame=action>=2;
++                        const bool up=action&1;
++                        gbSelectedSaveLocation=current;
++                        gfRedrawSaveLoadScreen=FALSE;
++                        std::fill_n(gbSaveGameSelectedLocation,NUM_SAVE_GAMES,9);
++                        MoveSelectionUpOrDown(up);
++                        const int first=gfSaveGame && !start;
++                        int target=-1;
++                        if (current<0) {
++                            if (!up) target=first;
++                        } else if (current>=first) {
++                            for (int i=current+(up ? -1 : 1);i>=first && i<int(width);i+=up ? -1 : 1) {
++                                if (gfSaveGame || (mask&(1u<<i))) { target=i; break; }
++                            }
++                        }
++                        const bool clear=!gfSaveGame && target!=-1;
++                        const bool changed=target!=-1 && (gfSaveGame || (mask&(1u<<target)));
++                        const int after=changed ? target : current;
++                        check(gbSelectedSaveLocation==after && bool(gfRedrawSaveLoadScreen)==changed,"arrow selection");
++                        unsigned graphics=0;
++                        for (int i=0;i<int(width);++i) {
++                            const int idle=width==19 ? 0 : 2;
++                            const int expected=changed && i==target ? idle+1 : clear || (changed && i==current) ? idle : 9;
++                            check(gbSaveGameSelectedLocation[i]==expected,"arrow selection graphics");
++                            graphics=graphics*31+unsigned(gbSaveGameSelectedLocation[i]);
++                        }
++                        check(gbSaveGameSelectedLocation[width]==9,"arrow page edge");
++                        for (unsigned value : {width,start,mask,unsigned(current),action,unsigned(gbSelectedSaveLocation),
++                                               unsigned(gfRedrawSaveLoadScreen),graphics}) record32(value);
++                    }
++                }
++            }
++        }
+     }
+ }
+ 
+@@ -2017,6 +2118,22 @@
+                     std::cout << "PASS: " << checks << " hint checks digest=0x" << std::hex << digest << "\n";
+                 return std::cout ? 0 : 1;
+             }
++#ifdef P710_RUST_SAVE
++            if (argc == 2 && !std::strcmp(argv[1], "--navigation-dispatch")) {
++                navigationDispatch();
++                cleanup();
++                std::cout << "PASS: " << checks << " navigation dispatch checks\n";
++                return std::cout ? 0 : 1;
++            }
++#endif
++            recording = argc == 2 && !std::strcmp(argv[1], "--navigation-record");
++            if (recording || (argc == 2 && !std::strcmp(argv[1], "--navigation"))) {
++                navigationMatrix();
++                cleanup();
++                if (!recording)
++                    std::cout << "PASS: " << checks << " navigation checks digest=0x" << std::hex << digest << "\n";
++                return std::cout ? 0 : 1;
++            }
+             recording = argc == 2 && !std::strcmp(argv[1], "--ledger-record");
+             if (recording || (argc == 2 && !std::strcmp(argv[1], "--ledger"))) {
+                 ledgerMatrix();

@@ -1,0 +1,100 @@
+diff --git a/TileEngine/renderworld.cpp b/TileEngine/renderworld.cpp
+--- a/TileEngine/renderworld.cpp
++++ b/TileEngine/renderworld.cpp
+@@ -3342,6 +3342,24 @@
+ 
+ }
+ 
++#if !defined(_WIN32)
++// A pending OR of several moves need not describe one reusable rectangle.
++// Test geometry only: locks, Z storage and presentation still fail normally.
++static bool NeedsScrollRedraw(UINT32 direction, INT16 x, INT16 y, int width, int height)
++{
++    if (x < 0 || y < 0 || width <= 0 || height <= 0) return true;
++    const bool horizontal = x > 0 && x < width;
++    const bool vertical = y > 0 && y < height;
++    switch (direction) {
++        case SCROLL_LEFT: case SCROLL_RIGHT: return !horizontal;
++        case SCROLL_UP: case SCROLL_DOWN: return !vertical;
++        case SCROLL_UPLEFT: case SCROLL_UPRIGHT:
++        case SCROLL_DOWNLEFT: case SCROLL_DOWNRIGHT: return !horizontal || !vertical;
++        default: return true;
++    }
++}
++#endif
++
+ // Render routine takes center X, Y and Z coordinate and gets world
+ // Coordinates for the window from that using the following functions
+ // For coordinate transformations
+@@ -3353,6 +3371,18 @@
+ UINT32 cnt = 0;
+ 
+ 	gfRenderFullThisFrame = FALSE;
++
++#if !defined(_WIN32)
++    if (gfRenderScroll && guiCurrentScreen == GAME_SCREEN &&
++        NeedsScrollRedraw(guiScrollDirection, gsScrollXIncrement, gsScrollYIncrement,
++                          gsVIEWPORT_END_X - gsVIEWPORT_START_X,
++                          gsVIEWPORT_WINDOW_END_Y - gsVIEWPORT_WINDOW_START_Y)) {
++        // Rebuild at the new center before requesting a full copy. Only a
++        // successful presentation may acknowledge the pending scroll.
++        SetRenderFlags(RENDER_FLAG_FULL);
++        gfNextRefreshFullScreen = TRUE;
++    }
++#endif
+ 
+ 	// If we are testing renderer, set background to pink!
+ 	if ( gTacticalStatus.uiFlags & DEBUGCLIFFS )
+diff --git a/tests/native-core/native_scroll_tests.cpp b/tests/native-core/native_scroll_tests.cpp
+--- a/tests/native-core/native_scroll_tests.cpp
++++ b/tests/native-core/native_scroll_tests.cpp
+@@ -349,6 +349,28 @@
+ }
+ 
+ #include "world_scroll.inc"
++void redrawMatrix()
++{
++    // Compare the admission rule with the actual planner, using disjoint,
++    // valid storage so that only direction and step can cause rejection.
++    std::array<BYTE, 2 * 6 * 5> b{}, z{};
++    sgp::BackgroundView back{b.data(), b.size(), 6, 5, 12};
++    sgp::BackgroundView depth{z.data(), z.size(), 6, 5, 12};
++    for (UINT32 dir = 0; dir < 1024; ++dir) {
++        for (INT16 x : std::array<INT16, 6>{-1, 0, 1, 5, 6, 32767}) {
++            for (INT16 y : std::array<INT16, 6>{-1, 0, 1, 4, 5, 32767}) {
++                sgp::NativeScrollPlan plan{};
++                const bool valid = sgp::PlanNativeScroll(back, depth, {{0,0,6,5}, dir, x, y}, plan);
++                check(NeedsScrollRedraw(dir, x, y, 6, 5) == !valid, "scroll redraw vs planner");
++            }
++        }
++    }
++    check(NeedsScrollRedraw(0x20e, 1240, 620, 1280, 600), "A9 accumulated scroll");
++    check(NeedsScrollRedraw(SCROLL_DOWNRIGHT, 1240, 600, 1280, 600), "no vertical overlap");
++    check(!NeedsScrollRedraw(SCROLL_RIGHT, 1240, 620, 1280, 600), "unused axis");
++    check(!NeedsScrollRedraw(SCROLL_DOWNRIGHT, 1279, 599, 1280, 600), "one pixel overlap");
++}
++
+ struct WmBytes {
+     bool on;
+     std::vector<std::uint8_t> data;
+@@ -2817,7 +2839,8 @@
+     if (argc==2 && std::string(argv[1]).rfind("--world",0)==0) {
+         try {
+             const std::string mode(argv[1]);
+-            if (mode=="--world" || mode=="--world-record") {
++            if (mode=="--world-redraw") world_test::redrawMatrix();
++            else if (mode=="--world" || mode=="--world-record") {
+                 world_test::fallbackOnly();
+                 world_test::worldMatrix(mode=="--world-record");
+                 if (mode=="--world-record") return std::cout ? 0 : 1;
+diff --git a/tests/native-core/CMakeLists.txt b/tests/native-core/CMakeLists.txt
+--- a/tests/native-core/CMakeLists.txt
++++ b/tests/native-core/CMakeLists.txt
+@@ -814,6 +814,7 @@
+ @grid_distance@
+ ]=] @ONLY)
+     add_test(NAME video.grid_geometry COMMAND p710_native_scroll_tests --grid)
++    add_test(NAME video.world_scroll_redraw COMMAND p710_native_scroll_tests --world-redraw)
+     add_test(NAME video.world_scroll_matrix COMMAND p710_native_scroll_tests --world)
+     add_test(NAME video.original_scroll_geometry COMMAND p710_native_scroll_tests)
+     add_test(NAME video.scroll_buffer_matrix COMMAND p710_native_scroll_tests --matrix)

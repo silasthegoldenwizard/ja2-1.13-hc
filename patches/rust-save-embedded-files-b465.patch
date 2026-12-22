@@ -1,0 +1,678 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -9464,173 +9464,122 @@
+ }
+ */
+ 
+-BOOLEAN SaveFilesToSavedGame( STR pSrcFileName, HWFILE hFile )
+-{
+-	UINT32	uiFileSize=0;
+-	UINT32	uiNumBytesWritten=0;
+-	HWFILE	hSrcFile=NULL;
+-	UINT8	*pData=NULL;
+-	UINT32	uiNumBytesRead=0;
+-	
+-	if(FileExists(pSrcFileName))
+-	{
+-		//open the file
+-		hSrcFile = FileOpen( pSrcFileName, FILE_ACCESS_READ | FILE_OPEN_EXISTING, FALSE );
+-	}
+-
+-	if( !hSrcFile )
+-	{
+-		// Write the the size of the file to the saved game file
+-		uiFileSize = 0;
+-		FileWrite( hFile, &uiFileSize, sizeof( UINT32 ), &uiNumBytesWritten );
+-		if( uiNumBytesWritten != sizeof( UINT32 ) )
+-		{
+-			return(FALSE);
+-		}
+-		return( TRUE );
+-	}
+-
++namespace {
++enum class EmbeddedEvent : UINT8 { Source, PrefixWritten, PrefixRead, SourceRead, DataWritten };
++enum class EmbeddedStep : UINT32 { Fail, WriteSize, Allocate, WriteData, Done };
++
++EmbeddedStep NativeEmbeddedStep(EmbeddedEvent event, UINT32 size, UINT32 transferred)
++{
++	using Event = EmbeddedEvent;
++	using Step = EmbeddedStep;
++	switch (event)
++	{
++		case Event::Source: return size ? Step::WriteSize : Step::Fail;
++		case Event::PrefixWritten:
++			if (transferred != sizeof(UINT32)) return Step::Fail;
++			[[fallthrough]];
++		case Event::PrefixRead: return size ? Step::Allocate : Step::Done;
++		case Event::SourceRead: return size == transferred ? Step::WriteData : Step::Fail;
++		case Event::DataWritten: return size == transferred ? Step::Done : Step::Fail;
++	}
++	return Step::Fail;
++}
++
++EmbeddedStep NextEmbeddedStep(EmbeddedEvent event, UINT32 size, UINT32 transferred = 0)
++{
++	const auto expected = NativeEmbeddedStep(event, size, transferred);
++#ifdef P710_RUST_SAVE
++	static_assert(sizeof(UINT32) == 4);
++	const auto step = ja2_save_embedded_step(static_cast<UINT8>(event), size, transferred);
++	// Never advance past a short count or allocate on an unverified length.
++	if (step == static_cast<UINT32>(expected)) return static_cast<EmbeddedStep>(step);
++#endif
++	return expected;
++}
++}
++
++BOOLEAN SaveFilesToSavedGame(STR pSrcFileName, HWFILE hFile)
++{
++	using Event = EmbeddedEvent;
++	using Step = EmbeddedStep;
++	const HWFILE source = FileExists(pSrcFileName) ?
++		FileOpen(pSrcFileName, FILE_ACCESS_READ | FILE_OPEN_EXISTING, FALSE) : HWFILE{};
++	SaveInputGuard owner(source);
++	UINT32 size = 0;
++	if (source)
++	{
+ #ifdef JA2BETAVERSION
+-	++guiNumberOfMapTempFiles;		//Increment counter:	To determine where the temp files are crashing
+-#endif
+-	
+-	//Get the file size of the source data file
+-	uiFileSize = FileGetSize( hSrcFile );
+-	if( uiFileSize == 0 )
+-		return( FALSE );
+-
+-	// Write the the size of the file to the saved game file
+-	FileWrite( hFile, &uiFileSize, sizeof( UINT32 ), &uiNumBytesWritten );
+-	if( uiNumBytesWritten != sizeof( UINT32 ) )
+-	{
+-		return(FALSE);
+-	}
+-
+-	//Allocate a buffer to read the data into
+-	pData = (UINT8 *) MemAlloc( uiFileSize );
+-	if( pData == NULL )
+-		return( FALSE );
+-	memset( pData, 0, uiFileSize);
+-
+-	// Read the saource file into the buffer
+-	FileRead( hSrcFile, pData, uiFileSize, &uiNumBytesRead );
+-	if( uiNumBytesRead != uiFileSize )
+-	{
+-		//Free the buffer
+-		MemFree( pData );
+-
+-		return(FALSE);
+-	}
+-
+-	// Write the buffer to the saved game file
+-	FileWrite( hFile, pData, uiFileSize, &uiNumBytesWritten );
+-	if( uiNumBytesWritten != uiFileSize )
+-	{
+-		//Free the buffer
+-		MemFree( pData );
+-
+-		return(FALSE);
+-	}
+-
+-	//Free the buffer
+-	MemFree( pData );
+-
+-	//Clsoe the source data file
+-	FileClose( hSrcFile );
+-
++		++guiNumberOfMapTempFiles;
++#endif
++		size = FileGetSize(source);
++		if (NextEmbeddedStep(Event::Source, size) != Step::WriteSize) return FALSE;
++	}
++
++	// Missing files have a zero prefix. An opened but empty source failed above.
++	UINT32 written = 0;
++	FileWrite(hFile, &size, sizeof(size), &written);
++	const auto next = NextEmbeddedStep(Event::PrefixWritten, size, written);
++	if (next == Step::Done) return TRUE;
++	if (next != Step::Allocate) return FALSE;
++
++	auto* data = owner.Allocate(size);
++	if (!data) return FALSE;
++	memset(data, 0, size);
++	UINT32 read = 0;
++	FileRead(source, data, size, &read);
++	if (NextEmbeddedStep(Event::SourceRead, size, read) != Step::WriteData) return FALSE;
++	FileWrite(hFile, data, size, &written);
++	if (NextEmbeddedStep(Event::DataWritten, size, written) != Step::Done) return FALSE;
++	owner.FreeBuffer();
++	owner.Close();
+ #ifdef JA2BETAVERSION
+-	//Write out the name of the temp file so we can track whcih ones get loaded, and saved
+-	WriteTempFileNameToFile( pSrcFileName, uiFileSize, hFile );
+-#endif
+-
+-	return( TRUE );
++	WriteTempFileNameToFile(pSrcFileName, size, hFile);
++#endif
++	return TRUE;
+ }
+ 
+ BOOLEAN LoadFilesFromSavedGame(STR pSrcFileName, CHAR8** ppBuffer)
+ {
+-	UINT32	uiFileSize = 0;
+-	UINT32	uiNumBytesWritten = 0;
+-	HWFILE	hSrcFile = 0;
+-	UINT8*  pData = NULL;
+-	UINT32	uiNumBytesRead = 0;
+-
+-	//If the source file exists, delete it
+-	if ( FileExists(pSrcFileName) )
+-	{
+-		if ( !FileDelete(pSrcFileName) )
+-		{
+-			//unable to delete the original file
+-			return(FALSE);
+-		}
+-	}
+-
++	using Event = EmbeddedEvent;
++	using Step = EmbeddedStep;
++	if (FileExists(pSrcFileName) && !FileDelete(pSrcFileName)) return FALSE;
+ #ifdef JA2BETAVERSION
+-	++guiNumberOfMapTempFiles;		//Increment counter:	To determine where the temp files are crashing
+-#endif
+-
+-	//open the destination file to write to
+-	hSrcFile = FileOpen(pSrcFileName, FILE_ACCESS_WRITE | FILE_CREATE_ALWAYS, FALSE);
+-	if ( !hSrcFile )
+-	{
+-		//error, we cant open the saved game file
+-		return(FALSE);
+-	}
+-
+-	// Read the size of the data 
+-	if ( !LoadDataFromBuffer(&uiFileSize, *ppBuffer, sizeof(UINT32), "Temp file size") )
+-	{
+-		FileClose(hSrcFile);
+-		return(FALSE);
+-	}
+-
+-	//if there is nothing in the file, return;
+-	if ( uiFileSize == 0 )
+-	{
+-		FileClose(hSrcFile);
+-		return(TRUE);
+-	}
+-
+-	//Allocate a buffer to read the data into
+-	pData = (UINT8*)MemAlloc(uiFileSize);
+-	if ( pData == NULL )
+-	{
+-		FileClose(hSrcFile);
+-		return(FALSE);
+-	}
+-
+-	// Read into the buffer
+-	if ( !LoadDataFromBuffer(pData, *ppBuffer, (INT32)uiFileSize, "Temp file data") )
+-	{
+-		//Free the buffer
+-		MemFree(pData);
+-		FileClose(hSrcFile);
+-		return(FALSE);
+-	}
+-
+-	// Write the buffer to the new file
+-	FileWrite(hSrcFile, pData, uiFileSize, &uiNumBytesWritten);
+-	if ( uiNumBytesWritten != uiFileSize )
+-	{
+-		FileClose(hSrcFile);
++	++guiNumberOfMapTempFiles;
++#endif
++	const HWFILE target = FileOpen(pSrcFileName, FILE_ACCESS_WRITE | FILE_CREATE_ALWAYS, FALSE);
++	if (!target) return FALSE;
++	SaveInputGuard owner(target);
++	UINT32 size = 0;
++	if (!LoadDataFromBuffer(&size, *ppBuffer, sizeof(size), "Temp file size"))
++	{
++		owner.Close();
++		return FALSE;
++	}
++	const auto next = NextEmbeddedStep(Event::PrefixRead, size);
++	if (next != Step::Allocate)
++	{
++		owner.Close();
++		return next == Step::Done;
++	}
++	auto* data = owner.Allocate(size);
++	if (!data || !LoadDataFromBuffer(data, *ppBuffer, static_cast<INT32>(size), "Temp file data"))
++	{
++		owner.FreeBuffer();
++		owner.Close();
++		return FALSE;
++	}
++	UINT32 written = 0;
++	FileWrite(target, data, size, &written);
++	if (NextEmbeddedStep(Event::DataWritten, size, written) != Step::Done)
++	{
++		owner.Close();
+ 		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("FAILED to Write to the %s File", pSrcFileName));
+-		//Free the buffer
+-		MemFree(pData);
+-
+-		return(FALSE);
+-	}
+-
+-	//Free the buffer
+-	MemFree(pData);
+-
+-	//Close the source data file
+-	FileClose(hSrcFile);
+-
+-#ifdef JA2BETAVERSION
+-	//TODO: Implement this for buffer
+-	//WriteTempFileNameToFile(pSrcFileName, uiFileSize, hFile);
+-#endif
+-
+-	return(TRUE);
++		owner.FreeBuffer();
++		return FALSE;
++	}
++	owner.FreeBuffer();
++	owner.Close();
++	return TRUE;
+ }
+ 
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -730,6 +730,14 @@
+   "LINKER:--wrap=_Z9PauseTimeh"
+   "LINKER:--wrap=_Z9SoundStopj"
+   "LINKER:--wrap=_Z16FadeOutNextFramev")
++foreach(symbol IN ITEMS
++    _Z8FileOpenPcjhS_ _Z9FileClosej _Z8FileReadjPvjPj
++    _Z9FileWritejPKvjPj _Z10FileDeletePKc _Z11FileGetSizej
++    _Z18LoadDataFromBufferPvRPciPKc malloc free
++    _ZN7fileman11OpenBackendERKNS_11OpenRequestE)
++  target_link_options(p710_native_save_header_tests PRIVATE "LINKER:--wrap=${symbol}")
++endforeach()
++add_test(NAME save.embedded_matrix COMMAND p710_native_save_header_tests --embedded)
+ add_test(NAME save.soldiers_matrix COMMAND p710_native_save_header_tests --soldiers)
+ add_test(NAME save.profiles_matrix COMMAND p710_native_save_header_tests --profiles)
+ add_test(NAME save.header_route_matrix COMMAND p710_native_save_header_tests --header-route)
+@@ -754,13 +762,14 @@
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_save_header_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_save_header_tests PRIVATE P710_RUST_SAVE)
+-  foreach(symbol IN ITEMS soldier_slot soldier_keys profile_count profile_action header_route quick_load slot hint navigate shortcut turn layout select filename header version field read elements
++  foreach(symbol IN ITEMS embedded_step soldier_slot soldier_keys profile_count profile_action header_route quick_load slot hint navigate shortcut turn layout select filename header version field read elements
+       history_encode history_decode finance_encode finance_decode
+       history_page finance_page ledger_count ledger_last
+       finance_scan finance_sum finance_debits posting cash_pack cash_unpack
+       dossier_encode dossier_decode dossier_unread)
+     target_link_options(p710_native_save_header_tests PRIVATE "LINKER:--wrap=ja2_save_${symbol}")
+   endforeach()
++  add_test(NAME save.embedded_dispatch COMMAND p710_native_save_header_tests --embedded-dispatch)
+   add_test(NAME save.soldiers_dispatch COMMAND p710_native_save_header_tests --soldiers-dispatch)
+   add_test(NAME save.profiles_dispatch COMMAND p710_native_save_header_tests --profiles-dispatch)
+   add_test(NAME save.header_route_dispatch COMMAND p710_native_save_header_tests --header-route-dispatch)
+diff --git a/tests/native-core/native_save_header_tests.cpp b/tests/native-core/native_save_header_tests.cpp
+--- a/tests/native-core/native_save_header_tests.cpp
++++ b/tests/native-core/native_save_header_tests.cpp
+@@ -1,6 +1,7 @@
+ 
+ 
+ #include "FileMan.h"
++#include "FileManBackend.h"
+ #include "types.h"
+ #include "history.h"
+ #include "finances.h"
+@@ -400,6 +401,305 @@
+ }
+ #endif
+ 
++namespace embedded {
++constexpr unsigned size = 19;
++char name[] = "saves/block", output[] = "saves/stream";
++enum class Fault : UINT32 {
++    None, Missing, Open, Empty, Header, Memory, Read, Write, Delete, FalseRead, FalseWrite, SizeThrow,
++    ReadThrow, WriteThrow, CloseThrow, BothThrow, ShortClose, ExtraRead, ExtraWrite, ExtraHeader, Invalidated
++};
++struct Probe {
++    Fault fault;
++    bool active, load, armed;
++    HWFILE stream, file;
++    unsigned opens, closes, reads, writes, allocated, freed;
++    void* buffer;
++    bool closedWithBuffer;
++};
++Probe p;
++struct StreamError {};
++struct Backend {
++    bool opening;
++    unsigned failAt, writes, closes, adapterCloses;
++};
++Backend backend;
++std::size_t streamWrite(void*, const void*, UINT32 n) {
++    if (++backend.writes == backend.failAt) throw StreamError{};
++    return n;
++}
++void streamClose(void*) {
++    ++backend.closes;
++    throw Fault::CloseThrow;
++}
++fileman::BackendFile openStream(const fileman::OpenRequest& r) {
++    check(r.write && r.filename == output, "backend stream open");
++    static constexpr fileman::Operations ops{streamClose, nullptr,
++        [](void*, bool) { return std::uint64_t{0}; }, nullptr, nullptr, streamWrite, nullptr};
++    return {&backend, &ops};
++}
++extern "C" {
++HWFILE __real__Z8FileOpenPcjhS_(STR, UINT32, BOOLEAN, STR);
++void __real__Z9FileClosej(HWFILE);
++UINT32 __real__Z11FileGetSizej(HWFILE);
++BOOLEAN __real__Z8FileReadjPvjPj(HWFILE, PTR, UINT32, UINT32*);
++BOOLEAN __real__Z9FileWritejPKvjPj(HWFILE, const void*, UINT32, UINT32*);
++BOOLEAN __real__Z10FileDeletePKc(const char*);
++BOOLEAN __real__Z18LoadDataFromBufferPvRPciPKc(PTR, CHAR8*&, INT32, const CHAR8*);
++void* __real_malloc(std::size_t) noexcept;
++void __real_free(void*) noexcept;
++HWFILE __wrap__Z8FileOpenPcjhS_(STR path, UINT32 mode, BOOLEAN remove, STR profile) {
++    if (!p.active || path != name) return __real__Z8FileOpenPcjhS_(path, mode, remove, profile);
++    ++p.opens;
++    if (p.fault == Fault::Open) return 0;
++    p.file = __real__Z8FileOpenPcjhS_(path, mode, remove, profile);
++    return p.file;
++}
++void __wrap__Z9FileClosej(HWFILE file) {
++    if (p.active && file == p.stream) ++backend.adapterCloses;
++    if (!p.active || file != p.file) return __real__Z9FileClosej(file);
++    p.closedWithBuffer = p.buffer != nullptr;
++    ++p.closes;
++    __real__Z9FileClosej(file);
++    if (p.fault == Fault::CloseThrow || p.fault == Fault::BothThrow || p.fault == Fault::ShortClose)
++        throw Fault::CloseThrow;
++}
++UINT32 __wrap__Z11FileGetSizej(HWFILE file) {
++    if (p.active && file == p.file && p.fault == Fault::SizeThrow) throw p.fault;
++    return __real__Z11FileGetSizej(file);
++}
++BOOLEAN __wrap__Z10FileDeletePKc(const char* path) {
++    if (p.active && path == name && p.fault == Fault::Delete) return FALSE;
++    return __real__Z10FileDeletePKc(path);
++}
++BOOLEAN __wrap__Z8FileReadjPvjPj(HWFILE file, PTR dst, UINT32 n, UINT32* count) {
++    if (!p.active || file != p.file) return __real__Z8FileReadjPvjPj(file, dst, n, count);
++    ++p.reads;
++    if (p.fault == Fault::Invalidated) { __real__Z9FileClosej(file); throw p.fault; }
++    if (p.fault == Fault::ReadThrow || p.fault == Fault::BothThrow) throw p.fault;
++    const auto rc = __real__Z8FileReadjPvjPj(file, dst, n - (p.fault == Fault::Read), count);
++    if (p.fault == Fault::ExtraRead) ++*count;
++    return p.fault == Fault::FalseRead ? FALSE : rc;
++}
++BOOLEAN __wrap__Z9FileWritejPKvjPj(HWFILE file, const void* src, UINT32 n, UINT32* count) {
++    if (!p.active || file != (p.load ? p.file : p.stream)) return __real__Z9FileWritejPKvjPj(file, src, n, count);
++    const bool header = !p.load && p.writes == 0;
++    ++p.writes;
++    if (p.load && p.fault == Fault::Invalidated) { __real__Z9FileClosej(file); throw p.fault; }
++    if (!header && (p.fault == Fault::WriteThrow || p.fault == Fault::BothThrow)) throw p.fault;
++    const bool shortWrite = p.fault == (header ? Fault::Header : Fault::Write) || (!header && p.fault == Fault::ShortClose);
++    const auto rc = __real__Z9FileWritejPKvjPj(file, src, n - shortWrite, count);
++    if (p.fault == (header ? Fault::ExtraHeader : Fault::ExtraWrite)) ++*count;
++    p.armed = header && n == 4 && *count == 4;
++    return p.fault == Fault::FalseWrite ? FALSE : rc;
++}
++BOOLEAN __wrap__Z18LoadDataFromBufferPvRPciPKc(PTR dst, CHAR8*& ptr, INT32 n, const CHAR8* label) {
++    const auto rc = __real__Z18LoadDataFromBufferPvRPciPKc(dst, ptr, n, label);
++    if (p.active && p.load && n == 4 && rc) p.armed = true;
++    return rc;
++}
++void* __wrap_malloc(std::size_t n) noexcept {
++    if (!p.active || !p.armed || n != size) return __real_malloc(n);
++    p.armed = false;
++    ++p.allocated;
++    p.buffer = p.fault == Fault::Memory ? nullptr : __real_malloc(n);
++    return p.buffer;
++}
++void __wrap_free(void* addr) noexcept {
++    if (p.active && addr && p.buffer == addr) { p.buffer = nullptr; ++p.freed; }
++    __real_free(addr);
++}
++}
++
++#ifdef P710_RUST_SAVE
++struct Call { UINT8 event; UINT32 bytes, count, step; };
++std::array<Call,4> expected;
++unsigned calls, total;
++bool substitute;
++UINT32 replacement;
++void plan(bool load, Fault fault) {
++    using F = Fault;
++    total = calls = 0;
++    const bool shortWrite = fault == F::Write || fault == F::ShortClose;
++    const auto put = size - shortWrite + (fault == F::ExtraWrite);
++    if (load) {
++        if (fault == F::Delete || fault == F::Open || fault == F::Header) return;
++        const bool empty = fault == F::Empty;
++        expected[total++] = {2, empty ? 0u : size, 0, empty ? 4u : 2u};
++        if (empty || fault == F::Memory || fault == F::Read) return;
++    } else {
++        if (fault == F::Missing || fault == F::Open) {
++            expected[total++] = {1, 0, 4, 4};
++            return;
++        }
++        if (fault == F::SizeThrow) return;
++        const bool empty = fault == F::Empty;
++        expected[total++] = {0, empty ? 0u : size, 0, empty ? 0u : 1u};
++        if (empty) return;
++        const auto prefix = 4u - (fault == F::Header) + (fault == F::ExtraHeader);
++        expected[total++] = {1, size, prefix, prefix == 4 ? 2u : 0u};
++        if (prefix != 4 || fault == F::Memory || fault == F::ReadThrow ||
++            fault == F::BothThrow || fault == F::Invalidated) return;
++        const auto got = size - (fault == F::Read) + (fault == F::ExtraRead);
++        expected[total++] = {3, size, got, got == size ? 3u : 0u};
++        if (got != size) return;
++    }
++    if (fault != F::WriteThrow && fault != F::BothThrow && fault != F::Invalidated)
++        expected[total++] = {4, size, put, put == size ? 4u : 0u};
++}
++extern "C" UINT32 __real_ja2_save_embedded_step(UINT8,UINT32,UINT32);
++extern "C" UINT32 __wrap_ja2_save_embedded_step(UINT8 event, UINT32 bytes, UINT32 count) {
++    const auto result = __real_ja2_save_embedded_step(event, bytes, count);
++    if (!p.active) return result;
++    if (calls >= total) throw std::runtime_error("unexpected embedded call");
++    const auto& want = expected[calls++];
++    if (event != want.event || bytes != want.bytes || count != want.count || result != want.step)
++        throw std::runtime_error("embedded step input or reply");
++    return substitute ? replacement : result;
++}
++#endif
++
++void run(bool load, Fault fault) {
++#ifdef P710_RUST_SAVE
++    plan(load, fault);
++#endif
++    std::array<CHAR8, 4 + size> input{};
++    const UINT32 bytes = fault == Fault::Empty ? 0u : size;
++    std::memcpy(input.data(), &bytes, 4);
++    for (unsigned i = 0; i < size; ++i) input[4 + i] = CHAR8(29 * i);
++    FileDelete(name);
++    FileDelete(output);
++    if (fault != Fault::Missing) {
++        const auto src = FileOpen(name, FILE_ACCESS_WRITE | FILE_CREATE_ALWAYS, FALSE);
++        UINT32 put = 0;
++        check(src && FileWrite(src, input.data()+4, load ? 1 : bytes, &put) && put == (load ? 1 : bytes),
++              "fixture write");
++        FileClose(src);
++    }
++    p = {};
++    p.load = load;
++    p.fault = fault;
++    if (!load) {
++        p.stream = FileOpen(output, FILE_ACCESS_WRITE | FILE_CREATE_ALWAYS, FALSE);
++        check(p.stream, "open stream");
++    }
++    const auto length = fault == Fault::Header ? 3u : 4 + bytes - (fault == Fault::Read);
++    gpLoadBufferStart = input.data();
++    giLoadBufferSize = static_cast<INT32>(length);
++    gfBufferLoadFailed = FALSE;
++    CHAR8* cursor = input.data();
++    int result = -1;
++    p.active = true;
++    try {
++        result = load ? LoadFilesFromSavedGame(name, &cursor) : SaveFilesToSavedGame(name, p.stream);
++    } catch (Fault value) {
++        if (value != fault && !(value == Fault::CloseThrow && fault == Fault::ShortClose)) throw;
++    }
++    p.active = false;
++    const bool live = p.file && FileGetPos(p.file) >= 0;
++    const bool pending = p.buffer != nullptr;
++    if (live) FileClose(p.file);
++    if (p.buffer) std::free(p.buffer);
++    if (p.stream) {
++        check(FileGetPos(p.stream) >= 0, "caller owns stream");
++        FileClose(p.stream);
++    }
++    const auto consumed = cursor - input.data();
++    const bool failed = gfBufferLoadFailed;
++    gpLoadBufferStart = nullptr;
++    giLoadBufferSize = 0;
++    gfBufferLoadFailed = FALSE;
++    auto* path = load ? name : output;
++    const auto file = FileExists(path) ? FileOpen(path, FILE_ACCESS_READ | FILE_OPEN_EXISTING, FALSE) : 0;
++    const auto written = file ? FileGetSize(file) : 0;
++    std::array<CHAR8, 4 + size> found{};
++    if (file) {
++        UINT32 got = 0;
++        check(written <= found.size() && FileRead(file, found.data(), written, &got) && got == written,
++              "fixture read");
++        FileClose(file);
++    }
++    using F = Fault;
++    const bool throws = fault == F::Invalidated || fault == F::CloseThrow || fault == F::WriteThrow ||
++                        fault == F::BothThrow || (load ? fault == F::ShortClose :
++                        fault == F::SizeThrow || fault == F::ReadThrow);
++    const bool error = fault == F::Header || fault == F::Memory || fault == F::Read ||
++                       fault == F::Write || fault == F::ExtraWrite || (load ?
++                       fault == F::Open || fault == F::Delete : fault == F::Empty ||
++                       fault == F::ShortClose || fault == F::ExtraHeader || fault == F::ExtraRead);
++    check(result == (throws ? -1 : int(!error)), "embedded result or exception");
++    const bool noPrefix = !load || fault == F::Delete || fault == F::Open || fault == F::Header;
++    const bool prefixOnly = fault == F::Read || fault == F::Empty || fault == F::Memory;
++    check(consumed == (noPrefix ? 0 : prefixOnly ? 4 : 4 + size) &&
++          failed == (load && (fault == F::Header || fault == F::Read)), "embedded cursor and failure");
++    check(!pending && !live && p.closes == unsigned(p.file != 0) &&
++          p.freed + (fault == F::Memory) == p.allocated, "embedded ownership");
++    check(p.closedWithBuffer == (load && (fault == F::Write || fault == F::ExtraWrite ||
++          fault == F::ShortClose)), "embedded close order");
++    const bool shortData = fault == F::Write || fault == F::ShortClose;
++    const bool skipped = fault == F::Invalidated || fault == F::WriteThrow || fault == F::BothThrow;
++    const bool absent = fault == F::Missing || fault == F::Open;
++    unsigned lengthOut;
++    if (load) {
++        lengthOut = fault == F::Delete ? 1 : noPrefix || prefixOnly || skipped ? 0 : size - shortData;
++    } else {
++        if (absent) input[0] = 0;
++        const bool noBody = absent || skipped || fault == F::Memory || fault == F::Read ||
++                            fault == F::ReadThrow || fault == F::ExtraHeader || fault == F::ExtraRead;
++        lengthOut = fault == F::Empty || fault == F::SizeThrow ? 0 :
++                    fault == F::Header ? 3 : noBody ? 4 : 4 + size - shortData;
++    }
++    check(bool(file) == !(load && fault == F::Open) && written == lengthOut &&
++          !std::memcmp(found.data(), input.data() + (load ? 4 : 0), written), "embedded file contents");
++#ifdef P710_RUST_SAVE
++    if (calls != total) throw std::runtime_error("missing embedded call");
++#endif
++    record32(load); record32(UINT32(fault)); record32(result); record32(consumed); record32(failed);
++    record32(p.opens); record32(p.reads); record32(p.writes); record32(p.allocated); record32(p.freed);
++    record32(p.closedWithBuffer); record32(p.closes); record32(live); record32(pending); record32(file != 0); record32(written);
++    for (auto c : found) record32(UINT8(c));
++}
++// Unlike a throw in the FileWrite wrapper, a backend fault invalidates the
++// caller's handle. FileMan must preserve the transfer error over a close error.
++void backendFailures() {
++    for (unsigned failAt : {1u, 2u}) {
++        run(false, Fault::None);
++        p = {};
++        backend = {true, failAt, 0, 0, 0};
++        p.stream = FileOpen(output, FILE_ACCESS_WRITE | FILE_CREATE_ALWAYS, FALSE);
++        backend.opening = false;
++        check(p.stream, "backend stream handle");
++#ifdef P710_RUST_SAVE
++        plan(false, Fault::WriteThrow);
++        if (failAt == 1) total = 1;
++#endif
++        bool caught = false;
++        p.active = true;
++        try { SaveFilesToSavedGame(name, p.stream); }
++        catch (const StreamError&) { caught = true; }
++        p.active = false;
++        check(caught && backend.writes == failAt && backend.closes == 1 &&
++              backend.adapterCloses == 0 && FileGetPos(p.stream) == -1, "backend exception and invalidation");
++        check(p.file && p.closes == 1 && FileGetPos(p.file) == -1 && !p.buffer &&
++              p.allocated == failAt - 1 && p.freed == p.allocated, "backend source and buffer released");
++#ifdef P710_RUST_SAVE
++        if (calls != total) throw std::runtime_error("unexpected step after backend fault");
++#endif
++        run(false, Fault::None);
++    }
++}
++}
++void embeddedMatrix() {
++    using F = embedded::Fault;
++    for (bool load : {false,true}) {
++        for (auto fault : {F::Missing,F::Open,F::Empty,F::Header,F::Memory,F::Read,F::Write,F::Delete,
++                           F::FalseRead,F::FalseWrite,F::SizeThrow,F::ReadThrow,F::WriteThrow,F::CloseThrow,
++                           F::BothThrow,F::ShortClose,F::ExtraRead,F::ExtraWrite,F::ExtraHeader,F::Invalidated}) {
++            embedded::run(load,fault);
++            embedded::run(load,F::None);
++        }
++    }
++}
++
+ using SoldierBytes = std::vector<CHAR8>;
+ constexpr UINT16 savedSlot = 257, createdSlot = 258;
+ using Ring = std::array<KEY_ON_RING, NUM_KEYS>;
+@@ -3415,6 +3715,28 @@
+             if (!recording) std::cout << "PASS: " << checks << " soldier checks\n";
+             return std::cout ? 0 : 1;
+         }
++#ifdef P710_RUST_SAVE
++        if (argc == 2 && !std::strcmp(argv[1], "--embedded-dispatch")) {
++            for (UINT32 step : {0u, 1u, 2u, 3u, 4u, UINT32_MAX}) {
++                embedded::replacement = step;
++                embedded::substitute = true;
++                embeddedMatrix();
++                embedded::substitute = false;
++                embeddedMatrix();
++            }
++            cleanup();
++            std::cout << "PASS: embedded step substitutions with clean follow-ups\n";
++            return std::cout ? 0 : 1;
++        }
++#endif
++        recording = argc == 2 && !std::strcmp(argv[1], "--embedded-record");
++        if (recording || (argc == 2 && !std::strcmp(argv[1], "--embedded"))) {
++            embeddedMatrix();
++            if (!recording) embedded::backendFailures();
++            cleanup();
++            if (!recording) std::cout << "PASS: " << checks << " embedded checks\n";
++            return std::cout ? 0 : 1;
++        }
+         if (argc != 1) {
+ #ifdef P710_RUST_SAVE
+             if (argc == 2 && !std::strcmp(argv[1], "--hints-dispatch")) {
+@@ -3682,3 +4004,12 @@
+         return 1;
+     }
+ }
++
++// Use the original C++ calling convention for the backend result.
++fileman::BackendFile realBackend(const fileman::OpenRequest&)
++    asm("__real__ZN7fileman11OpenBackendERKNS_11OpenRequestE");
++fileman::BackendFile wrapBackend(const fileman::OpenRequest&)
++    asm("__wrap__ZN7fileman11OpenBackendERKNS_11OpenRequestE");
++fileman::BackendFile wrapBackend(const fileman::OpenRequest& request) {
++    return embedded::backend.opening ? embedded::openStream(request) : realBackend(request);
++}

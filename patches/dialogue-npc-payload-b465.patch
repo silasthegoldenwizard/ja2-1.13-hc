@@ -1,0 +1,220 @@
+diff --git a/Tactical/faces.h b/Tactical/faces.h
+--- a/Tactical/faces.h
++++ b/Tactical/faces.h
+@@ -192,6 +192,10 @@
+ 	BOOLEAN		bOldStealthMode;
+ 	INT8			bOldOppCnt;
+ 
++	// FACE_PCTRIGGER_NPC can coexist with a prebattle group in uiUserData1/2.
++	UINT8           ubTriggerNPC;
++	UINT8           ubTriggerRecord;
++
+ 	AudioGapList		GapList;	
+ 
+ } FACETYPE;
+diff --git a/Tactical/Dialogue Control.cpp b/Tactical/Dialogue Control.cpp
+--- a/Tactical/Dialogue Control.cpp
++++ b/Tactical/Dialogue Control.cpp
+@@ -696,7 +696,7 @@
+ 				// Decrement refrence count...
+ 				giNPCReferenceCount--;
+ 
+-				TriggerNPCRecord( (UINT8)gpCurrentTalkingFace->uiUserData1, (UINT8)gpCurrentTalkingFace->uiUserData2 );
++				TriggerNPCRecord( gpCurrentTalkingFace->ubTriggerNPC, gpCurrentTalkingFace->ubTriggerRecord );
+ 				//Reset flag!
+ 				gpCurrentTalkingFace->uiFlags &= (~FACE_PCTRIGGER_NPC );
+ 			}
+@@ -1039,9 +1039,9 @@
+                  !(gpCurrentTalkingFace->uiFlags & FACE_PCTRIGGER_NPC))) )
+ 			{
+ 				// Setup face with data!
+-				gpCurrentTalkingFace->uiFlags				|= FACE_PCTRIGGER_NPC;
+-				gpCurrentTalkingFace->uiUserData1		= QItem.uiSpecialEventData;
+-				gpCurrentTalkingFace->uiUserData2		= QItem.uiSpecialEventData2;
++				gpCurrentTalkingFace->uiFlags |= FACE_PCTRIGGER_NPC;
++				gpCurrentTalkingFace->ubTriggerNPC = static_cast<UINT8>(QItem.uiSpecialEventData);
++				gpCurrentTalkingFace->ubTriggerRecord = static_cast<UINT8>(QItem.uiSpecialEventData2);
+ 			}
+ 
+ 		}
+@@ -2632,7 +2632,7 @@
+ 		if ( DialogueDataFileExistsForProfile( ubCharacterNum, 0, FALSE, &pFilename ) )
+ 		{
+ 			const BOOLEAN readOk = LoadEncryptedDataFromFile( pFilename, zDialogueText, usQuoteNum * iDataSize, iDataSize );
+-			if(zDialogueText[0] == 0)
++			if(!readOk || zDialogueText[0] == 0)
+ 			{
+ 				swprintf( zDialogueText, L"I have no text in the EDT file ( %d ) %S", usQuoteNum, pFilename );
+ 
+diff --git a/tests/native-core/native_npc_dialogue_chain_tests.cpp b/tests/native-core/native_npc_dialogue_chain_tests.cpp
+--- a/tests/native-core/native_npc_dialogue_chain_tests.cpp
++++ b/tests/native-core/native_npc_dialogue_chain_tests.cpp
+@@ -4,6 +4,7 @@
+ #include "Overhead.h"
+ #include "Soldier Profile.h"
+ #include "opplist.h"
++#include "Strategic Movement.h"
+ 
+ #include <cstdlib>
+ #include <iostream>
+@@ -45,9 +46,14 @@
+ 
+ // Exercise the queue and face completion, not a second implementation of them.
+ extern FACETYPE* gpCurrentTalkingFace;
++extern CHAR16 gzQuoteStr[];
+ namespace {
+-unsigned reads, deliveries;
++unsigned reads, deliveries, battles;
++GROUP battleGroup{};
+ BOOLEAN exists, readable;
++bool stale;
++UINT8 expectedNpc, expectedRecord;
++int expectedRefs;
+ }
+ 
+ extern "C" BOOLEAN __wrap__Z10FileExistsPKc(const char*) { return exists; }
+@@ -55,45 +61,85 @@
+ {
+ 	++reads;
+ 	expect(bytes && offset == 64 * bytes, "requested the response record");
+-	text[0] = 0;
++	if (stale) expect(!readable && text[0] == L'!', "failed read preserved old text");
++	else text[0] = 0;
+ 	return readable;
+ }
++extern "C" void __wrap__Z21LuaHandleReplaceQuoteht(UINT8, UINT16)
++{
++	expect(false, "empty or unreadable quote reached speech replacement");
++}
+ extern "C" void __wrap__Z16TriggerNPCRecordhh(UINT8 npc, UINT8 record)
+ {
+-	expect(npc == MIGUEL && record == 6 && giNPCReferenceCount == 1, "only the response reference was consumed");
++	expect(npc == expectedNpc && record == expectedRecord && giNPCReferenceCount == expectedRefs,
++	       "delivered the correct trigger and consumed only its reference");
+ 	++deliveries;
+ }
++extern "C" void __wrap__Z22InitPreBattleInterfaceP5GROUPh(GROUP* group, BOOLEAN persistent)
++{
++	expect(group == &battleGroup && persistent && deliveries == 1, "prebattle follows the NPC with its original payload");
++	++battles;
++}
+ 
+ namespace {
+-void response(SOLDIERTYPE& speaker, BOOLEAN present, BOOLEAN success, bool frozen, bool talking, bool pending)
+-{
+-	resetDialogue();
+-	giNPCReferenceCount = 1; // prior TURN_UI_OFF, not owned by the reply
+-	reads = deliveries = 0;
++enum class Conflict { None, Talking, Pending, Battle, Stale, Ordinary };
++void response(SOLDIERTYPE& speaker, BOOLEAN present, BOOLEAN success, bool frozen, Conflict conflict)
++{
++	resetDialogue();
++	const bool pending = conflict == Conflict::Pending;
++	const bool talking = conflict == Conflict::Talking;
++	const bool battle = conflict == Conflict::Battle;
++	const bool ordinary = conflict == Conflict::Ordinary;
++	stale = conflict == Conflict::Stale;
++	giNPCReferenceCount = 1 + pending; // TURN_UI_OFF and any previous NPC trigger
++	reads = deliveries = battles = 0;
+ 	exists = present;
+ 	readable = success;
++	gzQuoteStr[0] = L'!';
++	gzQuoteStr[1] = 0;
+ 	speaker.usSkillCooldown[SOLDIER_COOLDOWN_CRYO] = frozen;
+ 	auto& face = gFacesData[1];
+ 	face.fTalking = talking;
+-	face.uiFlags = pending ? FACE_PCTRIGGER_NPC : 0;
+-	face.uiUserData1 = face.uiUserData2 = 42;
+-	expect(CharacterDialogueWithSpecialEvent(speaker.ubProfile, 64, 1, DIALOGUE_TACTICAL_UI, TRUE, FALSE,
+-	       DIALOGUE_SPECIAL_EVENT_PCTRIGGERNPC, MIGUEL, 6) && giNPCReferenceCount == 2, "queued the response");
++	face.uiFlags = pending ? FACE_PCTRIGGER_NPC : battle ? FACE_TRIGGER_PREBATTLE_INT : 0;
++	face.ubTriggerNPC = 42;
++	face.ubTriggerRecord = 17;
++	GROUP* const savedGroups = gpGroupList;
++	if (battle) {
++		battleGroup.ubGroupID = 19;
++		gpGroupList = &battleGroup;
++	}
++	const DialogueEventData payload1 = battle ? battleGroup.ubGroupID : 42;
++	const DialogueEventData payload2 = battle ? reinterpret_cast<DialogueEventData>(&battleGroup) : 42;
++	face.uiUserData1 = payload1;
++	face.uiUserData2 = payload2;
++	const int queuedRefs = 1 + pending + !ordinary;
++	const bool arm = !ordinary && present && success && !frozen && !talking && !pending;
++	expectedNpc = pending ? 42 : MIGUEL;
++	expectedRecord = pending ? 17 : 6;
++	expectedRefs = queuedRefs - (arm || pending);
++	const BOOLEAN accepted = ordinary ?
++		CharacterDialogue(speaker.ubProfile, 64, 1, DIALOGUE_TACTICAL_UI, TRUE, FALSE) :
++		CharacterDialogueWithSpecialEvent(speaker.ubProfile, 64, 1, DIALOGUE_TACTICAL_UI, TRUE, FALSE,
++		                                  DIALOGUE_SPECIAL_EVENT_PCTRIGGERNPC, MIGUEL, 6);
++	expect(accepted && giNPCReferenceCount == queuedRefs, "queued the response");
+ 	HandleDialogue();
+-	expect(DialogueQueueIsEmpty() && !deliveries && giNPCReferenceCount == 2, "no immediate delivery or unlock");
++	expect(DialogueQueueIsEmpty() && !deliveries && !battles && giNPCReferenceCount == queuedRefs, "no immediate delivery or unlock");
+ 	expect(reads == unsigned(present && !frozen), "honored the speech and file gates");
+-	const bool arm = present && success && !frozen && !talking && !pending;
++	expect(face.uiUserData1 == payload1 && face.uiUserData2 == payload2, "preserved unrelated face data");
+ 	expect(gpCurrentTalkingFace == &face && !!(face.uiFlags & FACE_PCTRIGGER_NPC) == (arm || pending), "deferred face trigger");
+-	expect(face.uiUserData1 == (arm ? MIGUEL : 42) && face.uiUserData2 == (arm ? 6 : 42), "preserved unrelated face data");
+-	if (arm) {
++	expect(face.ubTriggerNPC == (arm ? MIGUEL : 42) && face.ubTriggerRecord == (arm ? 6 : 17), "dedicated NPC data");
++	if (talking) {
+ 		HandleDialogue();
+-		expect(deliveries == 1 && !gpCurrentTalkingFace && !(face.uiFlags & FACE_PCTRIGGER_NPC), "delivered once and cleared");
+-		HandleDialogue();
+-		expect(deliveries == 1 && giNPCReferenceCount == 1, "no repeat on idle frame");
+-	}
+-	gpCurrentTalkingFace = nullptr;
+-	face.fTalking = FALSE;
+-	face.uiFlags = 0;
++		expect(gpCurrentTalkingFace == &face && !deliveries && giNPCReferenceCount == queuedRefs, "wait for active speech");
++		face.fTalking = FALSE; // speech stops; only HandleDialogue may release the face
++	}
++	HandleDialogue();
++	expect(!gpCurrentTalkingFace && !(face.uiFlags & (FACE_PCTRIGGER_NPC | FACE_TRIGGER_PREBATTLE_INT)), "normal face completion");
++	expect(deliveries == unsigned(arm || pending) && battles == unsigned(battle), "deliver armed events once");
++	HandleDialogue();
++	expect(deliveries == unsigned(arm || pending) && battles == unsigned(battle) && giNPCReferenceCount == expectedRefs,
++	       "no repeat or blanket release of unserved references");
++	gpGroupList = savedGroups;
+ 	speaker.usSkillCooldown[SOLDIER_COOLDOWN_CRYO] = 0;
+ }
+ }
+@@ -151,13 +197,16 @@
+ 	       "a missing NPC leaves the dialogue queue unchanged");
+ 
+ 	resetDialogue();
+-	response(second, TRUE, TRUE, false, false, false);
+-	response(second, TRUE, FALSE, false, false, false);
+-	response(second, FALSE, TRUE, false, false, false);
+-	response(second, TRUE, TRUE, true, false, false);
+-	response(second, TRUE, TRUE, false, true, false);
+-	response(second, TRUE, TRUE, false, false, true);
+-	response(second, TRUE, TRUE, false, false, false);
++	response(second, TRUE, TRUE, false, Conflict::Battle);
++	response(second, TRUE, TRUE, false, Conflict::None);
++	response(second, TRUE, FALSE, false, Conflict::None);
++	response(second, TRUE, FALSE, false, Conflict::Stale);
++	response(second, FALSE, TRUE, false, Conflict::None);
++	response(second, TRUE, TRUE, true, Conflict::None);
++	response(second, TRUE, TRUE, false, Conflict::Talking);
++	response(second, TRUE, TRUE, false, Conflict::Pending);
++	response(second, TRUE, TRUE, false, Conflict::Ordinary);
++	response(second, TRUE, TRUE, false, Conflict::None);
+ 	resetDialogue();
+ 	std::cout << checks << " NPC dialogue-chain assertions passed\n";
+ 	return 0;
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -2128,7 +2128,8 @@
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ target_link_options(p710_native_npc_dialogue_chain_tests PRIVATE
+   "-Wl,--wrap=_Z10FileExistsPKc" "-Wl,--wrap=_Z25LoadEncryptedDataFromFilePcPwjj"
+-  "-Wl,--wrap=_Z16TriggerNPCRecordhh")
++  "-Wl,--wrap=_Z16TriggerNPCRecordhh" "-Wl,--wrap=_Z22InitPreBattleInterfaceP5GROUPh"
++  "-Wl,--wrap=_Z21LuaHandleReplaceQuoteht")
+ add_test(NAME dialogue.original_npc_dialogue_chain
+   COMMAND p710_native_npc_dialogue_chain_tests)
+ add_test(NAME runtime.original_division_guards

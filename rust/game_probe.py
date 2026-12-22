@@ -278,7 +278,10 @@ def observer_link(run, build, temporary, *, adapters=None, counted=False, mail=F
     wrappers = OBSERVERS
     loop_guards = ("_ZN3sgp35DispatchQueuedNativeGameMouseEventsEh", "_ZN3sgp21NativeInputTerminatedEv")
     if counted:
-        wrappers += loop_guards
+        wrappers += loop_guards + ("_Z8FileOpenPcjhS_", "_Z9FileClosej",
+                                   "_Z46LoadCurrentSectorsInformationFromTempItemsFilev",
+                                   "_Z41InitExitGameDialogBecauseFileHackDetectedv",
+                                   "_Z32SetRelativeStartAndEndPercentagehttPw", "_Z6InitAIv", "_Z13PostSchedulesv")
     if fade:
         flags.append("-DJA2_TEST_FADE")
         wrappers += ("smk_open_memory", "smk_info_all", "smk_get_video", "smk_close", "_Z9SoundStopj")

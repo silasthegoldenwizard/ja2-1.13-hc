@@ -1,0 +1,287 @@
+diff --git a/Strategic/Scheduling.cpp b/Strategic/Scheduling.cpp
+--- a/Strategic/Scheduling.cpp
++++ b/Strategic/Scheduling.cpp
+@@ -394,7 +394,6 @@
+ 	SCHEDULENODE* pLoadedTail = NULL;
+ 	SCHEDULENODE temp;
+ 	UINT8 ubNum;
+-	UINT32 ubRealNum;
+ 
+ 	auto ReleaseLoadedSchedules = [](SCHEDULENODE*& pHead)
+ 	{
+@@ -417,11 +416,13 @@
+ 		return(FALSE);
+ 	}
+ 
+-	//Hack problem with schedules getting misaligned.
++	// The retry flag extends the byte count by one full range.
++	const UINT32 nativeCount = gfSchedulesHosed ? ubNum + 256 : ubNum;
+ #ifdef P710_RUST_SAVE
+-	ubRealNum = ja2_save_schedule_load(ubNum, gfSchedulesHosed);
++	const auto count = ja2_save_schedule_load(ubNum, gfSchedulesHosed);
++	const UINT32 ubRealNum = count == nativeCount ? count : nativeCount;
+ #else
+-	ubRealNum = gfSchedulesHosed ? ubNum + 256 : ubNum;
++	const UINT32 ubRealNum = nativeCount;
+ #endif
+ 	if (!LoadBufferContainsElements(*ppBuffer, ubRealNum, sizeof(SCHEDULENODE), 0,
+ 		"Schedule Nodes"))
+@@ -429,21 +430,14 @@
+ 		return(FALSE);
+ 	}
+ 
+-	for (UINT32 uiIndex = 0; uiIndex < ubRealNum; ++uiIndex)
++	UINT32 staged = 0;
++	for (; staged < ubRealNum; ++staged)
+ 	{
+ 		if ( !LoadDataFromBuffer(&temp, *ppBuffer, sizeof(SCHEDULENODE), "Schedule Node") )
+-		{
+-			ReleaseLoadedSchedules(pLoadedHead);
+-			return(FALSE);
+-		}
++			break;
+ 
+ 		SCHEDULENODE* pSchedule = (SCHEDULENODE*)MemAlloc(sizeof(SCHEDULENODE));
+-		if (!pSchedule)
+-		{
+-			gfBufferLoadFailed = TRUE;
+-			ReleaseLoadedSchedules(pLoadedHead);
+-			return(FALSE);
+-		}
++		if (!pSchedule) break;
+ 		memcpy(pSchedule, &temp, sizeof(SCHEDULENODE));
+ 		pSchedule->next = NULL;
+ 		if (pLoadedTail)
+@@ -453,9 +447,23 @@
+ 		pLoadedTail = pSchedule;
+ 	}
+ 
++	// Zero is a valid next ID at the wrap boundary, not a failure code.
++	const UINT16 nativeID = staged == ubRealNum ? static_cast<UINT8>(staged + 1) : UINT16_MAX;
++#ifdef P710_RUST_SAVE
++	const auto id = ja2_save_schedule_publication(ubRealNum, staged);
++	const UINT16 nextID = id == nativeID ? id : nativeID;
++#else
++	const UINT16 nextID = nativeID;
++#endif
++	if (nextID == UINT16_MAX)
++	{
++		gfBufferLoadFailed = TRUE;
++		ReleaseLoadedSchedules(pLoadedHead);
++		return(FALSE);
++	}
+ 	DestroyAllSchedulesWithoutDestroyingEvents();
+ 	gpScheduleList = pLoadedHead;
+-	gubScheduleID = static_cast<UINT8>(ubRealNum + 1);
++	gubScheduleID = static_cast<UINT8>(nextID);
+ 	//Schedules are posted when the soldier is added...
+ 	return(TRUE);
+ }
+diff --git a/Ja2/SaveStrategicSections.inc b/Ja2/SaveStrategicSections.inc
+--- a/Ja2/SaveStrategicSections.inc
++++ b/Ja2/SaveStrategicSections.inc
+@@ -52,7 +52,7 @@
+ 			memcpy(&gMeanwhileDef[index], &gCurrentMeanwhileDef, sizeof(MEANWHILE_DEFINITION));
+ 			return true;
+ 		}
+-		if (action == Action::ReplaceSchedules) DestroyAllSchedulesWithoutDestroyingEvents();
++		// ReplaceSchedules: the reader owns the old list until its replacement is complete.
+ 		const BOOLEAN ok = reader();
+ 		if ((action == Action::ReadChecked && !ok) || gfBufferLoadFailed)
+ 		{
+diff --git a/tests/native-core/native_schedule_save_tests.cpp b/tests/native-core/native_schedule_save_tests.cpp
+--- a/tests/native-core/native_schedule_save_tests.cpp
++++ b/tests/native-core/native_schedule_save_tests.cpp
+@@ -385,9 +385,9 @@
+                 gfSchedulesHosed = gfBufferLoadFailed = 0;
+                 gubScheduleID = 0;
+                 scheduleEq(load(bytes, consumed) != 0, 1, "dispatch load result");
+-                scheduleEq(consumed, fake ? 1 : bytes.size(), "dispatch load consumed");
+-                scheduleEq(listLength(), fake ? 0 : 1, "dispatch load length");
+-                scheduleEq(gubScheduleID, fake ? 1 : 2, "dispatch next ID");
++                scheduleEq(consumed, bytes.size(), "dispatch load consumed");
++                scheduleEq(listLength(), 1, "dispatch load length");
++                scheduleEq(gubScheduleID, 2, "dispatch next ID");
+                 DestroyAllSchedulesWithoutDestroyingEvents();
+                 gfSchedulesHosed = gfBufferLoadFailed = 0;
+                 gubScheduleID = 0;
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -869,12 +869,17 @@
+   "${P710_ENGINE_ROOT}/tests/native-core/native_section_save_tests.cpp")
+ target_link_libraries(p710_native_section_save_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++target_link_options(p710_native_section_save_tests PRIVATE "LINKER:--wrap=malloc")
++add_test(NAME save.schedule_replace_matrix COMMAND p710_native_section_save_tests --schedule-replace)
+ add_test(NAME save.sections_matrix COMMAND p710_native_section_save_tests --sections)
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_section_save_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_section_save_tests PRIVATE P710_RUST_SAVE)
+   target_link_options(p710_native_section_save_tests PRIVATE
+     "LINKER:--wrap=ja2_save_section_action")
++  target_link_options(p710_native_section_save_tests PRIVATE
++    "LINKER:--wrap=ja2_save_schedule_load" "LINKER:--wrap=ja2_save_schedule_publication")
++  add_test(NAME save.schedule_replace_dispatch COMMAND p710_native_section_save_tests --schedule-replace-dispatch)
+   add_test(NAME save.sections_dispatch COMMAND p710_native_section_save_tests --sections-dispatch)
+ endif()
+ 
+diff --git a/tests/native-core/native_section_save_tests.cpp b/tests/native-core/native_section_save_tests.cpp
+--- a/tests/native-core/native_section_save_tests.cpp
++++ b/tests/native-core/native_section_save_tests.cpp
+@@ -1,3 +1,5 @@
++#include "BufferMan.h"
++#undef DebugMsg
+ #include "types.h"
+ #include "Meanwhile.h"
+ #include <cstdio>
+@@ -12,7 +14,8 @@
+ Words trace;
+ unsigned cases,step,target,mode,changeAt,replacement;
+ UINT32 guiCurrentSaveGameVersion;
+-BOOLEAN gfBufferLoadFailed;
++bool realSchedules;
++BOOLEAN readScheduleList(CHAR8** ptr);
+ MEANWHILE_DEFINITION gCurrentMeanwhileDef,gMeanwhileDef[NUM_MEANWHILES];
+ void check(bool valid,const char* why){
+     if(!valid){std::fprintf(stderr,"FAIL: section case %u: %s\n",cases,why);std::exit(1);}
+@@ -31,7 +34,6 @@
+     ++step;if(step==changeAt)guiCurrentSaveGameVersion=replacement;
+     actions.insert(actions.end(),{1,step,increment,guiCurrentSaveGameVersion});
+ }
+-void DestroyAllSchedulesWithoutDestroyingEvents(){actions.push_back(4);}
+ BOOLEAN visit(unsigned number,CHAR8** buffer,UINT32 version){
+     check(number==step && !gfBufferLoadFailed && version==guiCurrentSaveGameVersion,"reader order");
+     auto error=number==target?mode:0;
+@@ -58,7 +60,7 @@
+ auto LoadCivQuotesFromSavedGame=[](CHAR8** p){return visit(15,p,guiCurrentSaveGameVersion);};
+ auto LoadBackupNPCInfoFromSavedGame=[](CHAR8** p,UINT32 version){return visit(16,p,version);};
+ auto LoadMeanwhileDefsFromSaveGame=[](CHAR8** p){return visit(17,p,guiCurrentSaveGameVersion);};
+-auto LoadSchedulesFromSave=[](CHAR8** p){return visit(18,p,guiCurrentSaveGameVersion);};
++auto LoadSchedulesFromSave=[](CHAR8** p){if(realSchedules)return readScheduleList(p);return visit(18,p,guiCurrentSaveGameVersion);};
+ }
+ #ifdef P710_RUST_SAVE
+ #include "ja2_save.h"
+@@ -140,7 +142,122 @@
+     }
+ }
+ }
++#include "Scheduling.h"
++extern BOOLEAN gfSchedulesHosed;
++namespace {
++unsigned failAllocation;
++BOOLEAN readScheduleList(CHAR8** ptr) { return ::LoadSchedulesFromSave(ptr); }
++}
++extern "C" void* __real_malloc(size_t);
++extern "C" void* __wrap_malloc(size_t bytes) {
++    if (failAllocation && bytes == sizeof(SCHEDULENODE) && !--failAllocation) return nullptr;
++    return __real_malloc(bytes);
++}
++#ifdef P710_RUST_SAVE
++namespace {
++unsigned countCalls, publishCalls, fault;
++UINT32 planned, ready;
++}
++extern "C" decltype(ja2_save_schedule_load) __real_ja2_save_schedule_load;
++extern "C" UINT32 __wrap_ja2_save_schedule_load(UINT8 n, UINT8 retry) {
++    const auto count = __real_ja2_save_schedule_load(n, retry);
++    check(!countCalls++ && n == UINT8(planned) && retry == (planned >= 256) && count == planned,
++          "schedule count input or output");
++    return fault == 1 ? (count ? 0 : 1) : fault == 2 ? UINT32_MAX : count;
++}
++extern "C" decltype(ja2_save_schedule_publication) __real_ja2_save_schedule_publication;
++extern "C" UINT16 __wrap_ja2_save_schedule_publication(UINT32 expected, UINT32 staged) {
++    const auto id = __real_ja2_save_schedule_publication(expected, staged);
++    check(countCalls == 1 && !publishCalls++ && expected == planned && staged == ready &&
++          id == (ready == planned ? (ready + 1) % 256 : UINT16_MAX), "schedule publication arguments or result");
++    if (fault == 1) return id == UINT16_MAX ? 1 : UINT16_MAX;
++    if (fault == 2) return 256;
++    if (fault == 3) return id ^ 1;
++    return id;
++}
++#endif
++namespace {
++void replaceList(unsigned n, unsigned fail, unsigned available) {
++    static_assert(sizeof(SCHEDULENODE) == 64);
++    // Install two nodes, try a replacement, then retry with a complete list.
++    for (unsigned pass = 0; pass < 3; ++pass) {
++        const unsigned count = pass ? n : 2;
++        constexpr unsigned start = 153; // visit() consumes 1 + ... + 17 bytes
++        const unsigned full = 1 + 64 * count;
++        const unsigned size = pass == 1 ? available : full;
++        const unsigned rejectAt = pass == 1 ? fail : 0;
++        std::vector<CHAR8> bytes(start + full, 0);
++        bytes[start] = CHAR8(count);
++        for (unsigned i = 0; i < count; ++i) {
++            SCHEDULENODE node{};
++            node.usTime[0] = 1000 * pass + i;
++            node.ubScheduleID = UINT8(i + 1);
++            std::memcpy(bytes.data() + start + 1 + 64 * i, &node, 64);
++        }
++        actions.clear();
++        step = target = mode = changeAt = 0;
++        guiCurrentSaveGameVersion = 187;
++        gfBufferLoadFailed = FALSE;
++        gfSchedulesHosed = count >= 256;
++        CHAR8* cursor = gpLoadBufferStart = bytes.data();
++        giLoadBufferSize = start + size;
++        auto* const previous = gpScheduleList;
++        auto* const second = previous ? previous->next : nullptr;
++#ifdef P710_RUST_SAVE
++        countCalls = publishCalls = 0;
++        planned = count;
++        ready = rejectAt ? rejectAt - 1 : count;
++#endif
++        failAllocation = rejectAt;
++        const bool ok = isolated(cursor);
++        const unsigned used = cursor - gpLoadBufferStart - start;
++        check(!failAllocation && ok == (size == full && !rejectAt) && ok == !gfBufferLoadFailed &&
++              step == (ok ? 19u : 18u) && (!ok) == (actions.back() == 3), "schedule completion");
++        check(used == (rejectAt ? 1 + 64 * rejectAt : ok ? full : unsigned(size != 0)), "schedule cursor");
++#ifdef P710_RUST_SAVE
++        check(countCalls == (size != 0) && publishCalls == (size == full), "schedule call order");
++#endif
++        if (!ok) check(previous && gpScheduleList == previous && second && previous->next == second,
++                       "schedule owner changed on failure");
++        unsigned seen = 0;
++        for (auto* node = gpScheduleList; node; node = node->next) {
++            check(seen < (ok ? count : 2) && node->usTime[0] == (ok ? 1000 * pass : 0) + seen &&
++                  node->ubScheduleID == UINT8(seen + 1), "schedule node order");
++            ++seen;
++        }
++        check(seen == (ok ? count : 2) && gubScheduleID == UINT8(seen + 1), "schedule published state");
++        if (pass == 1) emit({ok, gfBufferLoadFailed, used, step, seen, gubScheduleID});
++        gpLoadBufferStart = nullptr;
++        giLoadBufferSize = 0;
++    }
++    ::DestroyAllSchedulesWithoutDestroyingEvents();
++}
++void replacements() {
++    realSchedules = true;
++    actions.reserve(256);
++    for (unsigned n = 0; n <= 511; ++n) replaceList(n, 0, 1 + 64 * n);
++    for (unsigned n : {1u, 3u, 32u, 255u, 256u, 511u})
++        for (unsigned fail = 1; fail <= n; ++fail) replaceList(n, fail, 1 + 64 * n);
++    for (unsigned n : {0u, 1u, 3u})
++        for (unsigned size = 0; size <= 64 * n; ++size) replaceList(n, 0, size);
++    for (unsigned n : {256u, 511u})
++        for (unsigned size : {0u, 1u, 2u, 64*n - 1, 64*n}) replaceList(n, 0, size);
++}
++}
+ int main(int argc,char** argv){
++    record = argc == 2 && !std::strcmp(argv[1], "--schedule-replace-record");
++    if (record || (argc == 2 && !std::strcmp(argv[1], "--schedule-replace"))) {
++        replacements();
++        if (!record) std::puts("PASS: staged schedule replacement");
++        return std::ferror(stdout) ? 1 : 0;
++    }
++#ifdef P710_RUST_SAVE
++    if (argc == 2 && !std::strcmp(argv[1], "--schedule-replace-dispatch")) {
++        for (fault = 1; fault <= 3; ++fault) replacements();
++        std::puts("PASS: schedule replacement substitutions");
++        return 0;
++    }
++#endif
+ #ifdef P710_RUST_SAVE
+     if(argc==2 && !std::strcmp(argv[1],"--sections-dispatch")){
+         matrix();bounds();const auto reference=trace;

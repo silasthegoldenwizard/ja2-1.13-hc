@@ -1615,27 +1615,35 @@ class WholeGameTests(unittest.TestCase):
                 parity.header_functions(header)
 
     def test_size_queries_do_not_replace_utf16_writes_in_any_cycle(self):
-        pair = "save 7 2\nload 7 2\n"
+        pair = "save 7 2\nload 7 2 1 1 1\n"
         self.assertEqual(len(calls.field_cycles(pair * 3, save=True, cold=False)), 6)
-        self.assertEqual(calls.field_cycles("load 7 2\n", save=False, cold=True), [("load", 7, 2)])
+        self.assertEqual(calls.field_cycles("load 7 2 1 1 1\n", save=False, cold=True), [("load", 7, 2)])
         self.assertEqual(calls.field_cycles("", save=False, cold=False), [])
-        for data in (pair * 2, pair + "save 0 2\nload 7 2\n" + pair, pair * 3 + "load 7 2\n"):
+        for data in (pair * 2, pair + "save 0 2\nload 7 2 1 1 1\n" + pair, pair * 3 + "load 7 2 1 1 1\n"):
             with self.assertRaises(RuntimeError):
                 calls.field_cycles(data, save=True, cold=False)
         with self.assertRaises(RuntimeError):
-            calls.field_cycles("load 0 2\n", save=False, cold=True)
+            calls.field_cycles("load 0 2 1 1 1\n", save=False, cold=True)
 
     def test_wire_records_are_checked_in_each_save_cycle(self):
-        for rows in ("save 7 1\nload 7 2\n", "save 7 0\nload 7 0\n", "save 7 257\nload 7 257\n",
-                     "save 7 3\nload 7 2\nsave 7 1\nload 7 2\nsave 7 2\nload 7 2\n"):
+        for rows in ("save 7 1\nload 7 2 1 1 1\n", "save 7 0\nload 7 0 1 1 1\n", "save 7 257\nload 7 257 1 1 1\n",
+                     "save 7 3\nload 7 2 1 1 1\nsave 7 1\nload 7 2 1 1 1\nsave 7 2\nload 7 2 1 1 1\n"):
             with self.assertRaises(RuntimeError):
                 calls.field_cycles(rows, save=True, cold=False, sector_save=rows.count("save") == 1)
-        empty = "save 5 0\nload 5 0\n"
+        empty = "save 5 0\nload 5 0 1 1 1\n"
         self.assertEqual(len(calls.field_cycles(empty * 3, save=True, cold=False, empty_messages=True)), 6)
-        for rows in ("load 7", "load 7 0", "load 7 257"):
+        for rows in ("load 7", "load 7 0 1 1 1", "load 7 257 1 1 1"):
             with self.assertRaises(RuntimeError):
                 calls.field_cycles(rows, save=False, cold=True)
-        self.assertEqual(len(calls.field_cycles("load 7 256", save=False, cold=True)), 1)
+        self.assertEqual(len(calls.field_cycles("load 7 256 1 1 1", save=False, cold=True)), 1)
+
+    def test_embedded_prefixes_per_file_and_load(self):
+        pair = "save 5 1\nload 5 1 1 1 1\n"
+        for counts in ("", " 0 1 1", " 1 0 1", " 1 1 0", " 2 0 1", " 1 1 1 1"):
+            with self.assertRaisesRegex(RuntimeError, "Zyklus 4: Präfixe"):
+                calls.field_cycles(pair + f"save 5 1\nload 5 1{counts}\n" + pair, save=True, cold=False)
+        with self.assertRaisesRegex(RuntimeError, "Zyklus 1: Präfixe"):
+            calls.field_cycles("load 5 1 1 2 0\n", save=False, cold=True)
 
     def test_png_jpc_file_order_and_guards(self):
         for winner in png_vfs.CASES:
@@ -1867,7 +1875,7 @@ class WholeGameTests(unittest.TestCase):
         self.assertEqual(adapters["Map Screen Interface Map.cpp"], {"ja2_map_screen"})
         selection = {"ja2_map_select", "ja2_map_counts", "ja2_map_walk"}
         selection |= {"ja2_map_refresh", "ja2_map_highlight", "ja2_map_arrow_origin", "ja2_map_arrow_y", "ja2_map_arrow_row"}
-        self.assertEqual(adapters["Map Screen Interface.cpp"], selection | {"ja2_event_time_request"})
+        self.assertEqual(adapters["Map Screen Interface.cpp"], selection | {"ja2_event_time_request", "ja2_save_leave_action"})
         bar = {"ja2_map_message_bar", "ja2_map_message_target", "ja2_map_message_button"}
         bar |= {"ja2_map_time_click", "ja2_map_time_guard", "ja2_map_time_enabled", "ja2_map_time_mask", "ja2_map_time_flash"}
         self.assertEqual(adapters["Map Screen Interface Bottom.cpp"], bar | {"ja2_save_message_scroll"})
@@ -1928,17 +1936,347 @@ class WholeGameTests(unittest.TestCase):
             self.assertEqual(backends.provider(symbol), "libja2_event_ffi.a")
             self.assertIn("observed", calls.status_test(symbol))
 
+    def test_pool_status_expressions(self):
+        import shutil
+        import subprocess
+        import tempfile
+        from pathlib import Path
+
+        cxx = shutil.which("clang++-23") or shutil.which("c++")
+        self.assertIsNotNone(cxx)
+        names = (
+            "ja2_save_inventory_slots",
+            "ja2_save_pool_pages_encode",
+            "ja2_save_pool_pages_decode",
+            "ja2_save_pool_count_encode",
+            "ja2_save_pool_read_plan",
+        )
+        expressions = [calls.status_test(name) for name in names]
+        self.assertTrue(all(expressions))
+        slot_expr, encode_expr, decode_expr, count_expr, plan_expr = expressions
+
+        lo, hi = -(2**31), 2**31 - 1
+        slots = [
+            (lo, 0, 0, 40), (-1, 0, 1, 6), (0, 0, 0, 40),
+            (1, 0, 0, 40), (1, 0, 128, 6), (2, 0, 0, 77),
+            (2, 0, 1, 15), (4, 0, 255, 15), (5, 0, 0, 170),
+            (5, 0, 1, 40), (hi, 0, 0, 170), (lo, 128, 0, 170),
+            (1, 255, 128, 40), (2, 2, 2, 40), (4, 1, 0, 170),
+        ]
+        pools = [
+            (0, hi, 0, 1, 0, 0), (0, -1, -7, 1, 0, 0),
+            (1, 0, 0, 0, 0, 0), (1, 0, -1, 0, 0, 0),
+            (1, -1, 1, 0, 0, 0), (1, hi, 1, 0, 0, 0),
+            (lo, -2, 1, 0, 0, 0), (1, 0, 1, 2, 0, 0),
+            (4, 1, 2, 2, 0, 0), (-1, -2, 1, 0, 0, 0),
+            (2, 0, 1, 3, 3, 3), (3, 0, 2, 3, 2, 4),
+            (4, 0, 2, 3, 3, 6), (1, -2, 1, 3, 2, 2),
+            (-1, 0, 2, 3, 1, 2), (-2, 0, 2, 3, 0, 0),
+            (-3, 0, 2, 3, 0, 0), (-4, 0, 2, 0, 0, 0),
+            (lo, 0, 3, 0, 0, 0), (hi, 0, 1, 0, 0, 0),
+            (hi, 0, 2, 0, 0, 0), (hi, 1, hi, 0, 0, 0),
+            (hi, 0, hi, 2, 0, 0),
+        ]
+
+        def trunc_div(a, b):
+            q = abs(a) // abs(b)
+            return -q if (a < 0) != (b < 0) else q
+
+        def plan(count, last, capacity):
+            if count == 0:
+                return (1, 0, 0)
+            if capacity <= 0:
+                return (0, 0, 0)
+            pages = last + 1
+            if not lo <= pages <= hi or pages == 0:
+                return (0, 0, 0)
+            old_capacity = trunc_div(count, pages)
+            if not lo <= old_capacity <= hi:
+                return (0, 0, 0)
+            if old_capacity == capacity:
+                return (2, 0, 0) if count >= 0 else (0, 0, 0)
+            new_last = trunc_div(count, capacity) + 1
+            if not lo <= new_last <= hi:
+                return (0, 0, 0)
+            new_slots = new_last * capacity
+            if not 0 <= new_slots <= hi:
+                return (0, 0, 0)
+            return (3, new_last, new_slots)
+
+        for count in (lo, lo + 1, -257, -2, -1, 0, 1, hi - 1, hi):
+            for last in (lo, -2, -1, 0, 1, hi):
+                for capacity in (-1, 0, 1, 2, 3, hi):
+                    pools.append(
+                        (count, last, capacity, *plan(count, last, capacity))
+                    )
+
+        source = (
+            "#include <stdint.h>\n"
+            "struct Ja2SavePoolPageBytes { uint8_t bytes[36]; };\n"
+            "struct Ja2SavePoolPages { int32_t values[9]; };\n"
+            "struct Ja2SavePoolCount { uint8_t bytes[4]; };\n"
+            "struct Ja2SavePoolReadPlan {\n"
+            "  uint32_t action; int32_t count, last, slots;\n"
+            "};\n"
+            "bool slot_bad(int32_t resolution, uint8_t wide, uint8_t zoom, "
+            "uint16_t observed) { return " + slot_expr + "; }\n"
+            "bool encode_bad(Ja2SavePoolPages pages, "
+            "Ja2SavePoolPageBytes observed) { return " + encode_expr + "; }\n"
+            "bool decode_bad(Ja2SavePoolPageBytes wire, "
+            "Ja2SavePoolPages observed) { return " + decode_expr + "; }\n"
+            "bool count_bad(uint64_t size, Ja2SavePoolCount observed) "
+            "{ return " + count_expr + "; }\n"
+            "bool plan_bad(Ja2SavePoolCount wire, int32_t last, "
+            "int32_t capacity, Ja2SavePoolReadPlan observed) "
+            "{ return " + plan_expr + "; }\n"
+        )
+        source += r"""
+int32_t changed(int32_t value) {
+    return value == INT32_MAX ? value - 1 : value + 1;
+}
+int check_slot(int32_t r, uint8_t w, uint8_t z, uint16_t expected) {
+    if (slot_bad(r, w, z, expected)) return 1;
+    if (!slot_bad(r, w, z, 0) || !slot_bad(r, w, z, 65535)) return 1;
+    return 0;
+}
+int check_pages(Ja2SavePoolPages pages, Ja2SavePoolPageBytes wire) {
+    if (encode_bad(pages, wire) || decode_bad(wire, pages)) return 1;
+    for (int i = 0; i < 36; ++i) {
+        Ja2SavePoolPageBytes mutated = wire;
+        mutated.bytes[i] ^= 1U;
+        if (!encode_bad(pages, mutated)) return 1;
+    }
+    for (int i = 0; i < 9; ++i) {
+        Ja2SavePoolPages mutated = pages;
+        mutated.values[i] = changed(mutated.values[i]);
+        if (!decode_bad(wire, mutated)) return 1;
+    }
+    return 0;
+}
+int check_count(uint64_t size, Ja2SavePoolCount expected) {
+    if (count_bad(size, expected)) return 1;
+    for (int i = 0; i < 4; ++i) {
+        Ja2SavePoolCount mutated = expected;
+        mutated.bytes[i] ^= 1U;
+        if (!count_bad(size, mutated)) return 1;
+    }
+    return 0;
+}
+int check_plan(Ja2SavePoolCount wire, int32_t last, int32_t capacity,
+               Ja2SavePoolReadPlan expected) {
+    if (plan_bad(wire, last, capacity, expected)) return 1;
+    Ja2SavePoolReadPlan mutated = expected;
+    mutated.action ^= 1U;
+    if (!plan_bad(wire, last, capacity, mutated)) return 1;
+    mutated = expected;
+    mutated.count = changed(mutated.count);
+    if (!plan_bad(wire, last, capacity, mutated)) return 1;
+    mutated = expected;
+    mutated.last = changed(mutated.last);
+    if (!plan_bad(wire, last, capacity, mutated)) return 1;
+    mutated = expected;
+    mutated.slots = changed(mutated.slots);
+    if (!plan_bad(wire, last, capacity, mutated)) return 1;
+    return 0;
+}
+int main() {
+"""
+
+        def int32(n):
+            return f"static_cast<int32_t>({n}LL)"
+
+        def byte_array(data):
+            return "{{" + ",".join(str(b) for b in data) + "}}"
+
+        for r, w, z, expected in slots:
+            source += (
+                f"  if (check_slot({int32(r)}, {w}, {z}, {expected})) "
+                "return 1;\n"
+            )
+
+        values = [lo, hi, -1, 0, 1, -2, 0x12345678, -0x1234567, 256]
+        for rotation in range(len(values)):
+            row = values[rotation:] + values[:rotation]
+            wire = b"".join(n.to_bytes(4, "little", signed=True) for n in row)
+            pages = "{{" + ",".join(int32(n) for n in row) + "}}"
+            source += (
+                f"  if (check_pages({pages}, {byte_array(wire)})) return 1;\n"
+            )
+
+        sizes = (
+            0, 1, 255, 256, 2**31 - 1, 2**31, 2**32 - 1,
+            2**32, 2**32 + 1, 2**48 + 0x87654321, 2**63,
+            2**64 - 1,
+        )
+        for size in sizes:
+            wire = (size & 0xFFFFFFFF).to_bytes(4, "little")
+            source += (
+                f"  if (check_count({size}ULL, {byte_array(wire)})) return 1;\n"
+            )
+
+        for count, last, capacity, action, expected_last, expected_slots in pools:
+            wire = count.to_bytes(4, "little", signed=True)
+            expected = (
+                f"{{{action}U, {int32(count)}, {int32(expected_last)}, "
+                f"{int32(expected_slots)}}}"
+            )
+            source += (
+                f"  if (check_plan({byte_array(wire)}, {int32(last)}, "
+                f"{int32(capacity)}, {expected})) return 1;\n"
+            )
+        source += "  return 0;\n}\n"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "test.cpp"
+            exe = Path(tmp) / "test"
+            src.write_text(source, encoding="utf-8")
+            subprocess.run(
+                [cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror",
+                 "-pedantic-errors", str(src), "-o", str(exe)],
+                check=True, capture_output=True, text=True,
+            )
+            subprocess.run([str(exe)], check=True, capture_output=True, text=True)
+
+    def test_world_item_status_expressions(self):
+        import shutil
+        import subprocess
+        import tempfile
+        from pathlib import Path
+
+        cxx = shutil.which("clang++-23") or shutil.which("c++")
+        self.assertIsNotNone(cxx)
+        encode, decode = (calls.status_test("ja2_save_world_item_" + op)
+                          for op in ("encode", "decode"))
+        cpp = """#include <cstring>
+struct Fields {
+    unsigned char exists, grid[4], level, flags[2];
+    signed char height, visible;
+    unsigned char chance, soldier[2];
+};
+struct Wire { unsigned char bytes[18]; };
+static_assert(sizeof(Fields) == 13 && sizeof(Wire) == 18);
+"""
+        cpp += f"""int main() {{
+    const unsigned char raw[13] = {{201,2,3,4,5,6,7,8,249,250,11,12,253}};
+    Fields fields;
+    std::memcpy(&fields, raw, sizeof fields);
+    Wire wire{{{{201,0,0,0,2,3,4,5,6,0,7,8,249,250,11,0,12,253}}}};
+    auto enc = [&](Wire observed) {{ return {encode}; }};
+    auto dec = [&](Fields observed) {{ return {decode}; }};
+    if (enc(wire)) return 1;
+    for (auto& b : wire.bytes) {{ b ^= 1; if (!enc(wire)) return 2; b ^= 1; }}
+    const unsigned gaps[] = {{1,2,3,9,15}};
+    for (unsigned i : gaps) wire.bytes[i] = 0xa0 + i;
+    if (dec(fields)) return 3;
+    for (unsigned i = 0; i < sizeof fields; ++i) {{
+        unsigned char bad[13];
+        std::memcpy(bad, raw, sizeof bad);
+        bad[i] ^= 1;
+        Fields observed;
+        std::memcpy(&observed, bad, sizeof observed);
+        if (!dec(observed)) return 4;
+    }}
+}}"""
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "world-item"
+            subprocess.run([cxx, "-std=c++17", "-pedantic-errors", "-x", "c++", "-", "-o", str(exe)],
+                           input=cpp, text=True, check=True)
+            subprocess.run([str(exe)], check=True)
+
+    def test_save_record_paths_and_report_keys_are_unique(self):
+        options, _, keys, *_ = zip(*parity.SAVE_RECORDS)
+        self.assertEqual(len(options), len(set(options)))
+        self.assertEqual(len(keys), len(set(keys)))
+
+    def test_save_header_dependencies(self):
+        root = Path(__file__).resolve().parent
+        command = (root / "cmake/Save.cmake").read_text().split("  DEPENDS ", 1)[1].split("  VERBATIM)", 1)[0]
+        for folder in ("src", "../ja2-core/src/save"):
+            base = root / "ja2-save-ffi" / folder
+            self.assertTrue(base.is_dir())
+            for source in base.rglob("*.rs"):
+                self.assertIn('"${_p710_save_crate}/' + str(source.relative_to(root / "ja2-save-ffi")) + '"', command)
+
     def test_save_backends(self):
         adapters = backends.all_adapters(parity.PROFILES)
         names = {"ja2_save_filename", "ja2_save_field", "ja2_save_read",
+                 "ja2_save_delivery_action",
+                 "ja2_save_campaign_block",
+                 "ja2_save_merc_intro",
+                 "ja2_save_cancel_orders",
+                 "ja2_save_tixa_map",
+                 "ja2_save_merc_day",
+                 "ja2_save_merc_index",
+                 "ja2_save_restore_sector",
+                 "ja2_save_restore_light",
+                 "ja2_save_end_load",
+                 "ja2_save_restore_lock",
+                 "ja2_save_restore_visibility",
+                 "ja2_save_pending_teams",
+                 "ja2_save_relocate_pilot",
+                 "ja2_save_pilot_location",
+                 "ja2_save_legacy_mercs",
+                 "ja2_save_refuel_sites",
+                 "ja2_save_speck_payments",
+                 "ja2_save_raid_start",
+                 "ja2_save_resume_plan",
+                 "ja2_save_inventory_load",
+                 "ja2_save_reinforcement_bound",
+                 "ja2_save_reinforcement_turn",
+                 "ja2_save_player_control",
+                 "ja2_save_drop_disguise",
+                 "ja2_save_final_action",
+                 "ja2_save_section_action",
+                 "ja2_save_general_layout", "ja2_save_general_restore",
+                 "ja2_save_knowledge_bytes", "ja2_save_dealer_status_count",
+                 "ja2_save_file_next", "ja2_save_restore_next", "ja2_save_embedded_step",
+                 "ja2_save_soldier_body_187",
+                 "ja2_save_soldier_target_187",
+                 "ja2_save_soldier_span_187",
+                 "ja2_save_file_mail_span_187",
+                 "ja2_save_strategic_span_187",
+                 "ja2_save_map_knowledge_span_187",
+                 "ja2_save_dialogue_span_187",
+                 "ja2_save_dealer_item", "ja2_save_dealer_span_187",
+                 "ja2_save_general_span_187",
+                 "ja2_save_flight_span_187",
+                 "ja2_save_turn_span_187",
+                 "ja2_save_explosion_span_187",
+                 "ja2_save_garrison_links", "ja2_save_garrison_count", "ja2_save_strategic_ai_span_187",
+                 "ja2_save_cursor_span_187",
+                 "ja2_save_backup_span_187",
+                 "ja2_save_order_bytes", "ja2_save_renewal_count", "ja2_save_delivery_span_187",
+                 "ja2_save_postal_span_187",
+                 "ja2_save_campaign_span_187",
+                 "ja2_save_history_span_187",
+                 "ja2_save_division_span_187",
+                 "ja2_save_militia_span_187",
+                 "ja2_save_pool_span_187",
+                 "ja2_save_rebel_events_187",
+                 "ja2_save_rebel_span_187",
+                 "ja2_save_soldier_path_count", "ja2_save_soldier_waypoint",
+                 "ja2_save_soldier_slot", "ja2_save_soldier_keys",
+                 "ja2_save_nested_minimum", "ja2_save_profile_items", "ja2_save_profile_item",
+                 "ja2_save_profile_checksum_187",
+                 "ja2_save_profile_prefix", "ja2_save_profile_span",
+                 "ja2_save_opinion_columns", "ja2_save_expand_opinion",
+                 "ja2_save_profile_count", "ja2_save_profile_action",
                  "ja2_save_input_capacity", "ja2_save_input_length",
                  "ja2_save_load_preflight", "ja2_save_load_failure_message",
-                 "ja2_save_tactical_teams", "ja2_save_laptop_span"}
+                 "ja2_save_completion", "ja2_save_load_slot", "ja2_save_option_source",
+                 "ja2_save_tactical_teams", "ja2_save_fixed_span", "ja2_save_event_span", "ja2_save_laptop_span"}
+        names.update({"ja2_save_world_item_encode", "ja2_save_world_item_decode"})
         names.update("ja2_save_candidate_" + op for op in (
             "begin", "open", "write", "seek", "prepare_close", "sync", "close", "review", "pair", "abort"))
         names.update("ja2_save_mail_" + op for op in ("count", "subject", "decode", "body"))
         buffers = {"ja2_save_read", "ja2_save_elements"}
-        headers = {"ja2_save_slot", "ja2_save_header", "ja2_save_version"}
+        headers = {"ja2_save_header_route", "ja2_save_quick_load", "ja2_save_fade_pause", "ja2_save_retry_schedules", "ja2_save_failure_route",
+                   "ja2_save_slot", "ja2_save_hint", "ja2_save_select", "ja2_save_layout", "ja2_save_turn", "ja2_save_shortcut", "ja2_save_navigate", "ja2_save_header", "ja2_save_version"}
+        for table in ("Keys.cpp", "SmokeEffects.cpp", "LightEffects.cpp"):
+            self.assertEqual(adapters[table], {"ja2_save_table_layout"})
+        self.assertEqual(adapters["NPC.cpp"], {"ja2_save_npc_replacement", "ja2_save_npc_quotes", "ja2_save_expand_npc_script"})
+        self.assertEqual(adapters["Strategic Mines LUA.cpp"], {"ja2_save_mine_records"})
+        self.assertEqual(adapters["Quests.cpp"], {"ja2_save_knowledge_bytes"})
         self.assertEqual(adapters["SaveLoadGame.cpp"], names)
         self.assertEqual(adapters["SaveLoadScreen.cpp"], headers)
         self.assertEqual(adapters["BufferMan.cpp"], buffers)
@@ -1975,13 +2313,23 @@ class WholeGameTests(unittest.TestCase):
         self.assertEqual(adapters["Vehicles.cpp"], vehicles)
         patrol = {"ja2_save_patrol_" + op for op in ("slots", "encode", "count", "group", "node")}
         self.assertEqual(adapters["MilitiaSquads.cpp"], patrol)
-        schedule = {"ja2_save_schedule_" + op for op in ("load", "count", "order", "pair", "morning", "awake", "empty")}
+        schedule = {"ja2_save_schedule_" + op for op in ("load", "publication", "count", "order", "pair", "morning", "awake", "empty")}
         self.assertEqual(adapters["Scheduling.cpp"], schedule)
         sector_list = {"ja2_save_sector_" + op for op in ("encode", "decode", "search")}
-        sector_flags = {"ja2_save_sector_" + op for op in ("index", "search", "flags", "visit")}
+        sector_flags = {"ja2_save_sector_" + op for op in ("index", "search", "flags", "visit", "file")}
         self.assertEqual(adapters["Queen Command.cpp"], sector_list)
         self.assertEqual(adapters["Tactical Save.cpp"], sector_flags)
-        for symbol in names | headers | buffers | messages | scroll | history | finance | dossier | groups | squads | vehicles | patrol | schedule | sector_list | sector_flags:
+        cursor = {"ja2_save_cursor_source"}
+        self.assertEqual(adapters["Interface Items.cpp"], cursor)
+        physics = {"ja2_save_physics_step"}
+        self.assertEqual(adapters["physics.cpp"], physics)
+        leave = {"ja2_save_leave_action"}
+        self.assertEqual(parity.PROFILES["save"]["symbols_by_adapter"]["Map Screen Interface.cpp"], leave)
+        inventory = {"ja2_save_inventory_slots", "ja2_save_pool_read_plan",
+                     "ja2_save_pool_pages_encode", "ja2_save_pool_pages_decode",
+                     "ja2_save_pool_count_encode"}
+        self.assertEqual(adapters["Map Screen Interface Map Inventory.cpp"], inventory)
+        for symbol in names | headers | buffers | messages | scroll | history | finance | dossier | groups | squads | vehicles | patrol | schedule | sector_list | sector_flags | inventory | leave | physics | cursor:
             self.assertEqual(backends.provider(symbol), "libja2_save_ffi.a")
             self.assertIn("observed", calls.status_test(symbol))
         profile = parity.PROFILES["save"]
@@ -2656,20 +3004,22 @@ class WholeGameTests(unittest.TestCase):
 
     def test_team_adapter_is_checked_per_switch(self):
         src = "Map Screen Interface.cpp"
-        groups = {"EVENTS": {"ja2_event_time_request"},
+        groups = {"SAVE": {"ja2_save_leave_action"},
+                  "EVENTS": {"ja2_event_time_request"},
                   "MAP": {"ja2_map_select", "ja2_map_counts", "ja2_map_walk", "ja2_map_refresh",
                           "ja2_map_highlight", "ja2_map_arrow_origin", "ja2_map_arrow_y", "ja2_map_arrow_row"}}
-        self.check_shared_map(src, groups, "EVENTS")
+        self.check_shared_map(src, groups)
 
     def test_message_adapter_is_checked_per_switch(self):
         groups = {"SAVE": {"ja2_save_message_scroll"},
                   "MAP": {"ja2_map_message_bar", "ja2_map_message_target", "ja2_map_message_button",
                           "ja2_map_time_click", "ja2_map_time_guard", "ja2_map_time_enabled",
                           "ja2_map_time_mask", "ja2_map_time_flash"}}
-        self.check_shared_map("Map Screen Interface Bottom.cpp", groups, "SAVE")
+        self.check_shared_map("Map Screen Interface Bottom.cpp", groups)
 
-    def check_shared_map(self, src, groups, other):
-        for enabled in (set(), {other}, {"MAP"}, set(groups)):
+    def check_shared_map(self, src, groups):
+        for mask in range(1 << len(groups)):
+            enabled = {key for bit, key in enumerate(groups) if mask & (1 << bit)}
             config = {"P710_RUST_" + key: "ON" if key in enabled else "OFF" for key in groups}
             flags = {"-DP710_RUST_" + key for key in enabled}
             expected = set().union(*(groups[key] for key in enabled))
@@ -3317,6 +3667,127 @@ class WholeGameTests(unittest.TestCase):
                     with self.subTest(side=side, symbol=name, line=replace), self.assertRaises(RuntimeError):
                         raster_vfs.verify_calls(side, raw)
 
+    def test_inventory_between_active_slot_and_keys(self):
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as work:
+            header = Path(work) / "ja2_save.h"
+            header.write_text('''#include <stdint.h>
+extern "C" {
+struct Ja2SavePathCount { uint8_t bytes[4]; };
+struct Ja2SaveWaypointBytes { uint8_t bytes[9]; };
+struct Ja2SaveWaypoint { uint32_t sector, eta; uint8_t speed; };
+uint32_t ja2_save_soldier_path_count(struct Ja2SavePathCount wire);
+struct Ja2SaveWaypoint ja2_save_soldier_waypoint(struct Ja2SaveWaypointBytes wire);
+uint32_t ja2_save_soldier_slot(uint32_t version, uint8_t active);
+uint32_t ja2_save_soldier_keys(uint32_t version, uint8_t present);
+uint64_t ja2_save_nested_minimum(uint8_t kind, int32_t count, uint16_t item, uint8_t number);
+}
+''')
+            symbols = {"ja2_save_soldier_path_count", "ja2_save_soldier_waypoint",
+                       "ja2_save_soldier_slot", "ja2_save_soldier_keys", "ja2_save_nested_minimum"}
+            source = calls.source([header], symbols, subset=True) + r'''
+extern "C" uint32_t __real_ja2_save_soldier_path_count(Ja2SavePathCount wire) { return wire.bytes[0]; }
+extern "C" Ja2SaveWaypoint __real_ja2_save_soldier_waypoint(Ja2SaveWaypointBytes) { return {}; }
+extern "C" uint32_t __real_ja2_save_soldier_slot(uint32_t, uint8_t active) { return !!active; }
+extern "C" uint32_t __real_ja2_save_soldier_keys(uint32_t, uint8_t) { return 0; }
+extern "C" uint64_t __real_ja2_save_nested_minimum(uint8_t, int32_t, uint16_t, uint8_t) { return 0; }
+int main(int argc, char** argv) {
+    for (int i = 1; i < argc; ++i) {
+        soldierStep = 0;
+        for (auto p = argv[i]; *p; ++p) {
+            if (*p == 'a' || *p == 's') __wrap_ja2_save_soldier_slot(187, *p == 'a' ? 255 : 0);
+            else if (*p == 'p') __wrap_ja2_save_soldier_path_count({{0}});
+            else if (*p == 'q') __wrap_ja2_save_soldier_path_count({{2}});
+            else if (*p == 'n') __wrap_ja2_save_soldier_waypoint({});
+            else if (*p == 'k') __wrap_ja2_save_soldier_keys(187, 0);
+            else __wrap_ja2_save_nested_minimum(*p == 'i' ? 0 : 1, 0, 0, 0);
+        }
+        if (!soldierStep) std::puts(argv[i]);
+    }
+}
+'''
+            exe = Path(work) / "slots"
+            cxx = shutil.which("clang++-23") or shutil.which("c++")
+            subprocess.run([cxx, "-std=c++17", "-x", "c++", "-", "-o", str(exe)],
+                           input=source, text=True, check=True, cwd=work)
+            valid = ["ss", "aipk", "iaixxqnnksaipki"]
+            invalid = ["apk", "iaxpksaipk", "aiipk", "axipk", "ais", "aiaipk", "ai", "sk", "aipkk",
+                       "aik", "aippk", "aipnk", "aiqnk", "aiqnnnk", "aiqnn", "aipxk", "ainpk"]
+            self.assertEqual(subprocess.check_output([exe, *valid, *invalid], text=True).splitlines(), valid)
+
+    def test_ipq_rejection_then_sector_reload(self):
+        import subprocess
+
+        observer = (Path(__file__).parent / "playtest/observer.cpp").read_text()
+        world = observer[observer.index("namespace world_calls {"):]
+        load = observer[observer.index('extern "C" BOOLEAN __real__Z13LoadSavedGamei(int);'):]
+        # Compile the actual observer, not a second model of the retry logic.
+        source = r'''
+#include <cstdio>
+#include <cstdlib>
+#define JA2_TEST_RUST_CALLS
+#define JA2_TEST_LEDGER
+using BOOLEAN = bool;
+unsigned profileSteps, soldierStep, inventoryCalls, knowledgeFields, npcLists, savedTables, mapFiles, loaded;
+unsigned long long names = 340, utf16Writes[2];
+unsigned long long fixedNameCalls() { return names; }
+FILE* fieldLog = stdout;
+bool sectorLoaded, gfWorldLoaded = true, arrivalDone;
+int gbWorldSectorZ;
+int sectorPosition() { return 901; }
+void event(const char*, int, int, int = -1) {}
+void sectorSnapshotFile(bool) {}
+namespace message_calls { struct { void begin(bool) {} unsigned finish(){return 4;} } current; }
+namespace embedded_calls { struct { unsigned prefixes[3] = {1,1,1}; void begin(){} void finish(){} } current; }
+''' + world[:world.index('extern "C"')] + load[:load.index('extern "C" BOOLEAN __real__Z11DoQuickLoadv')] + r'''
+extern "C" BOOLEAN __real__Z13LoadSavedGamei(int) {
+    names += 10; utf16Writes[1] += 10; mapFiles += 256;
+    knowledgeFields = 11; npcLists = 2; inventoryCalls += 2;
+    world_calls::current.progress = 5;
+    world_calls::current.ai = world_calls::current.schedules = 1;
+    savedTables = names == 350 ? 69 : 71;
+    return names == 360;
+}
+int main() {
+    return __wrap__Z13LoadSavedGamei(0) || loaded || !__wrap__Z13LoadSavedGamei(0) || loaded != 1;
+}
+'''
+        with tempfile.TemporaryDirectory() as work:
+            exe = Path(work) / "ipq"
+            cxx = shutil.which("clang++-23") or shutil.which("c++")
+            subprocess.run([cxx, "-std=c++17", "-pedantic-errors", "-x", "c++", "-", "-o", str(exe)],
+                           input=source, text=True, check=True)
+            result = subprocess.run([str(exe)], capture_output=True, text=True, check=True, cwd=work,
+                                    env={**os.environ, "JA2_TEST_SECTOR_SEED": "1", "JA2_TEST_SECTOR_SAVE": "1"})
+        self.assertEqual(result.stdout, "ipq-rejected 10 4 1 1 1\nload-ipq 10 4 1 1 1\n")
+        events = [dict(name="load_" + op, slot=0, rc=rc) for op, rc in
+                  (("before", -1), ("return", 0), ("before", -1), ("return", 1))]
+        for count, fields in ((4, result.stdout), (3, result.stdout.replace("load-ipq", "load"))):
+            rejected, cycles = calls.inventory_attempts(fields, events, count, cold_sector=True)
+            self.assertEqual(rejected, 1)
+            self.assertEqual(calls.field_cycles(cycles, save=False, cold=True, sector_save=True,
+                                                rejected_ipq=rejected), [("load", 10, 4)] * 2)
+            for wrong in (count - 1, count + 1):
+                with self.assertRaises(RuntimeError):
+                    calls.inventory_attempts(fields, events, wrong, cold_sector=True)
+            for bad in (events[:-1], events[2:], events[::-1]):
+                with self.assertRaises(RuntimeError):
+                    calls.inventory_attempts(fields, bad, count, cold_sector=True)
+            with self.assertRaises(RuntimeError):
+                calls.inventory_attempts(fields, events, count, cold_sector=False)
+
+    def test_resume_counter_skips_cheats_only_in_test_builds(self):
+        with tempfile.TemporaryDirectory() as work:
+            header = Path(work) / "ja2_save.h"
+            header.write_text("uint64_t ja2_save_resume_plan(uint8_t phase, uint32_t value);\n")
+            for test_version in (False, True):
+                text = calls.source([header], {"ja2_save_resume_plan"}, subset=True, test_version=test_version)
+                self.assertIn("savedTables == 64 && phase == 1 ? 65", text)
+                self.assertIn("savedTables == 65 && phase == 2 ? 66", text)
+                self.assertEqual("savedTables == 66 && phase == 3 ? 67" in text, not test_version)
+                self.assertIn(f"savedTables == {66 if test_version else 67} && phase == 4 ? 68 : 256;", text)
+
     def test_counter_subset_does_not_weaken_full_header_checks(self):
         with tempfile.TemporaryDirectory() as work:
             header = Path(work) / "ja2_raster.h"
@@ -3437,6 +3908,18 @@ class EvidenceTests(unittest.TestCase):
 
     def test_exact_matrix_accepted(self):
         self.assertEqual(set(self.check(self.cases())), set(self.expected))
+
+    def test_save_profile_selects_unlisted_cases_without_enabling_saves(self):
+        self.expected["save.campaign_matrix"] = "PASS"
+        suite = self.cases()
+        self.check(suite)
+        command = self.run.call_args.args[1]
+        pattern = command[command.index("-R") + 1]
+        self.assertRegex("save.delivery_dispatch", pattern)
+        self.assertNotRegex("saves.original_preflight_guards", pattern)
+        ET.SubElement(suite, "testcase", name="save.delivery_dispatch", status="run")
+        with self.assertRaisesRegex(RuntimeError, "CTest"):
+            self.check(suite)
 
     def test_save_group_requires_all_native_and_source_tests(self):
         declarations = [f"add_test(NAME saves.case{i}\n  COMMAND p710_native_case{i})"

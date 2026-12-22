@@ -6,6 +6,7 @@
 #include "Game Events.h"
 #include "LaptopSave.h"
 
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -25,6 +26,11 @@ bool headerOk;
 GAME_OPTIONS optionsBefore;
 bool optionsSnapshot;
 UINT32 eventCount;
+// Fresh version-187 campaign without laptop attachments. Independently measured on the reader.
+constexpr int profileBytes = 8089;
+constexpr int profileCount = 255;
+int profileStart;
+int profilesRead;
 constexpr int eventOffset = sizeof(SAVED_GAME_HEADER) + sizeof(GAME_OPTIONS) +
 	sizeof(TacticalStatusType) + 2 * sizeof(INT16) + sizeof(INT8) + GAME_CLOCK_WIRE_BYTES;
 static_assert(sizeof(UINT32) == 4 && sizeof(STRATEGICEVENT) == 32);
@@ -41,7 +47,8 @@ const char* failureMode()
 bool readerMode() { return std::strcmp(failureMode(), "reader") == 0; }
 bool clockMode() { return std::strcmp(failureMode(), "clock") == 0; }
 bool teamMode() { return std::strcmp(failureMode(), "team") == 0; }
-bool laptopMode() { return std::strcmp(failureMode(), "laptop") == 0; }
+bool profileMode() { return std::strcmp(failureMode(), "profile") == 0; }
+bool laptopMode() { return profileMode() || std::strcmp(failureMode(), "laptop") == 0; }
 bool eventPrefixMode() { return laptopMode() || std::strcmp(failureMode(), "event") == 0; }
 
 int output()
@@ -93,6 +100,9 @@ extern "C" BOOLEAN __wrap__Z20ValidateDataInBufferPcS_ii(
 {
 	const BOOLEAN accepted = __real__Z20ValidateDataInBufferPcS_ii(source, start, span, size);
 	if (!readerMode() && !clockMode() && !teamMode() && !eventPrefixMode()) return accepted;
+	// Incident records also validate their buffer, but only after teardown.
+	// Their result is not the tactical preflight and must not be injected.
+	if (!LastLoadAttemptPreservedCurrentState()) return accepted;
 	const bool same = headerOk && start == bufferStart && span == bufferSize &&
 		gpLoadBufferStart == bufferStart && giLoadBufferSize == bufferSize;
 	const int offset = same && source >= start && source <= start + span
@@ -151,9 +161,25 @@ extern "C" BOOLEAN __wrap__Z18LoadDataFromBufferPvRPciPKc(
 			const int eventsEnd = recordsOffset + static_cast<int>(eventCount * sizeof(STRATEGICEVENT));
 			constexpr int laptopHeader = sizeof(LaptopSaveInfoStruct);
 			if (laptopMode() && bufferSize - eventsEnd < laptopHeader) std::abort();
-			giLoadBufferSize = eventsEnd + (laptopMode() ? laptopHeader : 0) - 1;
+			int end = eventsEnd + (laptopMode() ? laptopHeader : 0);
+			if (profileMode())
+			{
+				const auto* laptop = bufferStart + eventsEnd;
+				if (laptop[offsetof(LaptopSaveInfoStruct, usNumberOfBobbyRayOrderUsed)] ||
+					laptop[offsetof(LaptopSaveInfoStruct, ubNumberLifeInsurancePayoutUsed)] ||
+					bufferSize - end < profileCount * profileBytes) std::abort();
+				profileStart = end;
+				for (int i = 0; i < profileCount; ++i)
+				{
+					INT32 inventory;
+					std::memcpy(&inventory, bufferStart + end + 924, sizeof(inventory));
+					if (inventory != 55) std::abort();
+					end += profileBytes;
+				}
+			}
+			giLoadBufferSize = end - 1;
 			injection = Injection::consumed;
-			record(laptopMode() ? "laptop_cut" : "event_cut", attempt, bufferSize,
+			record(profileMode() ? "profile_cut" : laptopMode() ? "laptop_cut" : "event_cut", attempt, bufferSize,
 				giLoadBufferSize, eventOffset, 1, eventCount);
 			return result;
 		}
@@ -200,6 +226,19 @@ extern "C" BOOLEAN __wrap__Z18LoadDataFromBufferPvRPciPKc(
 		record("laptop_read", attempt, bufferSize, size, offset, ok, result != FALSE);
 		return result;
 	}
+	if (profileMode() && label && std::strcmp(label, "MERCPROFILESTRUCT::bGrowthModifierExpLevel") == 0)
+	{
+		if (attempt != 2 || !headerOk || gpLoadBufferStart != bufferStart || giLoadBufferSize != bufferSize ||
+			!destination || size != 1 || gfBufferLoadFailed || profilesRead >= profileCount ||
+			bufferSize - profileStart < profileCount * profileBytes ||
+			source != bufferStart + profileStart + (profilesRead + 1) * profileBytes - 1) std::abort();
+		const BOOLEAN result = __real__Z18LoadDataFromBufferPvRPciPKc(destination, source, size, label);
+		if (!result || gfBufferLoadFailed || source != bufferStart + profileStart + (profilesRead + 1) * profileBytes)
+			std::abort();
+		if (++profilesRead == profileCount)
+			record("profile_read", attempt, bufferSize, profilesRead, profileStart, 1, 1);
+		return result;
+	}
 	if (!clockMode() || injection != Injection::armed || attempt != 1 ||
 		!label || std::strcmp(label, "TimeCompressMode") != 0)
 		return __real__Z18LoadDataFromBufferPvRPciPKc(destination, source, size, label);
@@ -241,6 +280,8 @@ extern "C" BOOLEAN __wrap__Z18LoadDataFromBufferPvRPciS0_iPKc(
 			destination, source, size, start, span, label);
 		headerOk = result && destination && before == start && size == static_cast<INT32>(sizeof(SAVED_GAME_HEADER)) &&
 			span >= size && source == before + size && !std::memcmp(destination, before, static_cast<std::size_t>(size));
+		if (profileMode() && (!headerOk || static_cast<SAVED_GAME_HEADER*>(destination)->uiSavedGameVersion != 187))
+			std::abort();
 		bufferStart = start;
 		bufferSize = span;
 		record("header", attempt, span, size, before == start ? 0 : -1, headerOk, 1);
@@ -282,7 +323,8 @@ void RecordLateLoadResult(BOOLEAN result)
 		? result == FALSE && state.fPreservedCurrentState == TRUE && state.uiPreflightResult == (teamMode() ? 6u : 0u)
 		: attempt == 2 && result == TRUE && state.fPreservedCurrentState == FALSE &&
 			state.uiPreflightResult == 0;
-	const char* kind = teamMode() ? "team_result" : laptopMode() ? "laptop_result" : "event_result";
+	const char* kind = teamMode() ? "team_result" : profileMode() ? "profile_result" :
+		laptopMode() ? "laptop_result" : "event_result";
 	record(kind, attempt, static_cast<int>(state.uiPreflightResult),
 		state.fPreservedCurrentState, destroyStep,
 		injection == Injection::consumed && expected, result != FALSE);

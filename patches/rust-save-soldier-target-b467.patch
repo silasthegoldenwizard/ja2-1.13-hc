@@ -1,0 +1,194 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -6960,6 +6960,20 @@
+ // Version 187, native Linux layout. This cursor only measures records: it must
+ // not run inventory constructors, touch LBEArray or set the real failure flag.
+ namespace {
++// A saved target is an array index, not necessarily the slot being read.
++// Compare the entire value; never narrow it or construct a SoldierID first.
++bool ValidSoldierTarget187(UINT16 raw) {
++    static_assert(TOTAL_SOLDIERS == 1284 && sizeof(SoldierID) == 2 &&
++        sizeof(MercPtrs) / sizeof(*MercPtrs) == TOTAL_SOLDIERS &&
++        sizeof(Menptr) / sizeof(*Menptr) == TOTAL_SOLDIERS);
++    const UINT16 native = raw < TOTAL_SOLDIERS ? raw : UINT16_MAX;
++#ifdef P710_RUST_SAVE
++    const auto slot = ja2_save_soldier_target_187(raw);
++    if (slot == native) return slot != UINT16_MAX;
++#endif
++    return native != UINT16_MAX;
++}
++
+ struct SaveSpan187 {
+     const CHAR8* next;
+     size_t left;
+@@ -7320,6 +7334,10 @@
+     }
+     bool soldier(bool verify, const UINT8* classes) {
+         if (verify) {
++            // ubID is the first field of the Linux 187 POD, outside GetChecksum.
++            UINT16 raw;
++            auto fields = *this;
++            if (!fields.read(raw) || !ValidSoldierTarget187(raw)) return false;
+             const auto bytes = soldierBody(classes);
+             if (!bytes || !skip(bytes)) return false;
+         } else if (!readSoldierBody(false)) return false;
+@@ -7862,6 +7880,10 @@
+     return SoldierSpan187(start, remaining, false); // extent-only legacy fixtures
+ }
+ 
++bool NativeTestSoldierTarget187(UINT16 raw) {
++    return ValidSoldierTarget187(raw);
++}
++
+ size_t NativeTestCheckedSoldiers187(const CHAR8* start, size_t remaining)
+ {
+     return SoldierSpan187(start, remaining, true);
+@@ -9323,6 +9345,9 @@
+ 			SavedSoldierInfo.pForcedShade = NULL;
+ 			SavedSoldierInfo.pMercPath = NULL;
+ 			memset(SavedSoldierInfo.pEffectShades, 0, sizeof(UINT16*) * NUM_SOLDIER_EFFECTSHADES);
++
++			// Validate the loaded value again before face setup and MercPtrs indexing.
++			if (version == 187 && !ValidSoldierTarget187(SavedSoldierInfo.ubID.i)) return FALSE;
+ 
+ 			//Create the new merc
+ 			SOLDIERCREATE_STRUCT CreateStruct;
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1082,6 +1082,7 @@
+ add_test(NAME save.profile_items_matrix COMMAND p710_native_save_header_tests --profile-items)
+ add_test(NAME save.profile_items_short COMMAND p710_native_save_header_tests --profile-items-short)
+ add_test(NAME save.soldier_body_matrix COMMAND p710_native_save_header_tests --soldier-body)
++add_test(NAME save.soldier_target_matrix COMMAND p710_native_save_header_tests --soldier-target)
+ add_test(NAME save.profile_checksum_matrix COMMAND p710_native_save_header_tests --profile-checksum)
+ add_test(NAME save.profile_bounds COMMAND p710_native_save_header_tests --profile-bounds)
+ add_test(NAME save.opinions_matrix COMMAND p710_native_save_header_tests --opinions)
+@@ -1124,6 +1125,8 @@
+   target_link_options(p710_native_save_header_tests PRIVATE "LINKER:--wrap=ja2_save_profile_checksum_187")
+   target_link_options(p710_native_save_header_tests PRIVATE "LINKER:--wrap=ja2_save_soldier_body_187")
+   add_test(NAME save.soldier_body_dispatch COMMAND p710_native_save_header_tests --soldier-body-dispatch)
++  target_link_options(p710_native_save_header_tests PRIVATE "LINKER:--wrap=ja2_save_soldier_target_187")
++  add_test(NAME save.soldier_target_dispatch COMMAND p710_native_save_header_tests --soldier-target-dispatch)
+   add_test(NAME save.profile_checksum_dispatch COMMAND p710_native_save_header_tests --profile-checksum-dispatch)
+   add_test(NAME save.profile_bounds_dispatch COMMAND p710_native_save_header_tests --profile-bounds-dispatch)
+   add_test(NAME save.opinions_dispatch COMMAND p710_native_save_header_tests --opinions-dispatch)
+diff --git a/tests/native-core/native_save_header_tests.cpp b/tests/native-core/native_save_header_tests.cpp
+--- a/tests/native-core/native_save_header_tests.cpp
++++ b/tests/native-core/native_save_header_tests.cpp
+@@ -806,7 +806,7 @@
+     return data;
+ }
+ 
+-enum class SoldierStop { None, Active, Create, Path, Flag, Keys, After, Node };
++enum class SoldierStop { None, Active, Create, Path, Flag, Keys, After, Node, Target };
+ void soldierCase(SoldierBytes data, UINT8 active, UINT8 keys, SoldierStop stop, unsigned completeNodes = 0) {
+     constexpr unsigned tail = TOTAL_SOLDIERS - savedSlot - 1;
+     const auto keyStart = data.size() - tail - sizeof(Ring);
+@@ -819,6 +819,7 @@
+     switch (stop) {
+         case SoldierStop::None: break;
+         case SoldierStop::Active: data.resize(consumed = savedSlot); break;
++        case SoldierStop::Target:
+         case SoldierStop::Create: consumed = keyStart - 5; break;
+         case SoldierStop::Path: data.resize(keyStart - 2); consumed = keyStart - 5; break;
+         case SoldierStop::Node:
+@@ -854,9 +855,9 @@
+     record32(active); record32(keys); record32(UINT32(stop)); record32(loaded);
+     record32(failed); record32(bytes); record32(p.rendered); record32(p.created);
+     const bool complete = stop == SoldierStop::None;
+-    check(loaded == complete && failed == (!complete && !p.reject) && std::size_t(bytes) == consumed,
++    check(loaded == complete && failed == (!complete && !p.reject && stop != SoldierStop::Target) && std::size_t(bytes) == consumed,
+           "soldier load result or cursor");
+-    check(p.removed == TOTAL_SOLDIERS && p.created == (active && stop != SoldierStop::Active) &&
++    check(p.removed == TOTAL_SOLDIERS && p.created == (active && stop != SoldierStop::Active && stop != SoldierStop::Target) &&
+           p.rendered == (complete ? TOTAL_SOLDIERS : savedSlot + (stop == SoldierStop::After ? 2 : 1)),
+           "soldier slot or continuation");
+ #ifdef P710_RUST_SAVE
+@@ -4610,6 +4611,65 @@
+ }
+ }
+ 
++extern bool NativeTestSoldierTarget187(UINT16);
++namespace soldier_target {
++#ifdef P710_RUST_SAVE
++bool observe;
++UINT16 expected;
++unsigned calls, fault;
++extern "C" decltype(ja2_save_soldier_target_187) __real_ja2_save_soldier_target_187;
++extern "C" UINT16 __wrap_ja2_save_soldier_target_187(UINT16 raw) {
++    const auto slot = __real_ja2_save_soldier_target_187(raw);
++    if (!observe) return slot;
++    check(raw == expected && slot == (raw <= 1283 ? raw : UINT16_MAX), "soldier target argument");
++    ++calls;
++    if (fault == 1) return slot == UINT16_MAX ? 0 : UINT16_MAX;
++    if (fault == 2) return slot == 1 ? 2 : 1;
++    if (fault == 3) return 1284;
++    return slot;
++}
++#endif
++
++void run(bool dispatch) {
++    auto data = saveSoldiers();
++    for (unsigned test = 0; test < (dispatch ? 3u : 1u); ++test) {
++#ifdef P710_RUST_SAVE
++        observe = true;
++        fault = dispatch ? 1 + test : 0;
++#endif
++        for (unsigned raw = 0; raw <= UINT16_MAX; ++raw) {
++#ifdef P710_RUST_SAVE
++            expected = static_cast<UINT16>(raw);
++            calls = 0;
++#endif
++            const bool valid = NativeTestSoldierTarget187(static_cast<UINT16>(raw));
++            check(valid == (raw < 1284), "soldier target result");
++#ifdef P710_RUST_SAVE
++            check(calls == 1, "soldier target calls");
++#endif
++            record32(valid);
++        }
++        if (recording) continue;
++        // Both readers see the same full-width ID. Never let a bad target
++        // reach creation; for a good one the key ring still belongs to slot 257.
++        for (int value : {1284, 0, 1285, 1, 32767, 255, 32768, 257, 65535, 258, 1283}) {
++            const UINT16 word = static_cast<UINT16>(value);
++            std::memcpy(data.data() + savedSlot + 1, &word, 2);
++#ifdef P710_RUST_SAVE
++            expected = word;
++            calls = 0;
++#endif
++            const auto used = NativeTestCheckedSoldiers187(data.data(), data.size());
++            check(used == (word <= 1283 ? data.size() : 0), "soldier target preflight");
++            soldierCase(data, 1, 1, word <= 1283 ? SoldierStop::None : SoldierStop::Target);
++#ifdef P710_RUST_SAVE
++            check(calls == 2, "soldier target readers");
++#endif
++        }
++    }
++}
++}
++
+ int main(int argc, char** argv) {
+     try {
+         Temporary temporary;
+@@ -4652,6 +4712,19 @@
+             cleanup();
+             if (!recording) std::cout << (bodyFault ? "PASS: soldier body substitutions\n"
+                                                        : "PASS: soldier bodies before teardown\n");
++            return std::cout ? 0 : 1;
++        }
++        recording = argc == 2 && !std::strcmp(argv[1], "--soldier-target-record");
++#ifdef P710_RUST_SAVE
++        const bool targetFault = argc == 2 && !std::strcmp(argv[1], "--soldier-target-dispatch");
++#else
++        constexpr bool targetFault = false;
++#endif
++        if (recording || targetFault || (argc == 2 && !std::strcmp(argv[1], "--soldier-target"))) {
++            soldier_target::run(targetFault);
++            cleanup();
++            if (!recording) std::cout << (targetFault ? "PASS: soldier target substitutions\n"
++                                                       : "PASS: soldier targets before teardown\n");
+             return std::cout ? 0 : 1;
+         }
+         recording = argc == 2 && !std::strcmp(argv[1], "--profiles-record");

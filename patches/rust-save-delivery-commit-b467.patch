@@ -1,0 +1,618 @@
+diff --git a/Ja2/PendingDelivery.h b/Ja2/PendingDelivery.h
+new file mode 100644
+--- /dev/null
++++ b/Ja2/PendingDelivery.h
+@@ -0,0 +1,39 @@
++#pragma once
++
++#include "MapLBERollback.h"
++#include "Overhead Types.h"
++#include "BobbyRMailOrder.h"
++
++class MERC_LEAVE_ITEM;
++
++// Read once. Destroy uncommitted nodes before undoing their bag registrations.
++class PendingLeaveList {
++	MapLBERollback rollback;
++	MERC_LEAVE_ITEM* heads[CODE_MAXIMUM_NUMBER_OF_PLAYER_SLOTS] = {};
++	UINT32 owners[CODE_MAXIMUM_NUMBER_OF_PLAYER_SLOTS];
++	bool readFields(CHAR8** buffer);
++	bool ready = false;
++public:
++	PendingLeaveList() = default;
++	PendingLeaveList(const PendingLeaveList&) = delete;
++	PendingLeaveList& operator=(const PendingLeaveList&) = delete;
++	~PendingLeaveList();
++	bool read(CHAR8** buffer);
++	void publish();
++};
++
++// A successfully read empty table replaces the old one; a skipped table does not.
++class PendingBobbyOrders {
++	NewBobbyRayOrderStruct* rows = nullptr;
++	INT32 count = 0;
++	bool ready = false;
++public:
++	PendingBobbyOrders() = default;
++	PendingBobbyOrders(const PendingBobbyOrders&) = delete;
++	PendingBobbyOrders& operator=(const PendingBobbyOrders&) = delete;
++	~PendingBobbyOrders();
++	bool read(CHAR8** buffer);
++	void publish();
++};
++
++std::size_t SavedOrderBytes(INT32 count);
+diff --git a/Strategic/Map Screen Interface.cpp b/Strategic/Map Screen Interface.cpp
+--- a/Strategic/Map Screen Interface.cpp
++++ b/Strategic/Map Screen Interface.cpp
+@@ -61,6 +61,7 @@
+ 
+ #include <new>
+ #include "MapLBERollback.h"
++#include "PendingDelivery.h"
+ #ifdef P710_RUST_SAVE
+ #include "ja2_save.h"
+ #endif
+@@ -7140,79 +7141,83 @@
+ #endif
+ }
+ 
+-struct PendingLeaveList {
+-	MERC_LEAVE_ITEM* heads[NUM_LEAVE_LIST_SLOTS] = {};
+-	UINT32 owners[NUM_LEAVE_LIST_SLOTS];
+-
+-	~PendingLeaveList()
+-	{
+-		for (auto head : heads)
+-			while (head)
+-			{
+-				auto* next = head->pNext;
+-				delete head;
+-				head = next;
+-			}
+-	}
+-
+-	bool read(CHAR8** buffer)
+-	{
+-		for (auto& head : heads)
+-		{
+-			BOOLEAN present = FALSE;
+-			if (!LoadDataFromBuffer(&present, *buffer, sizeof(present), "Leave List Node Exists")) return false;
+-			const auto action = DecideLeaveField(LeaveField::Presence, present);
+-			if (action == LeaveAction::Skip) continue;
+-			if (action != LeaveAction::ReadCount) return false;
+-
+-			UINT32 count = 0;
+-			if (!LoadDataFromBuffer(&count, *buffer, sizeof(count), "Leave List Item Count") ||
+-				DecideLeaveField(LeaveField::Count, count) != LeaveAction::ReadItems) return false;
+-			auto** link = &head;
+-			for (UINT32 i = 0; i < count; ++i)
+-			{
+-				// Own the node even if an allocation inside Load throws.
+-				*link = new (std::nothrow) MERC_LEAVE_ITEM;
+-				if (!*link) return false;
+-				(*link)->pNext = nullptr;
+-				if (!(*link)->Load(buffer)) return false;
+-				link = &(*link)->pNext;
+-			}
+-		}
+-		for (auto& owner : owners)
+-			if (!LoadDataFromBuffer(&owner, *buffer, sizeof(owner), "Leave List Owner Profile Id") ||
+-				DecideLeaveField(LeaveField::Owner, owner) != LeaveAction::StoreOwner) return false;
+-		return true;
+-	}
+-};
+-}
+-
+-BOOLEAN LoadLeaveItemList(CHAR8** ppBuffer)
+-{
+-	if (!ppBuffer || !*ppBuffer || gfBufferLoadFailed) return FALSE;
+-
+-	// Individual objects append to LBEArray before later slots and owners
+-	// have been checked. Keep their registrations only with the whole list.
+-	MapLBERollback rollback;
+-	PendingLeaveList loaded;
++}
++
++PendingLeaveList::~PendingLeaveList()
++{
++	for (auto head : heads)
++		while (head)
++		{
++			auto* next = head->pNext;
++			delete head;
++			head = next;
++		}
++}
++
++bool PendingLeaveList::readFields(CHAR8** buffer)
++{
++	for (auto& head : heads)
++	{
++		BOOLEAN present = FALSE;
++		if (!LoadDataFromBuffer(&present, *buffer, sizeof(present), "Leave List Node Exists")) return false;
++		const auto action = DecideLeaveField(LeaveField::Presence, present);
++		if (action == LeaveAction::Skip) continue;
++		if (action != LeaveAction::ReadCount) return false;
++
++		UINT32 count = 0;
++		if (!LoadDataFromBuffer(&count, *buffer, sizeof(count), "Leave List Item Count") ||
++			DecideLeaveField(LeaveField::Count, count) != LeaveAction::ReadItems) return false;
++		auto** link = &head;
++		for (UINT32 i = 0; i < count; ++i)
++		{
++			// Own the node even if an allocation inside Load throws.
++			*link = new (std::nothrow) MERC_LEAVE_ITEM;
++			if (!*link) return false;
++			(*link)->pNext = nullptr;
++			if (!(*link)->Load(buffer)) return false;
++			link = &(*link)->pNext;
++		}
++	}
++	for (auto& owner : owners)
++		if (!LoadDataFromBuffer(&owner, *buffer, sizeof(owner), "Leave List Owner Profile Id") ||
++			DecideLeaveField(LeaveField::Owner, owner) != LeaveAction::StoreOwner) return false;
++	return true;
++}
++
++bool PendingLeaveList::read(CHAR8** buffer)
++{
++	if (!buffer || !*buffer || gfBufferLoadFailed) return false;
+ 	try
+ 	{
+-		if (!loaded.read(ppBuffer) || gfBufferLoadFailed) return FALSE;
++		ready = readFields(buffer) && !gfBufferLoadFailed;
++		return ready;
+ 	}
+ 	catch (const std::bad_alloc&)
+ 	{
+-		return FALSE;
+-	}
+-
++		return false;
++	}
++}
++
++void PendingLeaveList::publish()
++{
++	if (!ready) return;
+ 	ShutDownLeaveList();
+ 	InitLeaveList();
+ 	for (INT32 i = 0; i < NUM_LEAVE_LIST_SLOTS; ++i)
+ 	{
+-		gpLeaveListHead[i] = loaded.heads[i];
+-		loaded.heads[i] = nullptr;
+-		guiLeaveListOwnerProfileId[i] = loaded.owners[i];
++		gpLeaveListHead[i] = heads[i];
++		heads[i] = nullptr;
++		guiLeaveListOwnerProfileId[i] = owners[i];
+ 	}
+ 	rollback.committed = true;
++	ready = false;
++}
++
++BOOLEAN LoadLeaveItemList(CHAR8** ppBuffer)
++{
++	PendingLeaveList items;
++	if (!items.read(ppBuffer)) return FALSE;
++	items.publish();
+ 	return TRUE;
+ }
+ 
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -130,6 +130,7 @@
+ #include	 "Interface Utils.h"
+ #include "Enemy Soldier Save.h"
+ #include "BobbyRMailOrder.h"
++#include "PendingDelivery.h"
+ #include "mercs.h"
+ #include "LuaInitNPCs.h"
+ #include "BriefingRoom_Data.h"
+@@ -7140,8 +7141,9 @@
+             if (!read(owner) || owner >= NUM_PROFILES) return false;
+         }
+         INT32 orders;
+-        return read(orders) && orders >= 0 && static_cast<size_t>(orders) <= left / sizeof(NewBobbyRayOrderStruct) &&
+-            skip(orders * sizeof(NewBobbyRayOrderStruct));
++        if (!read(orders)) return false;
++        const auto bytes = SavedOrderBytes(orders);
++        return bytes != SIZE_MAX && skip(bytes);
+     }
+     bool cursorItems() {
+         static_assert(TOTAL_SOLDIERS == 1284 && NUM_WATCHED_LOCS == 3 && NUM_CIV_QUOTES == 1040);
+@@ -7793,6 +7795,18 @@
+ }
+ }
+ 
++std::size_t SavedOrderBytes(INT32 count)
++{
++    constexpr std::size_t width = sizeof(NewBobbyRayOrderStruct);
++    const std::size_t native = count < 0 || static_cast<std::size_t>(count) > SIZE_MAX / width ?
++        SIZE_MAX : static_cast<std::size_t>(count) * width;
++#ifdef P710_RUST_SAVE
++    const auto bytes = ja2_save_order_bytes(count);
++    if (bytes == native) return bytes;
++#endif
++    return native;
++}
++
+ UINT16 SavedGarrisonCount(INT32 saved, INT32 initial, INT32 patrols, UINT8 definitions)
+ {
+     UINT16 native = 0;
+diff --git a/Laptop/BobbyRMailOrder.cpp b/Laptop/BobbyRMailOrder.cpp
+--- a/Laptop/BobbyRMailOrder.cpp
++++ b/Laptop/BobbyRMailOrder.cpp
+@@ -33,6 +33,7 @@
+ #include "connect.h"
+ #include "GameSettings.h"
+ #include "BufferMan.h"
++#include "PendingDelivery.h"
+ #include <vfs/Core/vfs.h>
+ #include <vfs/Core/File/vfs_file.h>
+ #include <language.hpp>
+@@ -3053,55 +3054,46 @@
+ 
+ 
+ 
++PendingBobbyOrders::~PendingBobbyOrders()
++{
++	if (rows) MemFree(rows);
++}
++
++bool PendingBobbyOrders::read(CHAR8** buffer)
++{
++	if (!LoadDataFromBuffer(&count, *buffer, sizeof(count), "BobbyR Num Shipments")) return false;
++	const auto bytes = SavedOrderBytes(count);
++	// Negative counts fail without setting the buffer flag. For a short body
++	// retain the same checked buffer access and diagnostic as before.
++	if (count < 0 || !LoadBufferContainsElements(*buffer, static_cast<UINT32>(count),
++		sizeof(*rows), 0, "BobbyR Mail Orders") || bytes == SIZE_MAX) return false;
++	if (bytes)
++	{
++		rows = static_cast<NewBobbyRayOrderStruct*>(MemAlloc(bytes));
++		if (!rows) return false;
++		for (INT32 i = 0; i < count; ++i)
++			if (!LoadDataFromBuffer(&rows[i], *buffer, sizeof(*rows), "BobbyR Mail Order")) return false;
++	}
++	ready = true;
++	return true;
++}
++
++void PendingBobbyOrders::publish()
++{
++	if (!ready) return;
++	ShutDownBobbyRNewMailOrders();
++	gpNewBobbyrShipments = rows;
++	giNumberOfNewBobbyRShipment = count;
++	rows = nullptr;
++	ready = false;
++}
++
+ BOOLEAN NewWayOfLoadingBobbyRMailOrdersToSaveGame(CHAR8** ppBuffer)
+ {
+-	INT32		iCnt;
+-	INT32 loadedShipmentCount = 0;
+-	NewBobbyRayOrderStruct* loadedShipments = NULL;
+-
+-	//Read the number of orders
+-	if ( !LoadDataFromBuffer(&loadedShipmentCount, *ppBuffer, sizeof(INT32),
+-		"BobbyR Num Shipments") || loadedShipmentCount < 0 ||
+-		!LoadBufferContainsElements(*ppBuffer, static_cast<UINT32>(loadedShipmentCount),
+-			sizeof(NewBobbyRayOrderStruct), 0, "BobbyR Mail Orders") )
+-	{
+-		return(FALSE);
+-	}
+-
+-	if ( loadedShipmentCount != 0 )
+-	{
+-		//Allocate memory for the list
+-		loadedShipments = (NewBobbyRayOrderStruct*)MemAlloc(
+-			sizeof(NewBobbyRayOrderStruct) * loadedShipmentCount);
+-
+-		if ( loadedShipments == NULL )
+-		{
+-			Assert(0);
+-			return(FALSE);
+-		}
+-		memset(loadedShipments, 0,
+-			(sizeof(NewBobbyRayOrderStruct) * loadedShipmentCount));
+-
+-		//loop through and load all the mail order slots
+-		for ( iCnt = 0; iCnt < loadedShipmentCount; iCnt++ )
+-		{
+-			//Read the order
+-			if ( !LoadDataFromBuffer(&loadedShipments[iCnt], *ppBuffer,
+-				sizeof(NewBobbyRayOrderStruct), "BobbyR Mail Order") )
+-			{
+-				MemFree(loadedShipments);
+-				return(FALSE);
+-			}
+-		}
+-	}
+-
+-
+-
+-	ShutDownBobbyRNewMailOrders();
+-	gpNewBobbyrShipments = loadedShipments;
+-	giNumberOfNewBobbyRShipment = loadedShipmentCount;
+-
+-	return(TRUE);
++	PendingBobbyOrders orders;
++	if (!orders.read(ppBuffer)) return FALSE;
++	orders.publish();
++	return TRUE;
+ }
+ 
+ void HandleBobbyRMailOrderKeyBoardInput()
+diff --git a/Ja2/SaveDeliverySteps.inc b/Ja2/SaveDeliverySteps.inc
+--- a/Ja2/SaveDeliverySteps.inc
++++ b/Ja2/SaveDeliverySteps.inc
+@@ -77,9 +77,11 @@
+ 		#endif
+ 	}
+ 
++	PendingLeaveList items;
++	PendingBobbyOrders orders;
+ 	if (select(Step::Items, Action::Items, 70) == Action::Items)
+ 	{
+-		if ( !LoadLeaveItemList(&fileBuffer) || gfBufferLoadFailed )
++		if ( !items.read(&fileBuffer) || gfBufferLoadFailed )
+ 		{
+ 			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadLeaveItemList failed"));
+ 			saveInput.FreeBuffer();
+@@ -98,7 +100,7 @@
+ 
+ 	if (select(Step::Orders, Action::Orders, 85) == Action::Orders)
+ 	{
+-		if ( !NewWayOfLoadingBobbyRMailOrdersToSaveGame(&fileBuffer) || gfBufferLoadFailed )
++		if ( !orders.read(&fileBuffer) || gfBufferLoadFailed )
+ 		{
+ 			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("NewWayOfLoadingBobbyRMailOrdersToSaveGame failed"));
+ 			saveInput.FreeBuffer();
+@@ -112,6 +114,9 @@
+ 	//If there are any old Bobby R Mail orders, tranfer them to the new system
+ 	if (select(Step::Transfer, Action::Transfer, 85, true) == Action::Transfer)
+ 	{
++		// A legacy transfer owns the global order table, including when a
++		// version change selected both paths. Preserve its input and precedence.
++		orders.publish();
+ 		HandleOldBobbyRMailOrders();
+ 	}
+ 
+@@ -129,5 +134,8 @@
+ 			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Dealtar's Airport Shipment List");
+ 		#endif
+ 	}
++	// The postal reader has now installed its own complete replacement.
++	items.publish();
++	orders.publish();
+ 	return TRUE;
+ }
+diff --git a/tests/native-core/native_delivery_save_tests.cpp b/tests/native-core/native_delivery_save_tests.cpp
+--- a/tests/native-core/native_delivery_save_tests.cpp
++++ b/tests/native-core/native_delivery_save_tests.cpp
+@@ -42,6 +42,14 @@
+ BOOLEAN LoadLeaveItemList(CHAR8** p){return visit(6,p);}
+ void AddVehicleFuelToSave(){visit(7);}
+ BOOLEAN NewWayOfLoadingBobbyRMailOrdersToSaveGame(CHAR8** p){return visit(8,p);}
++struct PendingLeaveList {
++    BOOLEAN read(CHAR8** p){return LoadLeaveItemList(p);}
++    void publish(){}
++};
++struct PendingBobbyOrders {
++    BOOLEAN read(CHAR8** p){return NewWayOfLoadingBobbyRMailOrdersToSaveGame(p);}
++    void publish(){}
++};
+ void HandleOldBobbyRMailOrders(){visit(9);}
+ struct Postal { BOOLEAN LoadShipmentListFromSaveGame(CHAR8** p){return visit(10,p);} } gPostalService;
+ #define DebugMsg(...)
+diff --git a/tests/native-core/check_save_load_failure_propagation.py b/tests/native-core/check_save_load_failure_propagation.py
+--- a/tests/native-core/check_save_load_failure_propagation.py
++++ b/tests/native-core/check_save_load_failure_propagation.py
+@@ -34,8 +34,8 @@
+         "LoadExplosionTableFromSavedGame",
+         "LoadLightEffectsFromSavedGame",
+         "LoadItemCursorFromSavedGame",
+-        "LoadLeaveItemList",
+-        "NewWayOfLoadingBobbyRMailOrdersToSaveGame",
++        "items.read",
++        "orders.read",
+     )
+     sections = (root / "Ja2" / "SaveStrategicSections.inc").read_text(encoding="latin-1")
+     checked = {
+@@ -59,8 +59,8 @@
+     failures = []
+     for loader in loaders:
+         if loader in ("LoadVehicleMovementInfoFromSavedGame", "NewLoadVehicleMovementInfoFromSavedGame",
+-                      "LoadLeaveItemList", "NewWayOfLoadingBobbyRMailOrdersToSaveGame"):
+-            call = (rf'if \( !{loader}\(&fileBuffer\) \|\| gfBufferLoadFailed \)'
++                      "items.read", "orders.read"):
++            call = (rf'if \( !{re.escape(loader)}\(&fileBuffer\) \|\| gfBufferLoadFailed \)'
+                     r'\s*\{[^{}]*saveInput\.FreeBuffer\(\);\s*return\(FALSE\);')
+             if delivery_call not in body or not re.search(call, delivery):
+                 failures.append(loader)
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1842,6 +1842,8 @@
+   add_test(NAME save.patrol_dispatch COMMAND p710_native_militia_movement_save_tests --patrol-dispatch)
+ endif()
+ add_test(NAME saves.original_leave_item_lifecycle COMMAND p710_native_leave_item_save_tests)
++target_link_options(p710_native_leave_item_save_tests PRIVATE "LINKER:--wrap=malloc")
++add_test(NAME save.delivery_commit_matrix COMMAND p710_native_leave_item_save_tests --delivery-commit)
+ add_test(NAME save.leave_replace_matrix COMMAND p710_native_leave_item_save_tests --leave-replace)
+ target_link_options(p710_native_leave_item_save_tests PRIVATE
+   "LINKER:--wrap=_ZnwmRKSt9nothrow_t" "LINKER:--wrap=_ZN15MERC_LEAVE_ITEM4LoadEPPc")
+@@ -1853,6 +1855,8 @@
+   target_compile_definitions(p710_native_leave_item_save_tests PRIVATE P710_RUST_SAVE)
+   target_link_options(p710_native_leave_item_save_tests PRIVATE "LINKER:--wrap=ja2_save_delivery_span_187")
+   target_link_options(p710_native_leave_item_save_tests PRIVATE "LINKER:--wrap=ja2_save_leave_action")
++  target_link_options(p710_native_leave_item_save_tests PRIVATE "LINKER:--wrap=ja2_save_order_bytes")
++  add_test(NAME save.delivery_commit_dispatch COMMAND p710_native_leave_item_save_tests --delivery-commit-dispatch)
+   add_test(NAME save.leave_replace_dispatch COMMAND p710_native_leave_item_save_tests --leave-replace-dispatch)
+   add_test(NAME save.delivery_span_dispatch COMMAND p710_native_leave_item_save_tests --delivery-span-dispatch)
+   target_link_options(p710_native_leave_item_save_tests PRIVATE "LINKER:--wrap=ja2_save_postal_span_187")
+diff --git a/tests/native-core/native_leave_item_save_tests.cpp b/tests/native-core/native_leave_item_save_tests.cpp
+--- a/tests/native-core/native_leave_item_save_tests.cpp
++++ b/tests/native-core/native_leave_item_save_tests.cpp
+@@ -673,8 +673,158 @@
+     if (!record) for (unsigned n : {1u, 2u}) leaveCase(1722, 5, n);
+ }
+ }
++#include "PendingDelivery.h"
++namespace {
++bool denyOrders;
++#ifdef P710_RUST_SAVE
++unsigned orderFault, orderCalls;
++INT32 expectedOrders;
++bool observeOrders;
++#endif
++}
++extern "C" void* __real_malloc(size_t);
++extern "C" void* __wrap_malloc(size_t size) {
++    if (denyOrders && size == 2 * orderBytes) {
++        denyOrders = false;
++        return nullptr;
++    }
++    return __real_malloc(size);
++}
++#ifdef P710_RUST_SAVE
++extern "C" decltype(ja2_save_order_bytes) __real_ja2_save_order_bytes;
++extern "C" size_t __wrap_ja2_save_order_bytes(INT32 count) {
++    const auto bytes = __real_ja2_save_order_bytes(count);
++    if (!observeOrders) return bytes;
++    ++orderCalls;
++    const auto expected = count < 0 || size_t(count) > SIZE_MAX / 824 ? SIZE_MAX : size_t(count) * 824;
++    check(count == expectedOrders && bytes == expected, "signed order count and body");
++    switch (orderFault) {
++        case 1: return bytes ? 0 : SIZE_MAX;
++        case 2: return bytes == SIZE_MAX ? 824 : bytes + 824;
++        case 3: return bytes == SIZE_MAX ? 1 : SIZE_MAX;
++        default: return bytes;
++    }
++}
++#endif
++#include "MemMan.h"
++namespace deliveryTest {
++void ReportLoadProgress(const wchar_t*,unsigned) {}
++void AddVehicleFuelToSave(){std::abort();}
++void HandleOldBobbyRMailOrders(){std::abort();}
++BOOLEAN gfResetAllPlayerKnowsEnemiesFlags;
++struct Cleanup { unsigned calls=0;void FreeBuffer(){++calls;} };
++#include "SaveDeliverySteps.inc"
++
++void test(unsigned limit, INT32 count, unsigned mode, unsigned id) {
++    setupDeliverySpan();configurePostal();
++    auto& p=gPostalService;
++    check(p.CreateNewShipment(1,1,1)==1,"old shipment");
++    auto& list=p.LookupShipmentList();
++    check(list.size()==1,"one prior shipment");auto* priorPost=&list.front();
++    publishSentinelState();auto* prior=gpLeaveListHead[0];
++    LBEArray.emplace_back();auto* saved=&LBEArray.back();saved->uniqueID=19;gLastLBEUniqueID=20;
++    auto* previous=gpNewBobbyrShipments=static_cast<NewBobbyRayOrderStruct*>(MemAlloc(orderBytes));
++    if (!previous)std::abort();
++    std::memset(previous,0,orderBytes);previous->uiPackageWeight=12345;
++    giNumberOfNewBobbyRShipment=1;
++    giMAXIMUM_NUMBER_OF_PLAYER_SLOTS=4;ContractRenewalList.assign(deliverySlots,{});
++    for (unsigned pass=0;pass<2;++pass) {
++        auto bytes=deliveryFixture(4,0);bytes.resize(leaveOffset(4));
++        auto first=deliveryBag(),last=first;
++        put(first,73,id);put(last,73,id+1);
++        auto entries=table();occupied(entries,259,last,1);occupied(entries,0,first,1);
++        put(entries,1718,UINT32(33));
++        bytes.insert(bytes.end(),entries.begin(),entries.end());
++        const auto start=bytes.size();check(start==1749,"order position");
++        const INT32 n=pass?2:count;
++        append(bytes,n);
++        const unsigned actual=n>=0 && n<=2?unsigned(n):2u;
++        for (size_t i=0;i<actual*orderBytes;++i)bytes.push_back(UINT8(i+23));
++        auto postal=postalHeader(1);addShipment(postal,7,3,1,2);
++        if(!pass && mode==1)put(postal,40,UINT16(16001));
++        if(!pass && mode==2)put(postal,12+offsetof(WireShipment,usDestinationID),UINT16(0));
++        bytes.insert(bytes.end(),postal.begin(),postal.end());
++        auto data=bytes;
++        gpLoadBufferStart=reinterpret_cast<CHAR8*>(data.data());auto* cursor=gpLoadBufferStart;
++        giLoadBufferSize=pass?bytes.size():limit;gfBufferLoadFailed=FALSE;
++        check(unsigned(giLoadBufferSize)<=bytes.size(),"limit");
++        Cleanup cleanup;UINT8 bits=0;
++        const auto limitNow = size_t(giLoadBufferSize);
++        const auto end = start + 4 + actual * orderBytes;
++        const bool full = n >= 0 && n <= 2 && limitNow >= end;
++#ifdef P710_RUST_SAVE
++        observeOrders = true;
++        orderCalls = 0;
++        expectedOrders = n;
++#endif
++        const bool recording = record;
++        record = false;
++        region(bytes, limitNow, 4, full ? end : 0);
++        record = recording;
++        denyOrders = !pass && mode == 3;
++        bool ok=ReadDeliverySteps(cursor,cleanup,187,bits);
++#ifdef P710_RUST_SAVE
++        observeOrders = false;
++        check(orderCalls == (limitNow >= start + 4 ? 2u : 0u), "order decision in preflight and reader");
++#endif
++        check(!denyOrders, "order reservation reached");
++        if (!pass && mode == 3)
++            check(!ok && !gfBufferLoadFailed && cursor == gpLoadBufferStart + start + 4, "reservation refused");
++        size_t used=cursor-gpLoadBufferStart;
++        check(bits==0 && cleanup.calls==unsigned(!ok) && data==bytes,"delivery cleanup");
++        gpLoadBufferStart=nullptr;giLoadBufferSize=0;
++        check(!LBEArray.empty() && &LBEArray.front()==saved && saved->uniqueID==19,"old bag");
++        if(ok){
++            check(gpLeaveListHead[0] && gpLeaveListHead[259] && guiLeaveListOwnerProfileId[259]==33,"new items");
++            check(LBEArray.back().uniqueID==int(id+1) && gLastLBEUniqueID==int(id+2),"new bags");
++        }else check(sentinelStateIsPublished() && gpLeaveListHead[0]==prior && gLastLBEUniqueID==20,"old items");
++        if(ok){
++            check(giNumberOfNewBobbyRShipment==n && (n?gpNewBobbyrShipments &&
++                  !std::memcmp(data.data()+start+4,gpNewBobbyrShipments,actual*orderBytes):!gpNewBobbyrShipments),"new orders");
++        }else check(gpNewBobbyrShipments==previous && giNumberOfNewBobbyRShipment==1 && previous->uiPackageWeight==12345,"old orders");
++        check(list.size()==1 && (ok ? list.front().usID==7 && list.front().ShipmentPackages.size()==2 :
++              &list.front()==priorPost && list.front().usID==1),"shipment publication");
++        check(LBEArray.size()==(ok?3u:1u) && (!pass || ok) && (!ok || used==bytes.size()),"retry");
++        if(failures)std::exit(1);
++        if(!pass && record){
++            const bool items = guiLeaveListOwnerProfileId[259] == 33;
++            const bool orders = giNumberOfNewBobbyRShipment == n &&
++                (n != 1 || gpNewBobbyrShipments->uiPackageWeight != 12345);
++            const UINT32 row[]={unsigned(ok),unsigned(gfBufferLoadFailed),UINT32(used),cleanup.calls,
++                unsigned(items),unsigned(orders),UINT32(LBEArray.size()),UINT32(gLastLBEUniqueID)};
++            check(std::fwrite(row,4,8,stdout)==8,"delivery record");
++        }
++        if(ok)break;
++        id+=2;
++    }
++    resetState();LBEArray.clear();gLastLBEUniqueID=0;BobbyRayMailOrderEndGameShutDown();
++}
++void matrix() {
++    for (INT32 n : {0, 1, 2})
++        for (unsigned mode = 0; mode < 3; ++mode) test(1797 + 824*n, n, mode, 72);
++    for (INT32 n : {INT32_MIN, -1, 3, 65535, INT32_MAX}) test(3445, n, 0, 72);
++    for (INT32 n : {0, 1, 2})
++        for (unsigned cut = 1745; cut < 1797u + 824*n; ++cut) test(cut, n, 0, 72);
++    if (!record) test(3445, 2, 3, 72);
++}
++}
+ int main(int argc, char** argv)
+ {
++    record = argc == 2 && !std::strcmp(argv[1], "--delivery-commit-record");
++    if (record || (argc == 2 && !std::strcmp(argv[1], "--delivery-commit"))) {
++        deliveryTest::matrix();
++        if (!record) std::puts("PASS: staged delivery tables");
++        return failures || std::ferror(stdout) ? 1 : 0;
++    }
++#ifdef P710_RUST_SAVE
++    if (argc == 2 && !std::strcmp(argv[1], "--delivery-commit-dispatch")) {
++        for (orderFault = 1; orderFault <= 3; ++orderFault) deliveryTest::matrix();
++        orderFault = 0;
++        deliveryTest::matrix();
++        std::puts("PASS: order size substitutions and retries");
++        return failures ? 1 : 0;
++    }
++#endif
+     record = argc == 2 && !std::strcmp(argv[1], "--leave-replace-record");
+     if (record || (argc == 2 && !std::strcmp(argv[1], "--leave-replace"))) {
+         leaveMatrix();

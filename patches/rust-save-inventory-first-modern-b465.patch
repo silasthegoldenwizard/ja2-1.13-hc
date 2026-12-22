@@ -1,0 +1,44 @@
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -702,6 +702,7 @@
+ add_test(NAME save.inventory_pool_bounds COMMAND p710_native_inventory_pool_save_tests --bounds)
+ add_test(NAME save.inventory_pool_lbe COMMAND p710_native_inventory_pool_save_tests --lbe)
+ add_test(NAME save.inventory_pool_legacy COMMAND p710_native_inventory_pool_save_tests --legacy)
++add_test(NAME save.inventory_pool_first_modern COMMAND p710_native_inventory_pool_save_tests --first-modern)
+ add_test(NAME save.inventory_pool_wire COMMAND p710_native_inventory_pool_save_tests --wire)
+ add_test(NAME save.inventory_writer COMMAND p710_native_inventory_pool_save_tests --writer)
+ if(P710_RUST_SAVE)
+diff --git a/tests/native-core/native_inventory_pool_save_tests.cpp b/tests/native-core/native_inventory_pool_save_tests.cpp
+--- a/tests/native-core/native_inventory_pool_save_tests.cpp
++++ b/tests/native-core/native_inventory_pool_save_tests.cpp
+@@ -1150,7 +1150,8 @@
+         const bool metadata = argc == 2 && std::strcmp(argv[1], "--wire") == 0;
+         const bool old = argc == 2 && std::strcmp(argv[1], "--legacy") == 0;
+         const bool lbe = argc == 2 && std::strcmp(argv[1], "--lbe") == 0;
+-        const bool limits = argc == 2 && std::strcmp(argv[1], "--bounds") == 0;
++        const bool firstModern = argc == 2 && std::strcmp(argv[1], "--first-modern") == 0;
++        const bool limits = firstModern || (argc == 2 && std::strcmp(argv[1], "--bounds") == 0);
+ #ifdef P710_RUST_SAVE
+         const bool wireDispatch = argc == 2 && std::strcmp(argv[1], "--wire-dispatch") == 0;
+         const bool dispatch = argc == 2 && std::strcmp(argv[1], "--dispatch") == 0;
+@@ -1170,7 +1171,8 @@
+             check(lifetime.initialized, "Originalen Dateimanager initialisieren");
+             VAL_SLOT_START = 0;
+             std::strcpy(gSaveDir, "saves");
+-            guiCurrentSaveGameVersion = SAVE_GAME_VERSION;
++            static_assert(NIV_SAVEGAME_DATATYPE_CHANGE == 102);
++            guiCurrentSaveGameVersion = firstModern ? NIV_SAVEGAME_DATATYPE_CHANGE : SAVE_GAME_VERSION;
+             check(guiCurrentSaveGameVersion >= NIV_SAVEGAME_DATATYPE_CHANGE, "Aktuelles Itemformat");
+             CHAR8 name[1024]{};
+             CreateSavedGameFileNameFromNumber(slot, name);
+@@ -1227,7 +1229,8 @@
+             return 0;
+         }
+         if (limits) {
+-            std::puts("PASS: 14 pool cases and 40 slot counts");
++            std::puts(firstModern ? "PASS: version 102, 26 bytes rejected before header, 27 accepted"
++                                  : "PASS: 14 pool cases and 40 slot counts");
+             return 0;
+         }
+ #ifdef P710_RUST_SAVE

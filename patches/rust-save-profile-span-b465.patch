@@ -1,0 +1,428 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -6844,8 +6844,10 @@
+ {
+ #ifdef P710_RUST_SAVE
+     const auto span = ja2_save_event_span(available, count, sizeof(STRATEGICEVENT));
+-    // Never form a pointer outside the input, even on an invalid ABI result.
+-    return span >= sizeof(count) && span <= available ? span : 0;
++    // Check the exact event count before using the offset for the laptop and profiles.
++    if (span < sizeof(count) || span > available) return 0;
++    const auto bytes = span - sizeof(count);
++    return bytes % sizeof(STRATEGICEVENT) == 0 && bytes / sizeof(STRATEGICEVENT) == count ? span : 0;
+ #else
+     if (available < sizeof(count) || count > (available - sizeof(count)) / sizeof(STRATEGICEVENT))
+         return 0;
+@@ -6860,7 +6862,67 @@
+ }
+ #endif
+ 
+-static bool LaptopBlockFits(const CHAR8* buffer, std::size_t remaining)
++// These bounds describe the native Linux buffer reader, not sizeof(MERCPROFILESTRUCT).
++static size_t ProfilePrefix(UINT32 version) {
++    static_assert(NIV_SAVEGAME_DATATYPE_CHANGE == 102 && STOMP12_SAVEGAME_DATATYPE_CHANGE == 111 &&
++                  STOMP12_SAVEGAME_DATATYPE_CHANGE2 == 113 && ENLARGED_OPINIONS == 141 &&
++                  MERC_PROFILE_INSERTION_DATA == 185 && sizeof(INT32) == 4 && sizeof(STRUCT_Records) == 104);
++    static_assert(NUM_PROFILES_v111 == 170 && NUM_PROFILES == 255 && SAVE_GAME_VERSION == 187);
++#ifndef _WIN32
++    static_assert(p710::profile101::wireSize == 716 && sizeof(gMercProfiles[0].zName) == 120);
++#endif
++    const size_t native = version < 102 ? 716 : version < 111 ? 724 : version < 113 ? 713 :
++                          version < 141 ? 740 : version < 185 ? 920 : 924;
++#ifdef P710_RUST_SAVE
++    const auto offset = ja2_save_profile_prefix(version);
++    if (offset == native) return offset;
++#endif
++    return native;
++}
++
++static size_t ProfileSpan(UINT32 version, size_t remaining, size_t prefix, INT32 count) {
++    if (version < 111) {
++#ifdef P710_RUST_SAVE
++        const auto bytes = ja2_save_profile_span(version, remaining, count);
++        if (bytes == prefix && remaining >= bytes) return bytes;
++#endif
++        return remaining >= prefix ? prefix : 0;
++    }
++    // Independent measured tail sizes, including records, opinions and growth bytes.
++    const size_t suffix = version < 145 ? 104 : version < 146 ? 105 : version < 151 ? 106 :
++            version < 156 ? 107 : version < 157 ? 3167 : version < 163 ? 5462 :
++            version < 173 ? 6482 : version < 180 ? 6486 : version < 184 ? 6490 : 6501;
++    const size_t base = prefix + sizeof(INT32) + suffix;
++#ifdef P710_RUST_SAVE
++    const auto bytes = ja2_save_profile_span(version, remaining, count);
++    if (count >= 0 && bytes >= base && bytes <= remaining && (bytes - base) % 12 == 0 &&
++        (bytes - base) / 12 == static_cast<size_t>(count)) return bytes;
++#endif
++    if (count < 0 || remaining < base || static_cast<size_t>(count) > (remaining - base) / 12) return 0;
++    return base + static_cast<size_t>(count) * 12;
++}
++
++static bool ProfilesFit(const CHAR8* start, size_t remaining, UINT32 version) {
++    // Unknown future layouts stay on the original reader's path.
++    if (version > 187) return true;
++    const size_t prefix = ProfilePrefix(version);
++    // 102–110 stop at the first POD size check, before any inventory count.
++    const unsigned profiles = version < 102 ? NUM_PROFILES_v111 : version < 111 ? 1 : NUM_PROFILES;
++    for (unsigned i = 0; i < profiles; ++i) {
++        INT32 count = 0;
++        if (version >= 111) {
++            if (remaining < prefix + sizeof(count)) return false;
++            memcpy(&count, start + prefix, sizeof(count));
++        }
++        const auto bytes = ProfileSpan(version, remaining, prefix, count);
++        if (!bytes) return false;
++        start += bytes;
++        remaining -= bytes;
++    }
++    return true;
++}
++
++static bool LaptopBlockFits(const CHAR8* buffer, std::size_t& remaining)
+ {
+     using Header = LaptopSaveInfoStruct;
+     static_assert(std::is_standard_layout<Header>::value,
+@@ -6883,8 +6945,18 @@
+     const std::size_t span = ja2_save_laptop_span(
+         remaining, sizeof(Header), sizeof(BobbyRayOrderStruct), sizeof(LIFE_INSURANCE_PAYOUT),
+         ordersUsed, orders, payoutsUsed, payouts);
+-    return span >= sizeof(Header) && span <= remaining;
+-#else
++    if (span < sizeof(Header) || span > remaining) return false;
++    // An in-range but incorrect length would shift the first inventory count.
++    {
++        const auto attachments = span - sizeof(Header);
++        const auto first = ordersUsed ? size_t{orders} * sizeof(BobbyRayOrderStruct) : 0;
++        if (attachments >= first && attachments - first ==
++            (payoutsUsed ? size_t{payouts} * sizeof(LIFE_INSURANCE_PAYOUT) : 0)) {
++            remaining -= span;
++            return true;
++        }
++    }
++#endif
+     remaining -= sizeof(Header);
+     if (ordersUsed != 0)
+     {
+@@ -6893,10 +6965,19 @@
+         remaining -= std::size_t{orders} * sizeof(BobbyRayOrderStruct);
+     }
+ 
+-    return payoutsUsed == 0 ||
+-           payouts <= remaining / sizeof(LIFE_INSURANCE_PAYOUT);
+-#endif
+-}
++    if (payoutsUsed != 0) {
++        if (payouts > remaining / sizeof(LIFE_INSURANCE_PAYOUT)) return false;
++        remaining -= std::size_t{payouts} * sizeof(LIFE_INSURANCE_PAYOUT);
++    }
++    return true;
++}
++
++#if defined(P710_NATIVE_HOST)
++bool NativeTestProfilesFit(const CHAR8* start, size_t remaining, UINT32 version)
++{
++    return ProfilesFit(start, remaining, version);
++}
++#endif
+ 
+ #include "SaveStrategicSections.inc"
+ #include "SaveDeliverySteps.inc"
+@@ -7109,12 +7190,21 @@
+ 		return(FALSE);
+ 	}
+ 
+-	if (!LaptopBlockFits(eventBuffer + eventSpan, eventBytes - eventSpan))
++	auto remaining = eventBytes - eventSpan;
++	if (!LaptopBlockFits(eventBuffer + eventSpan, remaining))
+ 	{
+ 		DebugMsg(TOPIC_JA2, DBG_LEVEL_3,
+ 			String("Laptop block exceeds save buffer before teardown"));
+ 		saveInput.FreeBuffer();
+ 		return(FALSE);
++	}
++
++	const auto* profiles = gpLoadBufferStart + (static_cast<size_t>(giLoadBufferSize) - remaining);
++	if (!ProfilesFit(profiles, remaining, SaveGameHeader.uiSavedGameVersion))
++	{
++		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Mercenary profiles exceed save buffer before teardown"));
++		saveInput.FreeBuffer();
++		return FALSE;
+ 	}
+ 
+ 	gLastLoadAttempt.fPreservedCurrentState = FALSE;
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1036,6 +1036,7 @@
+ add_test(NAME save.soldiers_matrix COMMAND p710_native_save_header_tests --soldiers)
+ add_test(NAME save.profile_items_matrix COMMAND p710_native_save_header_tests --profile-items)
+ add_test(NAME save.profile_items_short COMMAND p710_native_save_header_tests --profile-items-short)
++add_test(NAME save.profile_bounds COMMAND p710_native_save_header_tests --profile-bounds)
+ add_test(NAME save.opinions_matrix COMMAND p710_native_save_header_tests --opinions)
+ add_test(NAME save.opinions_legacy COMMAND p710_native_save_header_tests --opinions-legacy)
+ add_test(NAME save.profiles_matrix COMMAND p710_native_save_header_tests --profiles)
+@@ -1061,7 +1062,7 @@
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_save_header_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_save_header_tests PRIVATE P710_RUST_SAVE)
+-  foreach(symbol IN ITEMS embedded_step soldier_slot soldier_keys profile_items profile_item opinion_columns expand_opinion profile_count profile_action header_route quick_load slot hint navigate shortcut turn layout select filename header version field read elements
++  foreach(symbol IN ITEMS embedded_step soldier_slot soldier_keys profile_items profile_item opinion_columns expand_opinion profile_prefix profile_span profile_count profile_action header_route quick_load slot hint navigate shortcut turn layout select filename header version field read elements
+       history_encode history_decode finance_encode finance_decode
+       history_page finance_page ledger_count ledger_last
+       finance_scan finance_sum finance_debits posting cash_pack cash_unpack
+@@ -1071,6 +1072,7 @@
+   add_test(NAME save.embedded_dispatch COMMAND p710_native_save_header_tests --embedded-dispatch)
+   add_test(NAME save.soldiers_dispatch COMMAND p710_native_save_header_tests --soldiers-dispatch)
+   add_test(NAME save.profile_items_dispatch COMMAND p710_native_save_header_tests --profile-items-dispatch)
++  add_test(NAME save.profile_bounds_dispatch COMMAND p710_native_save_header_tests --profile-bounds-dispatch)
+   add_test(NAME save.opinions_dispatch COMMAND p710_native_save_header_tests --opinions-dispatch)
+   add_test(NAME save.profiles_dispatch COMMAND p710_native_save_header_tests --profiles-dispatch)
+   add_test(NAME save.header_route_dispatch COMMAND p710_native_save_header_tests --header-route-dispatch)
+diff --git a/tests/native-core/native_save_header_tests.cpp b/tests/native-core/native_save_header_tests.cpp
+--- a/tests/native-core/native_save_header_tests.cpp
++++ b/tests/native-core/native_save_header_tests.cpp
+@@ -136,6 +136,7 @@
+ extern void LoadSavedGameWarningMessageBoxCallBack(UINT8);
+ extern void LoadSavedGameDeleteAllSaveGameMessageBoxCallBack(UINT8);
+ extern BOOLEAN SaveMercProfiles(HWFILE);
++extern bool NativeTestProfilesFit(const CHAR8*, size_t, UINT32);
+ extern BOOLEAN LoadSavedMercProfiles(CHAR8**);
+ #include "Overhead.h"
+ #include "Soldier Create.h"
+@@ -1444,6 +1445,88 @@
+     }
+ }
+ #endif
++
++namespace profileBounds {
++#ifdef P710_RUST_SAVE
++unsigned fault, prefixes, spans;
++extern "C" size_t __real_ja2_save_profile_prefix(UINT32);
++extern "C" size_t __wrap_ja2_save_profile_prefix(UINT32 version) {
++    ++prefixes;
++    const auto offset = __real_ja2_save_profile_prefix(version);
++    if (fault == 1) return offset - 1;
++    if (fault == 2) return 0;
++    if (fault == 3) return SIZE_MAX;
++    return offset;
++}
++extern "C" size_t __real_ja2_save_profile_span(UINT32, size_t, INT32);
++extern "C" size_t __wrap_ja2_save_profile_span(UINT32 version, size_t remaining, INT32 count) {
++    ++spans;
++    const auto n = __real_ja2_save_profile_span(version, remaining, count);
++    switch (fault) {
++        case 4: return 0;
++        case 5: return n ? n - 1 : remaining;
++        case 6: return n + 1;
++        case 7: return SIZE_MAX;
++        case 8: return remaining;
++        case 9: return n >= 12 ? n - 12 : 12;
++        case 10: return n + 12;
++        default: return n;
++    }
++}
++#endif
++
++void matrix() {
++    for (unsigned v = 0; v <= 187; ++v) {
++        // Independent end offsets measured on the buffer reader with empty inventory.
++        const unsigned base = v < 102 ? 716 : v < 111 ? 724 : v < 113 ? 821 : v < 141 ? 848 :
++            v < 145 ? 1028 : v == 145 ? 1029 : v < 151 ? 1030 : v < 156 ? 1031 : v == 156 ? 4091 :
++            v < 163 ? 6386 : v < 173 ? 7406 : v < 180 ? 7410 : v < 184 ? 7414 : v == 184 ? 7425 : 7429;
++        const unsigned offset = v < 113 ? 713 : v < 141 ? 740 : v < 185 ? 920 : 924;
++        const unsigned count = v < 102 ? 170 : v < 111 ? 1 : 255;
++        ProfileBytes data(1, 42); // Deliberately unaligned.
++        std::vector<size_t> positions;
++        for (unsigned i = 0; i < count; ++i) {
++            positions.push_back(data.size() - 1);
++            const INT32 n = v < 111 ? 0 : v == 187 && i == 254 ? 65537 : (i * 17 + v) % 61;
++            data.resize(data.size() + base + n * 12, 0x55);
++            if (v >= 111) std::memcpy(data.data() + 1 + positions.back() + offset, &n, 4);
++        }
++        const auto full = data.size() - 1;
++        const auto copy = data;
++        auto probe = [&](size_t limit, bool expected, unsigned calls) {
++#ifdef P710_RUST_SAVE
++            prefixes = spans = 0;
++#endif
++            check(NativeTestProfilesFit(data.data() + 1, limit, v) == expected, "profile table extent");
++#ifdef P710_RUST_SAVE
++            check(prefixes == 1 && spans == calls, "profile bound dispatch");
++#else
++            (void)calls;
++#endif
++        };
++        for (unsigned index : {0u, count / 2, count - 1}) {
++            const auto start = positions[index];
++            const auto end = index + 1 == count ? full : positions[index + 1];
++            probe(start, false, index + unsigned(v < 111));
++            probe(end - 1, false, index + 1);
++            if (v >= 111) {
++                probe(start + offset + 3, false, index);
++                probe(start + offset + 4, false, index + 1);
++                for (INT32 bad : {INT32_MIN, -1, INT32_MAX, 357913942}) {
++                    const auto pos = 1 + start + offset;
++                    std::memcpy(data.data() + pos, &bad, 4);
++                    probe(full, false, index + 1);
++                    std::memcpy(data.data() + pos, copy.data() + pos, 4);
++                }
++            }
++            probe(full, true, count);
++        }
++        check(copy == data, "profile preflight changed bytes");
++    }
++    for (UINT32 v : {188u, 65723u, UINT32_MAX})
++        check(NativeTestProfilesFit(nullptr, 0, v), "future version must not assume current layout");
++}
++}
+ 
+ struct HeaderRouteProbe {
+     bool active;
+@@ -4151,6 +4234,25 @@
+             if (!recording) std::cout << "PASS: 32 profile opinion sequences\n";
+             return std::cout ? 0 : 1;
+         }
++        if (argc == 2 && !std::strcmp(argv[1], "--profile-bounds")) {
++            profileBounds::matrix();
++            cleanup();
++            std::cout << "PASS: profile bounds through version 187\n";
++            return 0;
++        }
++#ifdef P710_RUST_SAVE
++        if (argc == 2 && !std::strcmp(argv[1], "--profile-bounds-dispatch")) {
++            for (unsigned i = 1; i <= 10; ++i) {
++                profileBounds::fault = i;
++                profileBounds::matrix();
++                profileBounds::fault = 0;
++                profileBounds::matrix();
++            }
++            cleanup();
++            std::cout << "PASS: profile bound substitutions and clean retries\n";
++            return 0;
++        }
++#endif
+         if (argc != 1) {
+ #ifdef P710_RUST_SAVE
+             if (argc == 2 && !std::strcmp(argv[1], "--hints-dispatch")) {
+diff --git a/tests/native-core/native_save_input_tests.cpp b/tests/native-core/native_save_input_tests.cpp
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -328,25 +328,34 @@
+     return ((laptopCase & 2u) ? sizeof(BobbyRayOrderStruct) : 0u)
+         + ((laptopCase & 4u) ? sizeof(LIFE_INSURANCE_PAYOUT) : 0u);
+ }
++// Only complete upstream fixtures also need space for the reachable profiles.
++// Versions 119 and 120: 740 prefix + 4 zero count + 104 statistics.
++std::size_t profileFixtureBytes() {
++    if (eventCases && !eventRead && !laptopEffect && !eventEffect) return 0;
++    if (optionCommit && optionVersion < 102) return 170 * 716;
++    if (optionCommit && optionVersion < 111) return 724;
++    if (scenario == Scenario::OldCommit) return fixedEffect ? 724 : 170 * 716;
++    return 255 * 848;
++}
+ Case eventCase() {
+-    if (eventEffect) return {eventOffset + sizeof(UINT32) + sizeof(STRATEGICEVENT) + laptopHeader, 0};
++    if (eventEffect) return {eventOffset + sizeof(UINT32) + sizeof(STRATEGICEVENT) + laptopHeader + profileFixtureBytes(), 0};
+     if (laptopCases) {
+         constexpr auto afterEvents = eventOffset + sizeof(UINT32) + sizeof(STRATEGICEVENT);
+         if (laptopCase == laptopAbsentCase) return {afterEvents, 0};
+-        return {afterEvents + laptopHeader + laptopTail() - (eventShort && !laptopEffect ? 1u : 0u), 0};
++        return {afterEvents + laptopHeader + laptopTail() + profileFixtureBytes() - (eventShort && !laptopEffect ? 1u : 0u), 0};
+     }
+     return {eventOffset + sizeof(UINT32) + (eventHeaderShort ? 0 : sizeof(STRATEGICEVENT))
+-            + (eventShort ? 0u : laptopHeader) - (eventShort ? 1u : 0u), 0};
++            + (eventShort ? 0u : laptopHeader + profileFixtureBytes()) - (eventShort ? 1u : 0u), 0};
+ }
+ bool needsLaptopFixture() {
+     return scenario == Scenario::Commit || scenario == Scenario::OldCommit ||
+         scenario == Scenario::TacticalEntry || scenario == Scenario::ClockEntry;
+ }
+ std::size_t inputAllocationLimit() {
+-    return allocationLimit + (needsLaptopFixture() ? laptopHeader : 0u);
++    return allocationLimit + (needsLaptopFixture() ? laptopHeader + profileFixtureBytes() : 0u);
+ }
+ Case withLaptopFixture(Case spec) {
+-    if (needsLaptopFixture()) spec.physical += laptopHeader;
++    if (needsLaptopFixture()) spec.physical += laptopHeader + profileFixtureBytes();
+     return spec;
+ }
+ char sentinel;
+@@ -388,6 +397,9 @@
+             const auto available = count - laptop;
+             std::memset(head, 0, available < laptopHeader ? available : laptopHeader);
+             if (laptopHeader > available) return;
++            const auto used = laptopHeader + (laptopCases ? laptopTail() : 0u);
++            if (used <= available && profileFixtureBytes() <= available - used)
++                std::memset(head + used, 0, profileFixtureBytes());
+             if (laptopCases) {
+                 // Used enables an array. It is not the count; inactive counts can be nonzero.
+                 head[offsetof(LaptopSaveInfoStruct, usNumberOfBobbyRayOrderItems)] = (laptopCase & 2u) ? 1 : 7;
+@@ -963,11 +975,11 @@
+         check(count == 1 && available == p.logical - eventOffset);
+         check(span == (available < full ? 0u : full));
+         if (eventEffect) {
+-            check(available == full + laptopHeader);
++            check(available == full + laptopHeader + profileFixtureBytes());
+             if (eventEffect == 1) return 0;
+             if (eventEffect == 2) return SIZE_MAX;
+             if (eventEffect == 3) return 3;
+-            // Valid as an offset, but leaves one byte too few for the laptop.
++            // In bounds, but would shift the laptop and all profile counts.
+             return span + 1;
+         }
+     }
+@@ -986,11 +998,15 @@
+         check(ordersUsed == ((laptopCase & 2u) ? 2 : 0) && orders == ((laptopCase & 2u) ? 1 : 7));
+         check(payoutsUsed == ((laptopCase & 4u) ? 255 : 0) && payouts == ((laptopCase & 4u) ? 1 : 9));
+         const bool shortened = eventShort && !laptopEffect;
+-        check(available == laptopHeader + laptopTail() - (shortened ? 1u : 0u));
++        check(available == laptopHeader + laptopTail() + profileFixtureBytes() - (shortened ? 1u : 0u));
+         check(span == (shortened ? 0u : laptopHeader + laptopTail()));
+     }
+     ++laptopRustCalls;
+-    return laptopEffect ? 0 : span;
++    if (!laptopEffect) return span;
++    if (!eventRead) return 0;
++    // Both attachments followed by exactly 255 profiles. A shifted start is one byte short.
++    check(laptopCase == 7 && span < available && available - span == 255 * 848);
++    return span + 1;
+ }
+ extern "C" Ja2SaveTacticalTeamPlan __real_ja2_save_tactical_teams(Ja2SaveTacticalTeams);
+ extern "C" Ja2SaveTacticalTeamPlan __wrap_ja2_save_tactical_teams(Ja2SaveTacticalTeams input) {
+@@ -1246,7 +1262,7 @@
+             check(*static_cast<UINT32*>(destination) == 1);
+             return result;
+         }
+-        check(cursor == gpLoadBufferStart + giLoadBufferSize - laptopHeader - (laptopCases ? laptopTail() : 0u));
++        check(cursor == gpLoadBufferStart + giLoadBufferSize - profileFixtureBytes() - laptopHeader - (laptopCases ? laptopTail() : 0u));
+         mark(EventReader);
+         throw AtEventReader;
+     }
+@@ -1915,7 +1931,7 @@
+     };
+     const unsigned runs = optionCommit ? 5u : fixedEffect ? 4u : semantic || semanticEffects
+         ? sizeof semanticScenarios / sizeof *semanticScenarios
+-        : (eventCases ? (laptopEffect ? 1u : laptopCases ? laptopAbsentCase + 1u : eventEffects ? 4u : 3u) : tacticalShort || clockShort ? 2u :
++        : (eventCases ? (laptopEffect ? 2u : laptopCases ? laptopAbsentCase + 1u : eventEffects ? 4u : 3u) : tacticalShort || clockShort ? 2u :
+             (headerReturns || preflight || commit || tacticalReject || tacticalTeamReject || tacticalEntry || clockEntry
+             ? 1u
+             : (effects ? sizeof targets / sizeof *targets : sizeof cases / sizeof *cases)));
+@@ -1947,7 +1963,7 @@
+         eventSpanCalls = 0;
+         eventEffect = eventEffects ? iCase + 1 : 0;
+         laptopCase = laptopEffect ? 7u : iCase;
+-        eventRead = eventCases && !eventEffects && !laptopEffect && (laptopCases ? (iCase & 1u) != 0 : iCase == 2);
++        eventRead = eventCases && !eventEffects && (laptopCases ? (iCase & 1u) != 0 : iCase == 2);
+         if (eventRead) scenario = Scenario::ClockEntry;
+         optionsPasses = scenario != Scenario::InvalidOptions;
+         const unsigned id = preflight || commit || semantic || semanticEffects || tacticalReject || tacticalTeamReject ||
+@@ -2105,7 +2121,7 @@
+     else if (eventEffects)
+         std::puts("input: four substituted event spans stop before teardown and laptop header access");
+     else if (laptopEffect)
+-        std::puts("input: substituted zero rejects intact laptop before teardown and releases buffer once");
++        std::puts("input: zero rejects before teardown; shifted laptop span falls back with both attachments");
+     else if (laptopCases)
+         std::puts("input: absent laptop and four short blocks rejected before teardown; four exact prefixes accepted");
+     else if (eventCases)

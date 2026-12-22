@@ -1,0 +1,338 @@
+diff --git a/TileEngine/physics.cpp b/TileEngine/physics.cpp
+--- a/TileEngine/physics.cpp
++++ b/TileEngine/physics.cpp
+@@ -21,6 +21,11 @@
+ #include "connect.h"
+ #include "PATHAI.H"
+ #include "BufferMan.h"
++#include "MapLBERollback.h"
++#include <new>
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++#endif
+ 
+ 
+ //forward declarations of common classes to eliminate includes
+@@ -111,9 +116,11 @@
+ BOOLEAN CheckForCatcher( REAL_OBJECT *pObject, UINT16 usStructureID );
+ 
+ 
++static constexpr auto physicsPodBytes = SIZEOF_REAL_OBJECT_POD;
++
+ void REAL_OBJECT::initialize()
+ {
+-	memset(this, 0, SIZEOF_REAL_OBJECT_POD);
++	memset(this, 0, physicsPodBytes);
+ 	this->Obj.initialize();
+ }
+ 
+@@ -2861,44 +2868,66 @@
+ }
+ 
+ 
+-BOOLEAN	LoadPhysicsTableFromSavedGame(CHAR8** ppBuffer)
+-{
+-	UINT16	usCnt = 0;
+-	UINT32 loadedObjectCount = 0;
+-	REAL_OBJECT loadedObjects[NUM_OBJECT_SLOTS];
+-
+-	//Load the number of REAL_OBJECTs in the array
+-	if ( !LoadDataFromBuffer(&loadedObjectCount, *ppBuffer, sizeof(UINT32),
+-		"PhysicsTable object amount") || loadedObjectCount > NUM_OBJECT_SLOTS )
+-		return false;
+-
+-	//loop through and add the objects
+-	for ( usCnt = 0; usCnt < loadedObjectCount; usCnt++ )
+-	{
+-		//Load the the REAL_OBJECT structure
+-		if ( !loadedObjects[usCnt].Load(ppBuffer) )
+-		{
+-			return(FALSE);
+-		}
+-
+-		loadedObjects[usCnt].pNode = NULL;
+-		loadedObjects[usCnt].pShadow = NULL;
+-		loadedObjects[usCnt].iID = usCnt;
+-	}
+-
+-
+-
+-	for ( int x = 0; x < NUM_OBJECT_SLOTS; ++x )
+-	{
+-		ObjectSlots[x].initialize();
+-	}
+-	for ( usCnt = 0; usCnt < loadedObjectCount; usCnt++ )
+-	{
+-		ObjectSlots[usCnt] = loadedObjects[usCnt];
+-	}
+-	guiNumObjectSlots = loadedObjectCount;
+-
+-	return(TRUE);
++static UINT8 PhysicsStep(UINT32 count, UINT32 ready)
++{
++	static_assert(NUM_OBJECT_SLOTS == 50);
++	const UINT8 native = count > NUM_OBJECT_SLOTS || ready > count ? UINT8_MAX :
++		ready == count ? NUM_OBJECT_SLOTS : static_cast<UINT8>(ready);
++#ifdef P710_RUST_SAVE
++	const auto result = ja2_save_physics_step(count, ready);
++	if (result == native) return result;
++#endif
++	return native;
++}
++
++// The original OBJECTTYPE assignment also repairs action items. Do it on
++// the pending table. The final transfer cannot allocate or run it again.
++static void PublishPhysicsSlot(REAL_OBJECT& slot, const REAL_OBJECT& loaded, OBJECTTYPE& item) noexcept
++{
++	// Only the serialized prefix, never the owning OBJECTTYPE.
++	memcpy(static_cast<void*>(&slot), &loaded, physicsPodBytes);
++	slot.Obj.usItem = item.usItem;
++	slot.Obj.ubNumberOfObjects = item.ubNumberOfObjects;
++	slot.Obj.ubMission = item.ubMission;
++	slot.Obj.fFlags = item.fFlags;
++	static_assert(noexcept(slot.Obj.objectStack.swap(item.objectStack)));
++	slot.Obj.objectStack.swap(item.objectStack);
++}
++
++BOOLEAN LoadPhysicsTableFromSavedGame(CHAR8** ppBuffer)
++try
++{
++	UINT32 count = 0;
++	if (!ppBuffer || !*ppBuffer || gfBufferLoadFailed ||
++		!LoadDataFromBuffer(&count, *ppBuffer, sizeof(count), "PhysicsTable object amount"))
++		return FALSE;
++
++	MapLBERollback rollback;
++	REAL_OBJECT pending[NUM_OBJECT_SLOTS];
++	for (UINT32 ready = 0; ; ++ready)
++	{
++		const UINT8 step = PhysicsStep(count, ready);
++		if (step == UINT8_MAX) return FALSE;
++		if (step == NUM_OBJECT_SLOTS) break;
++		REAL_OBJECT& loaded = pending[step];
++		if (!loaded.Load(ppBuffer) || gfBufferLoadFailed) return FALSE;
++		loaded.pNode = nullptr;
++		loaded.pShadow = nullptr;
++		loaded.iID = step;
++	}
++
++	OBJECTTYPE items[NUM_OBJECT_SLOTS];
++	for (UINT32 i = 0; i < count; ++i)
++		items[i] = pending[i].Obj;
++	for (unsigned i = 0; i < NUM_OBJECT_SLOTS; ++i)
++		PublishPhysicsSlot(ObjectSlots[i], pending[i], items[i]);
++	guiNumObjectSlots = count;
++	rollback.committed = true;
++	return TRUE;
++}
++catch (const std::bad_alloc&)
++{
++	return FALSE;
+ }
+ 
+ INT32 RandomGridFromRadius( INT32 sSweetGridNo, INT8 ubMinRadius, INT8 ubMaxRadius )
+diff --git a/Ja2/SaveStrategicSections.inc b/Ja2/SaveStrategicSections.inc
+--- a/Ja2/SaveStrategicSections.inc
++++ b/Ja2/SaveStrategicSections.inc
+@@ -90,7 +90,7 @@
+ 	          "LoadBulletStructureFromSavedGameFile failed", "Bullet Information")) return FALSE;
+ 
+ 	ReportLoadProgress( L"Physics table...", 1 );
+-	if (!read(Section::Physics, 24, Action::Read,
++	if (!read(Section::Physics, 24, Action::ReadChecked,
+ 	          [&] { return LoadPhysicsTableFromSavedGame(&fileBuffer); },
+ 	          "LoadPhysicsTableFromSavedGameFile failed", "Physics table")) return FALSE;
+ 
+diff --git a/tests/native-core/native_section_save_tests.cpp b/tests/native-core/native_section_save_tests.cpp
+--- a/tests/native-core/native_section_save_tests.cpp
++++ b/tests/native-core/native_section_save_tests.cpp
+@@ -73,7 +73,7 @@
+     check(id>=1 && id<=18 && id==plans+1 && id==step && version==guiCurrentSaveGameVersion,"plan after progress");
+     ++plans;
+     static constexpr unsigned first[]={21,22,0,24,24,24,24,25,27,28,31,37,38,39,51,53,58,59};
+-    const bool checked=id==2 || id==3 || id==4 || id==8 || id==12 || id==14;
++    const bool checked=id==2 || id==3 || id==4 || id==5 || id==8 || id==12 || id==14;
+     const auto action=__real_ja2_save_section_action(id,version);
+     check(action==(version<first[id-1]?(id==17?3:0):id==18?4:checked?2:1),"Rust action");
+     if(substitute==1)return 255;
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -395,6 +395,7 @@
+                           "${P710_ENGINE_ROOT}/Strategic/Strategic Mines LUA.cpp"
+                           "${P710_ENGINE_ROOT}/TacticalAI/NPC.cpp"
+                           "${P710_ENGINE_ROOT}/TileEngine/SmokeEffects.cpp"
++                          "${P710_ENGINE_ROOT}/TileEngine/physics.cpp"
+                           "${P710_ENGINE_ROOT}/TileEngine/LightEffects.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Map Screen Interface.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Map Screen Interface Map Inventory.cpp"
+@@ -665,11 +666,15 @@
+ target_link_libraries(p710_native_physics_save_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ add_test(NAME saves.original_physics_object_count COMMAND p710_native_physics_save_tests)
++add_test(NAME save.physics_replace_matrix COMMAND p710_native_physics_save_tests --physics-replace)
++target_link_options(p710_native_physics_save_tests PRIVATE "LINKER:--wrap=_ZN10OBJECTTYPEaSERKS_")
+ add_test(NAME save.flight_span_matrix COMMAND p710_native_physics_save_tests --flight-span)
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_physics_save_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_physics_save_tests PRIVATE P710_RUST_SAVE)
+   target_link_options(p710_native_physics_save_tests PRIVATE "LINKER:--wrap=ja2_save_flight_span_187")
++  target_link_options(p710_native_physics_save_tests PRIVATE "LINKER:--wrap=ja2_save_physics_step")
++  add_test(NAME save.physics_replace_dispatch COMMAND p710_native_physics_save_tests --physics-replace-dispatch)
+   add_test(NAME save.flight_span_dispatch COMMAND p710_native_physics_save_tests --flight-span-dispatch)
+ endif()
+ add_executable(p710_native_bobbyr_mailorder_save_tests
+diff --git a/tests/native-core/native_physics_save_tests.cpp b/tests/native-core/native_physics_save_tests.cpp
+--- a/tests/native-core/native_physics_save_tests.cpp
++++ b/tests/native-core/native_physics_save_tests.cpp
+@@ -238,8 +238,150 @@
+ }
+ }
+ 
++#include "Action Items.h"
++#include "MapLBERollback.h"
++#include <new>
++namespace {
++unsigned failPhysics;
++}
++OBJECTTYPE& realItemCopy(OBJECTTYPE*, const OBJECTTYPE&) asm("__real__ZN10OBJECTTYPEaSERKS_");
++OBJECTTYPE& wrapItemCopy(OBJECTTYPE*, const OBJECTTYPE&) asm("__wrap__ZN10OBJECTTYPEaSERKS_");
++OBJECTTYPE& wrapItemCopy(OBJECTTYPE* dst, const OBJECTTYPE& src) {
++    if (failPhysics && !--failPhysics) throw std::bad_alloc();
++    return realItemCopy(dst, src);
++}
++#ifdef P710_RUST_SAVE
++namespace {
++unsigned physicsFault, physicsCalls, physicsCount;
++bool observePhysics;
++}
++extern "C" decltype(ja2_save_physics_step) __real_ja2_save_physics_step;
++extern "C" UINT8 __wrap_ja2_save_physics_step(UINT32 count, UINT32 ready) {
++    const auto value=__real_ja2_save_physics_step(count,ready);
++    if (!observePhysics) return value;
++    check(count==physicsCount && ready==physicsCalls++ && ready<=count &&
++          value==(count>50?255:ready==count?50:ready),"physics plan");
++    switch(physicsFault) {
++        case 1:return value==255?50:255;
++        case 2:return value==50?0:50;
++        case 3:return value<50?(value+1)%50:51;
++        default:return value;
++    }
++}
++#endif
++namespace {
++Bytes physicsRows(unsigned count, unsigned id) {
++    auto b=countHeader(count);
++    if(count>50)return b;
++    if(guiCurrentSaveGameVersion<102){
++        OLD_REAL_OBJECT_101 old{};old.fAllocated=TRUE;old.iID=91;
++        old.oldObj.usItem=2;old.oldObj.ubNumberOfObjects=1;
++        for(unsigned i=0;i<count;++i){
++            b.resize(b.size()+sizeof(old));put(b,b.size()-sizeof(old),old);
++        }
++        return b;
++    }
++    for(unsigned i=0;i<count;++i){
++        const auto first=b.size(),item=first+243;
++        b.resize(item+(i==0?85:61));
++        const auto offset=[&](auto& field){return first+size_t(reinterpret_cast<UINT8*>(&field)-reinterpret_cast<UINT8*>(&ObjectSlots[0]));};
++        put(b,offset(ObjectSlots[0].iID),INT32(91));b[first]=1;
++        put(b,offset(ObjectSlots[0].pNode),uintptr_t(17));
++        put(b,offset(ObjectSlots[0].pShadow),uintptr_t(19));
++        put(b,item,UINT16(i==0?1:i==1?ACTION_ITEM:2));
++        b[item+2]=1;b[item+3]=UINT8(i+2);b[item+4]=3;put(b,item+5,1);
++        if(i==0){b[item+11]=255;put(b,item+73,id);}
++        if(i==1){put(b,item+13,UINT16(2));b[item+19]=ACTION_ITEM_BLOW_UP;}
++    }
++    return b;
++}
++void physicsCase(unsigned version,unsigned count,unsigned limit,unsigned id,unsigned fail=0){
++    guiCurrentSaveGameVersion=version;gMAXITEMS_READ=15;
++    Item[1].usItemClass=IC_LBEGEAR;Item[2].usActionItemFlag=0;
++    auto b=physicsRows(count,id);const bool complete=!fail && limit>=b.size() && count<=50;
++    seedPublishedState();ObjectSlots[49].initialize();ObjectSlots[49].iID=71;
++    const auto prior=&ObjectSlots[0].Obj.objectStack.front();
++    LBEArray.emplace_back();auto* saved=&LBEArray.back();saved->uniqueID=19;gLastLBEUniqueID=20;
++    BufferBounds bounds(b);giLoadBufferSize=INT32(std::min<size_t>(limit,b.size()));
++    auto* cursor=gpLoadBufferStart;
++    failPhysics=fail;
++#ifdef P710_RUST_SAVE
++    physicsCount=count;physicsCalls=0;observePhysics=true;
++#endif
++    const bool ok=LoadPhysicsTableFromSavedGame(&cursor);
++#ifdef P710_RUST_SAVE
++    observePhysics=false;
++    const unsigned expected=limit<4?0:count>50?1:limit>=b.size()?count+1:limit<332?1:2+(limit-332)/304;
++    check(physicsCalls==expected,"physics calls");
++#endif
++    const bool registered=ok && version>=102 && count;
++    check(!failPhysics && LBEArray.size()==1+unsigned(registered) &&
++          gLastLBEUniqueID==(registered?int(id+1):20),"bag count or next ID");
++    if(fail)check(!gfBufferLoadFailed && cursor==gpLoadBufferStart+b.size(),"copy failure");
++    check(ok==complete && LBEArray.size()>=1 && saved==&LBEArray.front() && saved->uniqueID==19,"old bag or result");
++    unsigned flags=0;
++    if(!ok){
++        checkPublishedStateUnchanged("old table");
++        check(prior==&ObjectSlots[0].Obj.objectStack.front() && ObjectSlots[49].iID==71,"published pointers");
++    }else{
++        check(guiNumObjectSlots==count && cursor==gpLoadBufferStart+b.size(),"complete table");
++        for(unsigned i=0;i<50;++i){
++            auto& x=ObjectSlots[i];
++            check(!x.pNode && !x.pShadow && x.Obj.objectStack.size()==1,"node and stack");
++            if(i>=count)check(!x.fAllocated && !x.iID && !x.Obj.usItem && !x.Obj.ubNumberOfObjects,"cleared");
++            else{
++                check(x.fAllocated && x.iID==int(i) && x.Obj.ubNumberOfObjects==1,"slot");
++                if(version>=102){
++                    check(x.Obj.ubMission==i+2 && x.Obj.fFlags==3,"object fields");
++                    if(!i)check(x.Obj.IsActiveLBE(0) && LBEArray.back().uniqueID==int(id),"new bag");
++                    if(i==1){
++                        flags=x.Obj[0]->data.ubWireNetworkFlag;
++                        check(flags==(TRIPWIRE_NETWORK_OWNER_ENEMY|TRIPWIRE_NETWORK_NET_1|TRIPWIRE_NETWORK_LVL_1),"copy action");
++                    }
++                }else check(x.Obj.usItem==2,"old item");
++            }
++        }
++    }
++    if(record && !fail){
++        const UINT32 row[]={unsigned(ok),unsigned(gfBufferLoadFailed),unsigned(cursor-gpLoadBufferStart),
++                            unsigned(LBEArray.size()),unsigned(gLastLBEUniqueID),guiNumObjectSlots,flags};
++        check(std::fwrite(row,4,7,stdout)==7,"record");
++    }
++    if(!ok){
++        b=physicsRows(2,id);cursor=gpLoadBufferStart=reinterpret_cast<CHAR8*>(b.data());
++        giLoadBufferSize=INT32(b.size());gfBufferLoadFailed=FALSE;
++        check(LoadPhysicsTableFromSavedGame(&cursor) && guiNumObjectSlots==2 && !gfBufferLoadFailed &&
++              cursor==gpLoadBufferStart+b.size() && ObjectSlots[1].iID==1 &&
++              LBEArray.size()==1+unsigned(version>=102) && gLastLBEUniqueID==(version>=102?int(id+1):20),"retry");
++    }
++    LBEArray.clear();gLastLBEUniqueID=0;
++}
++}
++namespace {
++void physicsMatrix(){
++    for (unsigned v : {101,102,187}) {
++        for (auto count : {0u,1u,2u,49u,50u,51u,UINT32_MAX}) physicsCase(v,count,99999,72);
++        for (unsigned fail : {1,2}) physicsCase(v,2,99999,72,fail);
++    }
++    for (unsigned n=0;n<636;++n) physicsCase(187,2,n,72);
++}
++}
+ int main(int argc, char** argv) {
+     try {
++        record = argc == 2 && !std::strcmp(argv[1], "--physics-replace-record");
++        if (record || (argc == 2 && !std::strcmp(argv[1], "--physics-replace"))) {
++            physicsMatrix();
++            if (!record) std::puts("PASS: physics slot and bag replacements");
++            return std::ferror(stdout) ? 1 : 0;
++        }
++#ifdef P710_RUST_SAVE
++        if (argc == 2 && !std::strcmp(argv[1], "--physics-replace-dispatch")) {
++            for (physicsFault = 1; physicsFault <= 3; ++physicsFault) physicsMatrix();
++            std::puts("PASS: physics substitutions and retries");
++            return 0;
++        }
++#endif
++
+ #ifdef P710_RUST_SAVE
+         if (argc == 2 && !std::strcmp(argv[1], "--flight-span-dispatch")) {
+             for (spanFault = 1; spanFault <= 3; ++spanFault) flightSpans();

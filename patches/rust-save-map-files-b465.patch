@@ -1,0 +1,768 @@
+diff --git a/Tactical/Tactical Save.cpp b/Tactical/Tactical Save.cpp
+--- a/Tactical/Tactical Save.cpp	
++++ b/Tactical/Tactical Save.cpp	
+@@ -1,6 +1,7 @@
+ 	#include "types.h"
+ #ifdef P710_RUST_SAVE
+ #include "ja2_save.h"
++#include <array>
+ #endif
+ 	#include "MemMan.h"
+ 	#include "message.h"
+@@ -157,174 +158,76 @@
+ // Functions
+ //
+ ///////////////////////////////////////////////////////////////
+-// SaveMapTempFilesToSavedGameFile() Looks for and opens all Map Modification files.  It add each mod file to the save game file.
+-BOOLEAN SaveMapTempFilesToSavedGameFile( HWFILE hFile )
+-{
+-	UNDERGROUND_SECTORINFO *TempNode = gpUndergroundSectorInfoHead;
+-	INT16 sMapX;
+-	INT16 sMapY;
+-
+-	// Save all the global world items to temp files
++namespace {
++// This is the wire order, not the numerical order of the sector flags.
++constexpr UINT32 MapFiles[] = {
++	SF_ITEM_TEMP_FILE_EXISTS, SF_ROTTING_CORPSE_TEMP_FILE_EXISTS,
++	SF_MAP_MODIFICATIONS_TEMP_FILE_EXISTS, SF_DOOR_TABLE_TEMP_FILES_EXISTS,
++	SF_REVEALED_STATUS_TEMP_FILE_EXISTS, SF_DOOR_STATUS_TEMP_FILE_EXISTS,
++	SF_ENEMY_PRESERVED_TEMP_FILE_EXISTS, SF_CIV_PRESERVED_TEMP_FILE_EXISTS,
++	SF_SMOKE_EFFECTS_TEMP_FILE_EXISTS, SF_LIGHTING_EFFECTS_TEMP_FILE_EXISTS
++};
++constexpr UINT32 MapFileCount = sizeof(MapFiles) / sizeof(MapFiles[0]);
++
++#ifdef P710_RUST_SAVE
++// Prefix masks validate the selected index without searching again.
++constexpr auto MapFilePrefixes = [] {
++	std::array<UINT32, MapFileCount + 1> masks{};
++	for (UINT32 i = 0; i < MapFileCount; ++i)
++		masks[i + 1] = masks[i] | MapFiles[i];
++	return masks;
++}();
++#endif
++
++UINT32 NextMapFile(UINT32 flags, UINT32 first)
++{
++#ifdef P710_RUST_SAVE
++	const auto next = ja2_save_sector_file(flags, first);
++	if (next >= first && next <= MapFileCount &&
++	    !(flags & (MapFilePrefixes[next] & ~MapFilePrefixes[first])) &&
++	    (next == MapFileCount || (flags & MapFiles[next])))
++		return next;
++#endif
++	for (auto i = first; i < MapFileCount; ++i)
++		if (flags & MapFiles[i]) return i;
++	return MapFileCount;
++}
++
++// Read flags again after every transfer: callbacks may change later files.
++template<class Flags, class Transfer>
++BOOLEAN VisitMapFiles(Flags flags, Transfer transfer)
++{
++	for (UINT32 first = 0; first < MapFileCount; )
++	{
++		const auto next = NextMapFile(flags(), first);
++		if (next == MapFileCount) break;
++		if (!transfer(MapFiles[next])) return FALSE;
++		first = next + 1;
++	}
++	return TRUE;
++}
++}
++
++BOOLEAN SaveMapTempFilesToSavedGameFile(HWFILE hFile)
++{
++	auto* node = gpUndergroundSectorInfoHead;
+ 	SaveWorldItemsToTempFiles();
+-
+-	//
+-	//Loop though all the array elements to see if there is a data file to be saved
+-	//
+-
+-	// Lesh: try to fix save/reload havok
+-	//First look through the above ground sectors
+-	for( sMapY=1; sMapY<=16; sMapY++ )
+-	{
+-		for( sMapX=1; sMapX<=16; sMapX++ )
+-		{
+-			//Save the Temp Item Files to the saved game file
+-			if( SectorInfo[ SECTOR( sMapX,sMapY) ].uiFlags & SF_ITEM_TEMP_FILE_EXISTS )
+-			{
+-				if ( !AddTempFileToSavedGame( hFile, SF_ITEM_TEMP_FILE_EXISTS, sMapX, sMapY, 0 ) )
+-					return FALSE;
+-			}
+-			// Save the Rotting Corpse Temp file to the saved game file
+-			if( SectorInfo[ SECTOR( sMapX,sMapY) ].uiFlags & SF_ROTTING_CORPSE_TEMP_FILE_EXISTS )
+-			{
+-				if ( !AddTempFileToSavedGame( hFile, SF_ROTTING_CORPSE_TEMP_FILE_EXISTS, sMapX, sMapY, 0 ) )
+-					return FALSE;
+-			}
+-
+-
+-			// Save the Map Modifications Temp file to the saved game file
+-			if( SectorInfo[ SECTOR( sMapX,sMapY) ].uiFlags & SF_MAP_MODIFICATIONS_TEMP_FILE_EXISTS )
+-			{
+-				if ( !AddTempFileToSavedGame( hFile, SF_MAP_MODIFICATIONS_TEMP_FILE_EXISTS, sMapX, sMapY, 0 ) )
+-					return FALSE;
+-			}
+-
+-			//Save the Door Table temp file to the saved game file
+-			if( SectorInfo[ SECTOR( sMapX,sMapY) ].uiFlags & SF_DOOR_TABLE_TEMP_FILES_EXISTS )
+-			{
+-				if ( !AddTempFileToSavedGame( hFile, SF_DOOR_TABLE_TEMP_FILES_EXISTS, sMapX, sMapY, 0 ) )
+-					return FALSE;
+-			}
+-
+-			//Save the revealed status temp file to the saved game file
+-			if( SectorInfo[ SECTOR( sMapX,sMapY) ].uiFlags & SF_REVEALED_STATUS_TEMP_FILE_EXISTS )
+-			{
+-				if ( !AddTempFileToSavedGame( hFile, SF_REVEALED_STATUS_TEMP_FILE_EXISTS, sMapX, sMapY, 0 ) )
+-					return FALSE;
+-			}
+-
+-			//Save the door status temp file to the saved game file
+-			if( SectorInfo[ SECTOR( sMapX,sMapY) ].uiFlags & SF_DOOR_STATUS_TEMP_FILE_EXISTS )
+-			{
+-				if ( !AddTempFileToSavedGame( hFile, SF_DOOR_STATUS_TEMP_FILE_EXISTS, sMapX, sMapY, 0 ) )
+-					return FALSE;
+-			}
+-
+-			if( SectorInfo[ SECTOR( sMapX,sMapY) ].uiFlags & SF_ENEMY_PRESERVED_TEMP_FILE_EXISTS )
+-			{
+-				if ( !AddTempFileToSavedGame( hFile, SF_ENEMY_PRESERVED_TEMP_FILE_EXISTS, sMapX, sMapY, 0 ) )
+-					return FALSE;
+-			}
+-
+-			if( SectorInfo[ SECTOR( sMapX,sMapY) ].uiFlags & SF_CIV_PRESERVED_TEMP_FILE_EXISTS )
+-			{
+-				if ( !AddTempFileToSavedGame( hFile, SF_CIV_PRESERVED_TEMP_FILE_EXISTS, sMapX, sMapY, 0 ) )
+-					return FALSE;
+-			}
+-
+-			if( SectorInfo[ SECTOR( sMapX,sMapY) ].uiFlags & SF_SMOKE_EFFECTS_TEMP_FILE_EXISTS )
+-			{
+-				if ( !AddTempFileToSavedGame( hFile, SF_SMOKE_EFFECTS_TEMP_FILE_EXISTS, sMapX, sMapY, 0 ) )
+-					return FALSE;
+-			}
+-
+-			if( SectorInfo[ SECTOR( sMapX,sMapY) ].uiFlags & SF_LIGHTING_EFFECTS_TEMP_FILE_EXISTS )
+-			{
+-				if ( !AddTempFileToSavedGame( hFile, SF_LIGHTING_EFFECTS_TEMP_FILE_EXISTS, sMapX, sMapY, 0 ) )
+-					return FALSE;
+-			}
+-
+-
+-			//if any other file is to be saved
+-		}
+-	}
+-
+-
+-	//then look throught all the underground sectors
+-	while( TempNode )
+-	{
+-		if( TempNode->uiFlags & SF_ITEM_TEMP_FILE_EXISTS )
+-		{
+-			if ( !AddTempFileToSavedGame( hFile, SF_ITEM_TEMP_FILE_EXISTS, TempNode->ubSectorX, TempNode->ubSectorY, TempNode->ubSectorZ ) )
++	for (INT16 y = 1; y <= 16; ++y)
++	{
++		for (INT16 x = 1; x <= 16; ++x)
++		{
++			if (!VisitMapFiles([&] { return SectorInfo[SECTOR(x,y)].uiFlags; },
++			    [&](UINT32 type) { return AddTempFileToSavedGame(hFile, type, x, y, 0); }))
+ 				return FALSE;
+ 		}
+-
+-		if( TempNode->uiFlags & SF_ROTTING_CORPSE_TEMP_FILE_EXISTS )
+-		{
+-			if ( !AddTempFileToSavedGame( hFile, SF_ROTTING_CORPSE_TEMP_FILE_EXISTS, TempNode->ubSectorX, TempNode->ubSectorY, TempNode->ubSectorZ ) )
+-				return FALSE;
+-		}
+-
+-		// Save the Map Modifications Temp file to the saved game file
+-		if( TempNode->uiFlags & SF_MAP_MODIFICATIONS_TEMP_FILE_EXISTS )
+-		{
+-			if ( !AddTempFileToSavedGame( hFile, SF_MAP_MODIFICATIONS_TEMP_FILE_EXISTS, TempNode->ubSectorX, TempNode->ubSectorY, TempNode->ubSectorZ ) )
+-				return FALSE;
+-		}
+-
+-
+-		//Save the door table to the saved game file
+-		if( TempNode->uiFlags & SF_DOOR_TABLE_TEMP_FILES_EXISTS )
+-		{
+-			if ( !AddTempFileToSavedGame( hFile, SF_DOOR_TABLE_TEMP_FILES_EXISTS, TempNode->ubSectorX, TempNode->ubSectorY, TempNode->ubSectorZ ) )
+-				return FALSE;
+-		}
+-
+-		//Save the revealed status temp file to the saved game file
+-		if( TempNode->uiFlags & SF_REVEALED_STATUS_TEMP_FILE_EXISTS )
+-		{
+-			if ( !AddTempFileToSavedGame( hFile, SF_REVEALED_STATUS_TEMP_FILE_EXISTS, TempNode->ubSectorX, TempNode->ubSectorY, TempNode->ubSectorZ ) )
+-				return FALSE;
+-		}
+-
+-		//Save the door status temp file to the saved game file
+-		if( TempNode->uiFlags & SF_DOOR_STATUS_TEMP_FILE_EXISTS )
+-		{
+-			if ( !AddTempFileToSavedGame( hFile, SF_DOOR_STATUS_TEMP_FILE_EXISTS, TempNode->ubSectorX, TempNode->ubSectorY, TempNode->ubSectorZ ) )
+-				return FALSE;
+-		}
+-
+-		if( TempNode->uiFlags & SF_ENEMY_PRESERVED_TEMP_FILE_EXISTS )
+-		{
+-			if ( !AddTempFileToSavedGame( hFile, SF_ENEMY_PRESERVED_TEMP_FILE_EXISTS, TempNode->ubSectorX, TempNode->ubSectorY, TempNode->ubSectorZ ) )
+-				return FALSE;
+-		}
+-
+-		if( TempNode->uiFlags & SF_CIV_PRESERVED_TEMP_FILE_EXISTS )
+-		{
+-			if ( !AddTempFileToSavedGame( hFile, SF_CIV_PRESERVED_TEMP_FILE_EXISTS, TempNode->ubSectorX, TempNode->ubSectorY, TempNode->ubSectorZ ) )
+-				return FALSE;
+-		}
+-
+-		if( TempNode->uiFlags & SF_SMOKE_EFFECTS_TEMP_FILE_EXISTS )
+-		{
+-			if ( !AddTempFileToSavedGame( hFile, SF_SMOKE_EFFECTS_TEMP_FILE_EXISTS, TempNode->ubSectorX, TempNode->ubSectorY, TempNode->ubSectorZ ) )
+-				return FALSE;
+-		}
+-
+-		if( TempNode->uiFlags & SF_LIGHTING_EFFECTS_TEMP_FILE_EXISTS )
+-		{
+-			if ( !AddTempFileToSavedGame( hFile, SF_LIGHTING_EFFECTS_TEMP_FILE_EXISTS, TempNode->ubSectorX, TempNode->ubSectorY, TempNode->ubSectorZ ) )
+-				return FALSE;
+-		}
+-
+-		//ttt
+-
+-
+-		TempNode = TempNode->next;
+-	}
+-
+-
+-	return( TRUE );
++	}
++	for (; node; node = node->next)
++	{
++		if (!VisitMapFiles([&] { return node->uiFlags; }, [&](UINT32 type) {
++			return AddTempFileToSavedGame(hFile, type, node->ubSectorX, node->ubSectorY, node->ubSectorZ);
++		})) return FALSE;
++	}
++	return TRUE;
+ }
+ 
+ extern int gEnemyPreservedTempFileVersion[256];
+@@ -365,189 +268,55 @@
+ 
+ 	// Preparation for loading item temp files
+ 	ClearAllWorldItems();
+-	//
+-	//Loop though all the array elements to see if there is a data file to be loaded
+-	//
+-
+-	//First look through the above ground sectors
+-	for ( INT16 sMapY = 1; sMapY < MAP_WORLD_Y - 1; ++sMapY )
+-	{
+-		for ( INT16 sMapX = 1; sMapX < MAP_WORLD_X - 1; ++sMapX )
+-		{
+-			if ( SectorInfo[SECTOR(sMapX, sMapY)].uiFlags & SF_ITEM_TEMP_FILE_EXISTS )
+-			{
+-				if ( !RetrieveTempFileFromSavedGameBuffer(ppBuffer, SF_ITEM_TEMP_FILE_EXISTS, sMapX, sMapY, 0) )
+-					return FALSE;
+-				// Load world items from map temp files into global struct
+-				LoadWorldItemsFromTempFiles(sMapX, sMapY, 0);
+-			}
+-
+-			if ( SectorInfo[SECTOR(sMapX, sMapY)].uiFlags & SF_ROTTING_CORPSE_TEMP_FILE_EXISTS )
+-			{
+-				if ( !RetrieveTempFileFromSavedGameBuffer(ppBuffer, SF_ROTTING_CORPSE_TEMP_FILE_EXISTS, sMapX, sMapY, 0) )
+-					return FALSE;
+-			}
+-
+-			if ( SectorInfo[SECTOR(sMapX, sMapY)].uiFlags & SF_MAP_MODIFICATIONS_TEMP_FILE_EXISTS )
+-			{
+-				if ( !RetrieveTempFileFromSavedGameBuffer(ppBuffer, SF_MAP_MODIFICATIONS_TEMP_FILE_EXISTS, sMapX, sMapY, 0) )
+-					return FALSE;
+-			}
+-
+-			if ( SectorInfo[SECTOR(sMapX, sMapY)].uiFlags & SF_DOOR_TABLE_TEMP_FILES_EXISTS )
+-			{
+-				if ( !RetrieveTempFileFromSavedGameBuffer(ppBuffer, SF_DOOR_TABLE_TEMP_FILES_EXISTS, sMapX, sMapY, 0) )
+-					return FALSE;
+-			}
+-
+-			//Get the revealed status temp file From the saved game file
+-			if ( SectorInfo[SECTOR(sMapX, sMapY)].uiFlags & SF_REVEALED_STATUS_TEMP_FILE_EXISTS )
+-			{
+-				if ( !RetrieveTempFileFromSavedGameBuffer(ppBuffer, SF_REVEALED_STATUS_TEMP_FILE_EXISTS, sMapX, sMapY, 0) )
+-					return FALSE;
+-			}
+-
+-			//Get the revealed status temp file From the saved game file
+-			if ( SectorInfo[SECTOR(sMapX, sMapY)].uiFlags & SF_DOOR_STATUS_TEMP_FILE_EXISTS )
+-			{
+-				if ( !RetrieveTempFileFromSavedGameBuffer(ppBuffer, SF_DOOR_STATUS_TEMP_FILE_EXISTS, sMapX, sMapY, 0) )
+-					return FALSE;
+-			}
+-
+-			if ( SectorInfo[SECTOR(sMapX, sMapY)].uiFlags & SF_ENEMY_PRESERVED_TEMP_FILE_EXISTS )
+-			{
+-				if ( !RetrieveTempFileFromSavedGameBuffer(ppBuffer, SF_ENEMY_PRESERVED_TEMP_FILE_EXISTS, sMapX, sMapY, 0) )
+-					return FALSE;
+-				gEnemyPreservedTempFileVersion[SECTOR(sMapX, sMapY)] = guiCurrentSaveGameVersion;
+-			}
+-
+-			if ( SectorInfo[SECTOR(sMapX, sMapY)].uiFlags & SF_CIV_PRESERVED_TEMP_FILE_EXISTS )
+-			{
+-				if ( !RetrieveTempFileFromSavedGameBuffer(ppBuffer, SF_CIV_PRESERVED_TEMP_FILE_EXISTS, sMapX, sMapY, 0) )
+-					return FALSE;
+-
+-				if ( guiCurrentSaveGameVersion < 78 && (gTacticalStatus.uiFlags & LOADING_SAVED_GAME) )
++	for (INT16 y = 1; y < MAP_WORLD_Y - 1; ++y)
++	{
++		for (INT16 x = 1; x < MAP_WORLD_X - 1; ++x)
++		{
++			const auto sector = SECTOR(x,y);
++			if (!VisitMapFiles([&] { return SectorInfo[sector].uiFlags; }, [&](UINT32 type) {
++				if (!RetrieveTempFileFromSavedGameBuffer(ppBuffer, type, x, y, 0)) return false;
++				if (type == SF_ITEM_TEMP_FILE_EXISTS)
++					LoadWorldItemsFromTempFiles(x, y, 0);
++				if (type == SF_ENEMY_PRESERVED_TEMP_FILE_EXISTS)
++					gEnemyPreservedTempFileVersion[sector] = guiCurrentSaveGameVersion;
++				if (type == SF_CIV_PRESERVED_TEMP_FILE_EXISTS)
+ 				{
+-					CHAR8 pMapName[128];
+-
+-					// KILL IT!!! KILL KIT!!!! IT IS CORRUPTED!!!
+-					GetMapTempFileName(SF_CIV_PRESERVED_TEMP_FILE_EXISTS, pMapName, sMapX, sMapY, 0);
+-					FileDelete(pMapName);
+-
+-					// turn off the flag
+-					SectorInfo[SECTOR(sMapX, sMapY)].uiFlags &= (~SF_CIV_PRESERVED_TEMP_FILE_EXISTS);
++					if (guiCurrentSaveGameVersion < 78 && (gTacticalStatus.uiFlags & LOADING_SAVED_GAME))
++					{
++						CHAR8 name[128];
++						GetMapTempFileName(type, name, x, y, 0);
++						FileDelete(name);
++						SectorInfo[sector].uiFlags &= ~type;
++					}
++					gCivPreservedTempFileVersion[sector] = guiCurrentSaveGameVersion;
+ 				}
+-
+-				gCivPreservedTempFileVersion[SECTOR(sMapX, sMapY)] = guiCurrentSaveGameVersion;
+-			}
+-
+-			if ( SectorInfo[SECTOR(sMapX, sMapY)].uiFlags & SF_SMOKE_EFFECTS_TEMP_FILE_EXISTS )
+-			{
+-				if ( !RetrieveTempFileFromSavedGameBuffer(ppBuffer, SF_SMOKE_EFFECTS_TEMP_FILE_EXISTS, sMapX, sMapY, 0) )
+-					return FALSE;
+-			}
+-
+-			if ( SectorInfo[SECTOR(sMapX, sMapY)].uiFlags & SF_LIGHTING_EFFECTS_TEMP_FILE_EXISTS )
+-			{
+-				if ( !RetrieveTempFileFromSavedGameBuffer(ppBuffer, SF_LIGHTING_EFFECTS_TEMP_FILE_EXISTS, sMapX, sMapY, 0) )
+-					return FALSE;
+-			}
+-
+-			//if any other file is to be saved
+-
++				return true;
++			})) return FALSE;
+ 			++iCounter;
+-
+-			//update the progress bar
+-			uiPercentage = (iCounter * 100) / (255);
+-
++			uiPercentage = (iCounter * 100) / 255;
+ 			RenderProgressBar(0, uiPercentage);
+ 		}
+ 	}
+ 
+-	//then look throught all the underground sectors
+-	while ( TempNode )
+-	{
+-		if ( TempNode->uiFlags & SF_ITEM_TEMP_FILE_EXISTS )
+-		{
+-			if ( !RetrieveTempFileFromSavedGameBuffer(ppBuffer, SF_ITEM_TEMP_FILE_EXISTS, TempNode->ubSectorX, TempNode->ubSectorY, TempNode->ubSectorZ) )
+-				return FALSE;
+-
+-			//sync up the temp file data to the sector structure data
+-			LoadWorldItemsFromTempFiles(TempNode->ubSectorX, TempNode->ubSectorY, TempNode->ubSectorZ);
+-		}
+-
+-		if ( TempNode->uiFlags & SF_ROTTING_CORPSE_TEMP_FILE_EXISTS )
+-		{
+-			if ( !RetrieveTempFileFromSavedGameBuffer(ppBuffer, SF_ROTTING_CORPSE_TEMP_FILE_EXISTS, TempNode->ubSectorX, TempNode->ubSectorY, TempNode->ubSectorZ) )
+-				return FALSE;
+-		}
+-
+-		if ( TempNode->uiFlags & SF_MAP_MODIFICATIONS_TEMP_FILE_EXISTS )
+-		{
+-			if ( !RetrieveTempFileFromSavedGameBuffer(ppBuffer, SF_MAP_MODIFICATIONS_TEMP_FILE_EXISTS, TempNode->ubSectorX, TempNode->ubSectorY, TempNode->ubSectorZ) )
+-				return FALSE;
+-		}
+-
+-		if ( TempNode->uiFlags & SF_DOOR_TABLE_TEMP_FILES_EXISTS )
+-		{
+-			if ( !RetrieveTempFileFromSavedGameBuffer(ppBuffer, SF_DOOR_TABLE_TEMP_FILES_EXISTS, TempNode->ubSectorX, TempNode->ubSectorY, TempNode->ubSectorZ) )
+-				return FALSE;
+-		}
+-
+-		//Get the revealed status temp file From the saved game file
+-		if ( TempNode->uiFlags & SF_REVEALED_STATUS_TEMP_FILE_EXISTS )
+-		{
+-			if ( !RetrieveTempFileFromSavedGameBuffer(ppBuffer, SF_REVEALED_STATUS_TEMP_FILE_EXISTS, TempNode->ubSectorX, TempNode->ubSectorY, TempNode->ubSectorZ) )
+-				return FALSE;
+-		}
+-
+-		//Get the revealed status temp file From the saved game file
+-		if ( TempNode->uiFlags & SF_DOOR_STATUS_TEMP_FILE_EXISTS )
+-		{
+-			if ( !RetrieveTempFileFromSavedGameBuffer(ppBuffer, SF_DOOR_STATUS_TEMP_FILE_EXISTS, TempNode->ubSectorX, TempNode->ubSectorY, TempNode->ubSectorZ) )
+-				return FALSE;
+-		}
+-
+-		if ( TempNode->uiFlags & SF_ENEMY_PRESERVED_TEMP_FILE_EXISTS )
+-		{
+-			if ( !RetrieveTempFileFromSavedGameBuffer(ppBuffer, SF_ENEMY_PRESERVED_TEMP_FILE_EXISTS, TempNode->ubSectorX, TempNode->ubSectorY, TempNode->ubSectorZ) )
+-				return FALSE;
+-		}
+-
+-		if ( TempNode->uiFlags & SF_CIV_PRESERVED_TEMP_FILE_EXISTS )
+-		{
+-			if ( !RetrieveTempFileFromSavedGameBuffer(ppBuffer, SF_CIV_PRESERVED_TEMP_FILE_EXISTS, TempNode->ubSectorX, TempNode->ubSectorY, TempNode->ubSectorZ) )
+-				return FALSE;
+-
+-			if ( guiCurrentSaveGameVersion < 78 && (gTacticalStatus.uiFlags & LOADING_SAVED_GAME) )
+-			{
+-				CHAR8 pMapName[128];
+-
+-				// KILL IT!!! KILL KIT!!!! IT IS CORRUPTED!!!
+-				GetMapTempFileName(SF_CIV_PRESERVED_TEMP_FILE_EXISTS, pMapName, TempNode->ubSectorX, TempNode->ubSectorY, TempNode->ubSectorZ);
+-				FileDelete(pMapName);
+-
+-				// turn off the flag
+-				TempNode->uiFlags &= (~SF_CIV_PRESERVED_TEMP_FILE_EXISTS);
+-			}
+-		}
+-
+-		if ( TempNode->uiFlags & SF_SMOKE_EFFECTS_TEMP_FILE_EXISTS )
+-		{
+-			if ( !RetrieveTempFileFromSavedGameBuffer(ppBuffer, SF_SMOKE_EFFECTS_TEMP_FILE_EXISTS, TempNode->ubSectorX, TempNode->ubSectorY, TempNode->ubSectorZ) )
+-				return FALSE;
+-		}
+-
+-		if ( TempNode->uiFlags & SF_LIGHTING_EFFECTS_TEMP_FILE_EXISTS )
+-		{
+-			if ( !RetrieveTempFileFromSavedGameBuffer(ppBuffer, SF_LIGHTING_EFFECTS_TEMP_FILE_EXISTS, TempNode->ubSectorX, TempNode->ubSectorY, TempNode->ubSectorZ) )
+-				return FALSE;
+-		}
+-
+-		TempNode = TempNode->next;
+-	}
+-	//ttt
+-	return(TRUE);
++	for (; TempNode; TempNode = TempNode->next)
++	{
++		if (!VisitMapFiles([&] { return TempNode->uiFlags; }, [&](UINT32 type) {
++			if (!RetrieveTempFileFromSavedGameBuffer(ppBuffer, type, TempNode->ubSectorX,
++			    TempNode->ubSectorY, TempNode->ubSectorZ)) return false;
++			if (type == SF_ITEM_TEMP_FILE_EXISTS)
++				LoadWorldItemsFromTempFiles(TempNode->ubSectorX, TempNode->ubSectorY, TempNode->ubSectorZ);
++			if (type == SF_CIV_PRESERVED_TEMP_FILE_EXISTS && guiCurrentSaveGameVersion < 78 &&
++			    (gTacticalStatus.uiFlags & LOADING_SAVED_GAME))
++			{
++				CHAR8 name[128];
++				GetMapTempFileName(type, name, TempNode->ubSectorX, TempNode->ubSectorY, TempNode->ubSectorZ);
++				FileDelete(name);
++				TempNode->uiFlags &= ~type;
++			}
++			return true;
++		})) return FALSE;
++	}
++	return TRUE;
+ }
+ 
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -673,6 +673,22 @@
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ add_test(NAME saves.original_strategic_ai_bounds
+   COMMAND p710_native_strategic_ai_save_tests)
++add_executable(p710_native_map_file_save_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_map_file_save_tests.cpp")
++target_link_libraries(p710_native_map_file_save_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++foreach(symbol IN ITEMS _Z17RenderProgressBarhj _Z20SaveFilesToSavedGamePcj _Z22LoadFilesFromSavedGamePcPS_
++    _Z14FileExistsNoDBPKc _Z10FileDeletePKc)
++  target_link_options(p710_native_map_file_save_tests PRIVATE "LINKER:--wrap=${symbol}")
++endforeach()
++add_test(NAME save.mapfiles_matrix COMMAND p710_native_map_file_save_tests --mapfiles)
++if(P710_RUST_SAVE)
++  add_dependencies(p710_native_map_file_save_tests p710_rust_save_header)
++  target_compile_definitions(p710_native_map_file_save_tests PRIVATE P710_RUST_SAVE)
++  target_link_options(p710_native_map_file_save_tests PRIVATE "LINKER:--wrap=ja2_save_sector_file")
++  add_test(NAME save.mapfiles_dispatch COMMAND p710_native_map_file_save_tests --mapfiles-dispatch)
++endif()
++
+ add_executable(p710_native_world_item_save_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_world_item_save_tests.cpp")
+ target_link_libraries(p710_native_world_item_save_tests PRIVATE
+diff --git a/tests/native-core/native_map_file_save_tests.cpp b/tests/native-core/native_map_file_save_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_map_file_save_tests.cpp
+@@ -0,0 +1,252 @@
++#include "FileMan.h"
++#include "GameSettings.h"
++#include "Soldier Profile.h"
++#include "Overhead.h"
++#include "Campaign Types.h"
++#include "Tactical Save.h"
++#include "SaveLoadGame.h"
++#include "GameVersion.h"
++#include <array>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <string>
++#include <vector>
++
++extern int gEnemyPreservedTempFileVersion[256], gCivPreservedTempFileVersion[256];
++namespace {
++constexpr UINT32 types[] = {0x10000000u, 0x20000000u, 0x40000000u, 0x80000000u,
++                            0x01000000u, 0x02000000u, 0x04000000u, 0x08000000u,
++                            0x00100000u, 0x00200000u};
++constexpr unsigned stream = 1001;
++constexpr UINT32 noise = 0x00cfffffu;
++struct Entry { unsigned zone, index; std::string name; };
++std::vector<Entry> files;
++std::array<UNDERGROUND_SECTORINFO,2> underground{};
++std::array<UINT32*,4> flags;
++unsigned calls, stop, progress, items, deletes, cases;
++bool loading, recording, mutate;
++CHAR8 input[256];
++void expect(bool ok, const char* text) {
++    if (!ok) {
++        std::fprintf(stderr,"FAIL: map files case %u step %u: %s\n", cases, calls, text);
++        std::exit(1);
++    }
++}
++#ifdef P710_RUST_SAVE
++unsigned sectorIndex, firstIndex, decisions;
++bool substitute;
++UINT32 replacement;
++void resetDecisions() { decisions=sectorIndex=firstIndex=0; }
++extern "C" UINT32 __real_ja2_save_sector_file(UINT32, UINT32);
++extern "C" UINT32 __wrap_ja2_save_sector_file(UINT32 value, UINT32 first) {
++    expect(sectorIndex<258 && firstIndex==first && first<10, "map file cursor");
++    const auto current=sectorIndex<256 ? SectorInfo[sectorIndex].uiFlags : underground[sectorIndex-256].uiFlags;
++    expect(value==current, "fresh flags");
++    unsigned next=first;
++    while (next<10 && !(current & types[next])) ++next;
++    const auto result=__real_ja2_save_sector_file(value, first);
++    expect(result==next, "Rust file order");
++    ++decisions;
++    if (next>=9) { ++sectorIndex; firstIndex=0; }
++    else firstIndex=next+1;
++    return substitute ? replacement : result;
++}
++#endif
++void record(UINT32 n) {
++    if (recording) for (unsigned i=0;i<32;i+=8) std::putchar(UINT8(n >> i));
++}
++UINT32 mask(unsigned bits) {
++    UINT32 result = noise;
++    for (unsigned i=0;i<10;++i) if ((bits>>i)&1u) result |= types[i];
++    return result;
++}
++void prepare(unsigned zone, unsigned bits, int x, int y, int z) {
++    *flags[zone] = mask(bits);
++    for (unsigned i=0;i<10;++i) {
++        if (mutate && i==1) continue;
++        if (!((bits>>i)&1u) && !(mutate && i==8)) continue;
++        CHAR8 name[128]{};
++        GetMapTempFileName(types[i],name,x,y,z);
++        files.push_back({zone,i,name});
++    }
++}
++BOOLEAN transfer(const char* path) {
++    expect(calls<files.size(), "unexpected file");
++    const auto& file = files[calls++];
++    expect(file.name == path, "order, coordinates or file type");
++    record(file.zone); record(file.index);
++    if (calls==stop) return FALSE;
++    if (mutate && file.index==0) {
++        *flags[file.zone] &= ~types[1];
++        *flags[file.zone] |= types[8];
++    }
++    return TRUE;
++}
++}
++extern "C" BOOLEAN __wrap__Z20SaveFilesToSavedGamePcj(STR path, HWFILE file) {
++    expect(!loading && file==stream, "write target");
++    return transfer(path);
++}
++extern "C" BOOLEAN __wrap__Z22LoadFilesFromSavedGamePcPS_(STR path, CHAR8** cursor) {
++    expect(loading && *cursor==input+calls, "read cursor");
++    if (!transfer(path)) return FALSE;
++    ++*cursor;
++    return TRUE;
++}
++extern "C" BOOLEAN __wrap__Z14FileExistsNoDBPKc(const char* path) {
++    expect(loading && calls && files[calls-1].index==0 && calls!=stop &&
++           files[calls-1].name==path, "item reload");
++    ++items;
++    return FALSE;
++}
++extern "C" BOOLEAN __wrap__Z10FileDeletePKc(const char* path) {
++    expect(loading && calls && files[calls-1].index==7 && calls!=stop &&
++           files[calls-1].name==path, "old civilian removal");
++    ++deletes;
++    return FALSE;
++}
++extern "C" void __wrap__Z17RenderProgressBarhj(UINT8 bar,UINT32 percent) {
++    expect(loading && !bar && percent==++progress*100/255, "surface progress");
++}
++namespace {
++void run(bool load, unsigned bits, unsigned version, bool restoring, unsigned fail, bool change) {
++    ++cases;
++    files.clear();
++    calls=progress=items=deletes=0;
++    stop=fail; loading=load; mutate=change;
++    guiCurrentSaveGameVersion=version;
++    gTacticalStatus.uiFlags=restoring ? LOADING_SAVED_GAME : 0;
++    for (auto& s : SectorInfo) s.uiFlags=noise;
++    for (auto& v : gEnemyPreservedTempFileVersion) v=-1;
++    for (auto& v : gCivPreservedTempFileVersion) v=-1;
++    prepare(0,bits,1,1,0);
++    prepare(1,bits,16,16,0);
++    prepare(2,bits,13,9,2);
++    prepare(3,bits,4,2,1);
++    expect(stop<=files.size(), "stop inside schedule");
++    record(load); record(bits); record(version); record(restoring); record(fail); record(change);
++#ifdef P710_RUST_SAVE
++    resetDecisions();
++#endif
++    CHAR8* cursor=input;
++    const auto ok=load ? LoadMapTempFilesFromSavedGameFile(&cursor) : SaveMapTempFilesToSavedGameFile(stream);
++#ifdef P710_RUST_SAVE
++    expect(decisions && (fail || (sectorIndex==258 && firstIndex==0)), "map file dispatch");
++#endif
++    expect(bool(ok)==!fail && calls==(fail ? fail : files.size()), "result or transfer count");
++    expect(cursor==input+(load ? calls-unsigned(!ok) : 0), "final cursor");
++    const unsigned zone=fail ? files[fail-1].zone : 4;
++    expect(progress==(!load || zone==0 ? 0u : zone==1 ? 255u : 256u), "last progress");
++    unsigned expectedItems=0, expectedDeletes=0;
++    int enemies[256], civilians[256];
++    for (auto& v : enemies) v=-1;
++    for (auto& v : civilians) v=-1;
++    std::array<UINT32,4> end; end.fill(mask(bits));
++    for (unsigned j=0;j<calls-unsigned(!ok);++j) {
++        const auto& file=files[j];
++        if (change && !file.index) end[file.zone]=(end[file.zone]&~types[1])|types[8];
++        if (!load) continue;
++        if (file.index==0) ++expectedItems;
++        if (file.index==7 && version<78 && restoring) {
++            ++expectedDeletes;
++            end[file.zone]&=~types[7];
++        }
++        if (file.zone>=2) continue;
++        if (file.index==6) enemies[file.zone*255]=int(version);
++        if (file.index==7) civilians[file.zone*255]=int(version);
++    }
++    expect(items==expectedItems && deletes==expectedDeletes, "post-transfer work");
++    for (unsigned j=0;j<256;++j)
++        expect(enemies[j]==gEnemyPreservedTempFileVersion[j] && civilians[j]==gCivPreservedTempFileVersion[j],
++               "preserved version");
++    for (unsigned j=0;j<4;++j) {
++        expect(*flags[j]==end[j], "sector flags");
++        record(*flags[j]);
++    }
++    for (unsigned j : {0u,255u}) {
++        record(gEnemyPreservedTempFileVersion[j]); record(gCivPreservedTempFileVersion[j]);
++    }
++    record(ok); record(calls); record(progress); record(items); record(deletes); record(cursor-input);
++}
++void surface(bool load) {
++    ++cases;
++    files.clear();
++    calls=progress=items=deletes=stop=0;
++    loading=load;
++    mutate=false;
++    guiCurrentSaveGameVersion=187;
++    gTacticalStatus.uiFlags=LOADING_SAVED_GAME;
++    for (auto& s : underground) s.uiFlags=noise;
++    for (unsigned j=0;j<256;++j) {
++        const auto index=j%10;
++        SectorInfo[j].uiFlags=noise|types[index];
++        gEnemyPreservedTempFileVersion[j]=gCivPreservedTempFileVersion[j]=-1;
++        CHAR8 name[128]{};
++        GetMapTempFileName(types[index],name,1+j%16,1+j/16,0);
++        files.push_back({j,index,name});
++    }
++    record(load);
++#ifdef P710_RUST_SAVE
++    resetDecisions();
++#endif
++    CHAR8* cursor=input;
++    const auto ok=load ? LoadMapTempFilesFromSavedGameFile(&cursor) : SaveMapTempFilesToSavedGameFile(stream);
++#ifdef P710_RUST_SAVE
++    expect(decisions && sectorIndex==258 && firstIndex==0, "map file dispatch");
++#endif
++    expect(ok && calls==256 && cursor==input+(load ? 256 : 0), "surface traversal");
++    expect(items==(load ? 26u : 0u) && !deletes && progress==(load ? 256u : 0u), "surface effects");
++    for (unsigned j=0;j<256;++j) {
++        expect(gEnemyPreservedTempFileVersion[j]==(load && j%10==6 ? 187 : -1) &&
++               gCivPreservedTempFileVersion[j]==(load && j%10==7 ? 187 : -1), "surface version index");
++    }
++    record(items); record(progress); record(cursor-input);
++}
++void matrix() {
++    for (bool load : {false,true}) {
++        for (unsigned bits=0;bits<1024;++bits) run(load,bits,187,true,0,false);
++        for (unsigned v : {0u,77u,78u,81u,187u}) {
++            for (bool restoring : {false,true}) run(load,1023,v,restoring,0,false);
++            run(load,767,v,true,0,true);
++        }
++        for (unsigned fail=1;fail<=40;++fail) {
++            run(load,1023,77,true,fail,false);
++            run(load,1023,77,true,0,false);
++        }
++    }
++    surface(false);
++    surface(true);
++}
++}
++int main(int argc, char** argv) {
++    recording=argc==2 && !std::strcmp(argv[1],"--mapfiles-record");
++    bool dispatch=false;
++#ifdef P710_RUST_SAVE
++    dispatch=argc==2 && !std::strcmp(argv[1],"--mapfiles-dispatch");
++#endif
++    if (!dispatch && !recording && (argc!=2 || std::strcmp(argv[1],"--mapfiles"))) return 2;
++    gMercProfiles[GABBY].bMercStatus=MERC_IS_DEAD;
++    underground[0].ubSectorX=13; underground[0].ubSectorY=9; underground[0].ubSectorZ=2;
++    underground[1].ubSectorX=4; underground[1].ubSectorY=2; underground[1].ubSectorZ=1;
++    underground[0].next=&underground[1]; gpUndergroundSectorInfoHead=underground.data();
++    flags={&SectorInfo[0].uiFlags,&SectorInfo[255].uiFlags,&underground[0].uiFlags,&underground[1].uiFlags};
++#ifdef P710_RUST_SAVE
++    if (dispatch) {
++        for (UINT32 step : {0u, 3u, 8u, 9u, 10u, 11u, UINT32_MAX}) {
++            replacement=step;
++            substitute=true;
++            matrix();
++            substitute=false;
++            matrix();
++        }
++        gpUndergroundSectorInfoHead=nullptr;
++        std::puts("PASS: map file substitutions with clean follow-ups");
++        return 0;
++    }
++#endif
++    matrix();
++    gpUndergroundSectorInfoHead=nullptr;
++    if (!recording) std::printf("PASS: %u map file sequences\n", cases);
++    return std::ferror(stdout) ? 1 : 0;
++}

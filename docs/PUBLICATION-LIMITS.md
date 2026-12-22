@@ -1,5 +1,10 @@
 # Source-preview component scope and limits
 
+This review covers the earlier paired source preview, not the [single-player source package](STATUS.md#build-the-game).
+That package does not include RakNet. For its component
+notices and relinking instructions, see `THIRD-PARTY-NOTICES.md` and
+`BUILD-AND-RELINK.md` in the release archive.
+
 This source preview pairs an engine overlay with a separately reviewed RakNet source companion.
 Each package retains its own source identity, provenance, and component terms.
 The source review and build records have distinct scopes.

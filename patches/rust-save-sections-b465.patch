@@ -1,0 +1,780 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -563,7 +563,7 @@
+ 	void			InitSaveGameFilePosition();
+ 	void			InitLoadGameFilePosition();
+ 	void			SaveGameFilePosition( INT32 iPos, STR pMsg );
+-	void			LoadGameFilePosition( INT32 iPos, STR pMsg );
++	void			LoadGameFilePosition( INT32 iPos, const CHAR8* pMsg );
+ 
+ 
+ 	void WriteTempFileNameToFile( STR pFileName, UINT32 uiSizeOfFile, HFILE hSaveFile );
+@@ -6902,6 +6902,8 @@
+ #endif
+ }
+ 
++#include "SaveStrategicSections.inc"
++
+ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ {
+ 	HWFILE	hFile;
+@@ -7793,366 +7795,7 @@
+ 
+ 
+ 
+-	ReportLoadProgress( L"Town Loyalty...", 0 );
+-
+-
+-
+-
+-	if( guiCurrentSaveGameVersion	>= 21 )
+-	{
+-		LoadStrategicTownLoyaltyFromSavedGame(&fileBuffer);
+-		if ( gfBufferLoadFailed )
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadStrategicTownLoyaltyFromSavedGame failed"));
+-			saveInput.FreeBuffer();
+-			return(FALSE);
+-		}
+-		#ifdef JA2BETAVERSION
+-			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Town Loyalty");
+-		#endif
+-	}
+-
+-
+-	ReportLoadProgress( L"Vehicle Information...", 1 );
+-
+-	if( guiCurrentSaveGameVersion	>= 22 )
+-	{
+-		if ( !LoadVehicleInformationFromSavedGame(&fileBuffer, guiCurrentSaveGameVersion) || gfBufferLoadFailed )
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadVehicleInformationFromSavedGame failed"));
+-			saveInput.FreeBuffer();
+-			return(FALSE);
+-		}
+-		#ifdef JA2BETAVERSION
+-			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Vehicle Information");
+-		#endif
+-	}
+-
+-	ReportLoadProgress( L"Militia Movement...", 1 );
+-
+-	if ( !LoadMilitiaMovementInformationFromSavedGame(&fileBuffer, guiCurrentSaveGameVersion) || gfBufferLoadFailed )
+-	{
+-		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadMilitiaMovementInformationFromSavedGameFile failed"));
+-		saveInput.FreeBuffer();
+-		return(FALSE);
+-	}
+-	#ifdef JA2BETAVERSION
+-		LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Militia Movement");
+-	#endif
+-
+-#if LOADSAVEGAME_LOGTIME
+-	TimingLog("LoadMilitiaMovementInformationFromSavedGameFile", 2);
+-#endif
+-
+-	ReportLoadProgress( L"Bullet Information...", 1 );
+-
+-	if( guiCurrentSaveGameVersion	>= 24 )
+-	{
+-		if ( !LoadBulletStructureFromSavedGame(&fileBuffer) || gfBufferLoadFailed )
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadBulletStructureFromSavedGameFile failed"));
+-			saveInput.FreeBuffer();
+-			return(FALSE);
+-		}
+-		#ifdef JA2BETAVERSION
+-			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Bullet Information");
+-		#endif
+-	}
+-
+-
+-
+-
+-	ReportLoadProgress( L"Physics table...", 1 );
+-
+-
+-
+-
+-	if( guiCurrentSaveGameVersion	>= 24 )
+-	{
+-		LoadPhysicsTableFromSavedGame(&fileBuffer);
+-		if ( gfBufferLoadFailed )
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadPhysicsTableFromSavedGameFile failed"));
+-			saveInput.FreeBuffer();
+-			return(FALSE);
+-		}
+-		#ifdef JA2BETAVERSION
+-			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Physics table");
+-		#endif
+-	}
+-
+-
+-
+-
+-	ReportLoadProgress( L"Air Raid Info...", 1 );
+-
+-
+-
+-	if( guiCurrentSaveGameVersion	>= 24 )
+-	{
+-		LoadAirRaidInfoFromSaveGame(&fileBuffer);
+-		if ( gfBufferLoadFailed )
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadAirRaidInfoFromSaveGameFile failed"));
+-			saveInput.FreeBuffer();
+-			return(FALSE);
+-		}
+-		#ifdef JA2BETAVERSION
+-			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Air Raid Info");
+-		#endif
+-	}
+-
+-
+-
+-	ReportLoadProgress( L"Team Turn Info...", 0 );
+-
+-
+-
+-	if( guiCurrentSaveGameVersion	>= 24 )
+-	{
+-		LoadTeamTurnsFromTheSavedGame(&fileBuffer);
+-		if ( gfBufferLoadFailed )
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadTeamTurnsFromTheSavedGameFile failed"));
+-			saveInput.FreeBuffer();
+-			return(FALSE);
+-		}
+-		#ifdef JA2BETAVERSION
+-			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Team Turn Info");
+-		#endif
+-	}
+-
+-
+-
+-
+-	ReportLoadProgress( L"Explosion Table...", 1 );
+-
+-
+-
+-	if( guiCurrentSaveGameVersion	>= 25 )
+-	{
+-		if ( !LoadExplosionTableFromSavedGame(&fileBuffer) || gfBufferLoadFailed )
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadExplosionTableFromSavedGameFile failed"));
+-			saveInput.FreeBuffer();
+-			return(FALSE);
+-		}
+-		#ifdef JA2BETAVERSION
+-			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Explosion Table");
+-		#endif
+-	}
+-
+-
+-
+-
+-	ReportLoadProgress( L"Creature Spreading...", 1 );
+-
+-
+-
+-
+-	if( guiCurrentSaveGameVersion	>= 27 )
+-	{
+-		LoadCreatureDirectives(&fileBuffer, guiCurrentSaveGameVersion);
+-		if ( gfBufferLoadFailed )
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadCreatureDirectives failed"));
+-			saveInput.FreeBuffer();
+-			return(FALSE);
+-		}
+-		#ifdef JA2BETAVERSION
+-			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Creature Spreading");
+-		#endif
+-	}
+-
+-
+-
+-
+-	ReportLoadProgress( L"Strategic Status...", 1 );
+-
+-
+-
+-
+-	if( guiCurrentSaveGameVersion	>= 28 )
+-	{
+-		LoadStrategicStatusFromSaveGame(&fileBuffer);
+-		if ( gfBufferLoadFailed )
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadStrategicStatusFromSaveGameFile failed"));
+-			saveInput.FreeBuffer();
+-			return(FALSE);
+-		}
+-		#ifdef JA2BETAVERSION
+-			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Strategic Status");
+-		#endif
+-	}
+-
+-
+-
+-	ReportLoadProgress( L"Strategic AI...", 1 );
+-
+-
+-
+-	if( guiCurrentSaveGameVersion	>= 31 )
+-	{
+-		LoadStrategicAI(&fileBuffer);
+-		if ( gfBufferLoadFailed )
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadStrategicAI failed"));
+-			saveInput.FreeBuffer();
+-			return(FALSE);
+-		}
+-		#ifdef JA2BETAVERSION
+-			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Strategic AI");
+-		#endif
+-	}
+-
+-
+-
+-	ReportLoadProgress( L"Lighting Effects...", 1 );
+-
+-
+-
+-	if( guiCurrentSaveGameVersion	>= 37 )
+-	{
+-		if ( !LoadLightEffectsFromSavedGame(&fileBuffer) || gfBufferLoadFailed )
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadLightEffectsFromSavedGame failed"));
+-			saveInput.FreeBuffer();
+-			return(FALSE);
+-		}
+-		#ifdef JA2BETAVERSION
+-			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Lighting Effects");
+-		#endif
+-	}
+-
+-
+-
+-	ReportLoadProgress( L"Watched Locs Info...", 1 );
+-
+-
+-
+-	if( guiCurrentSaveGameVersion	>= 38 )
+-	{
+-		LoadWatchedLocsFromSavedGame(&fileBuffer);
+-		if ( gfBufferLoadFailed )
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadWatchedLocsFromSavedGame failed"));
+-			saveInput.FreeBuffer();
+-			return(FALSE);
+-		}
+-		#ifdef JA2BETAVERSION
+-			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Watched Locs Info");
+-		#endif
+-	}
+-
+-
+-
+-
+-	ReportLoadProgress( L"Item cursor Info...", 1 );
+-
+-
+-	if( guiCurrentSaveGameVersion	>= 39 )
+-	{
+-		if ( !LoadItemCursorFromSavedGame(&fileBuffer) || gfBufferLoadFailed )
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadItemCursorFromSavedGame failed"));
+-			saveInput.FreeBuffer();
+-			return(FALSE);
+-		}
+-		#ifdef JA2BETAVERSION
+-			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Item cursor Info");
+-		#endif
+-	}
+-
+-
+-
+-	ReportLoadProgress( L"Civ Quote System...", 1 );
+-
+-
+-
+-	if( guiCurrentSaveGameVersion >= 51 )
+-	{
+-		LoadCivQuotesFromSavedGame(&fileBuffer);
+-		if ( gfBufferLoadFailed )
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadCivQuotesFromSavedGame failed"));
+-			saveInput.FreeBuffer();
+-			return(FALSE);
+-		}
+-		#ifdef JA2BETAVERSION
+-			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Civ Quote System");
+-		#endif
+-	}
+-
+-
+-
+-
+-	ReportLoadProgress( L"Backed up NPC Info...", 1 );
+-
+-
+-
+-	if( guiCurrentSaveGameVersion >= 53 )
+-	{
+-		LoadBackupNPCInfoFromSavedGame(&fileBuffer, guiCurrentSaveGameVersion);
+-		if ( gfBufferLoadFailed )
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadBackupNPCInfoFromSavedGame failed"));
+-			saveInput.FreeBuffer();
+-			return(FALSE);
+-		}
+-		#ifdef JA2BETAVERSION
+-			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Backed up NPC Info");
+-		#endif
+-	}
+-
+-
+-
+-	ReportLoadProgress( L"Meanwhile definitions...", 1 );
+-
+-
+-
+-	if( guiCurrentSaveGameVersion >= 58 )
+-	{
+-		LoadMeanwhileDefsFromSaveGame(&fileBuffer);
+-		if ( gfBufferLoadFailed )
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadMeanwhileDefsFromSaveGame failed"));
+-			saveInput.FreeBuffer();
+-			return(FALSE);
+-		}
+-		#ifdef JA2BETAVERSION
+-			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Meanwhile definitions");
+-		#endif
+-	}
+-	else
+-	{
+-		memcpy( &gMeanwhileDef[gCurrentMeanwhileDef.ubMeanwhileID], &gCurrentMeanwhileDef, sizeof( MEANWHILE_DEFINITION ) );
+-	}
+-
+-
+-
+-
+-	ReportLoadProgress( L"Schedules...", 1 );
+-
+-
+-
+-	if( guiCurrentSaveGameVersion >= 59 )
+-	{
+-		// trash schedules loaded from map
+-		DestroyAllSchedulesWithoutDestroyingEvents();
+-		LoadSchedulesFromSave(&fileBuffer);
+-		if ( gfBufferLoadFailed )
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadSchedulesFromSave failed"));
+-			saveInput.FreeBuffer();
+-			return(FALSE);
+-		}
+-		#ifdef JA2BETAVERSION
+-			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Schedules");
+-		#endif
+-	}
+-
+-
++	if (!ReadStrategicSections(fileBuffer, saveInput)) return FALSE;
+ 
+ 	ReportLoadProgress( L"Extra Vehicle Info...", 1 );
+ 
+@@ -10567,7 +10210,7 @@
+ 
+ 	FileDelete( zFileName );
+ }
+-void LoadGameFilePosition( INT32 iPos, STR pMsg )
++void LoadGameFilePosition( INT32 iPos, const CHAR8* pMsg )
+ {
+ 	HWFILE	hFile;
+ 	CHAR8		zTempString[512];
+diff --git a/Ja2/SaveStrategicSections.inc b/Ja2/SaveStrategicSections.inc
+new file mode 100644
+--- /dev/null
++++ b/Ja2/SaveStrategicSections.inc
+@@ -0,0 +1,149 @@
++// The production reader and the native test use this same dispatch. In the
++// test only, the individual readers and progress callback are controlled.
++template<class Input>
++static BOOLEAN ReadStrategicSections(CHAR8*& fileBuffer, Input& saveInput, UINT32* dispatch = nullptr)
++{
++	enum class Section : UINT8 {
++		Loyalty = 1, Vehicles, Militia, Bullets, Physics, AirRaid, TeamTurns,
++		Explosions, Creatures, Status, Strategy, Lights, Watched, Cursor, Quotes,
++		Backup, Meanwhile, Schedules
++	};
++	enum class Action : UINT8 { Skip, Read, ReadChecked, CopyCurrentMeanwhile, ReplaceSchedules };
++	if (dispatch) *dispatch = 0;
++	auto read = [&](Section section, UINT32 since, Action full, auto reader,
++	                [[maybe_unused]] const char* error, [[maybe_unused]] const CHAR8* label) -> bool {
++		// Use the version in force after this section's progress callback.
++		const UINT32 version = guiCurrentSaveGameVersion;
++		Action action = version >= since ? full :
++			section == Section::Meanwhile ? Action::CopyCurrentMeanwhile : Action::Skip;
++#ifdef P710_RUST_SAVE
++		const auto id = static_cast<UINT8>(section);
++		const auto result = ja2_save_section_action(id, version);
++		if (result == static_cast<UINT8>(action))
++		{
++			action = static_cast<Action>(result);
++			if (dispatch) *dispatch |= 1u << (id - 1);
++		}
++#endif
++		if (action == Action::Skip) return true;
++		if (action == Action::CopyCurrentMeanwhile)
++		{
++			const auto index = gCurrentMeanwhileDef.ubMeanwhileID;
++			if (index >= NUM_MEANWHILES)
++			{
++				gfBufferLoadFailed = TRUE;
++				saveInput.FreeBuffer();
++				return false;
++			}
++			memcpy(&gMeanwhileDef[index], &gCurrentMeanwhileDef, sizeof(MEANWHILE_DEFINITION));
++			return true;
++		}
++		if (action == Action::ReplaceSchedules) DestroyAllSchedulesWithoutDestroyingEvents();
++		const BOOLEAN ok = reader();
++		if ((action == Action::ReadChecked && !ok) || gfBufferLoadFailed)
++		{
++			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("%s", error));
++			saveInput.FreeBuffer();
++			return false;
++		}
++#ifdef JA2BETAVERSION
++		LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), label);
++#endif
++		return true;
++	};
++
++	ReportLoadProgress( L"Town Loyalty...", 0 );
++	if (!read(Section::Loyalty, 21, Action::Read,
++	          [&] { return LoadStrategicTownLoyaltyFromSavedGame(&fileBuffer); },
++	          "LoadStrategicTownLoyaltyFromSavedGame failed", "Town Loyalty")) return FALSE;
++
++	ReportLoadProgress( L"Vehicle Information...", 1 );
++	if (!read(Section::Vehicles, 22, Action::ReadChecked,
++	          [&] { return LoadVehicleInformationFromSavedGame(&fileBuffer, guiCurrentSaveGameVersion); },
++	          "LoadVehicleInformationFromSavedGame failed", "Vehicle Information")) return FALSE;
++
++	ReportLoadProgress( L"Militia Movement...", 1 );
++	if (!read(Section::Militia, 0, Action::ReadChecked,
++	          [&] { return LoadMilitiaMovementInformationFromSavedGame(&fileBuffer, guiCurrentSaveGameVersion); },
++	          "LoadMilitiaMovementInformationFromSavedGameFile failed", "Militia Movement")) return FALSE;
++#if LOADSAVEGAME_LOGTIME
++	TimingLog("LoadMilitiaMovementInformationFromSavedGameFile", 2);
++#endif
++
++	ReportLoadProgress( L"Bullet Information...", 1 );
++	if (!read(Section::Bullets, 24, Action::ReadChecked,
++	          [&] { return LoadBulletStructureFromSavedGame(&fileBuffer); },
++	          "LoadBulletStructureFromSavedGameFile failed", "Bullet Information")) return FALSE;
++
++	ReportLoadProgress( L"Physics table...", 1 );
++	if (!read(Section::Physics, 24, Action::Read,
++	          [&] { return LoadPhysicsTableFromSavedGame(&fileBuffer); },
++	          "LoadPhysicsTableFromSavedGameFile failed", "Physics table")) return FALSE;
++
++	ReportLoadProgress( L"Air Raid Info...", 1 );
++	if (!read(Section::AirRaid, 24, Action::Read,
++	          [&] { return LoadAirRaidInfoFromSaveGame(&fileBuffer); },
++	          "LoadAirRaidInfoFromSaveGameFile failed", "Air Raid Info")) return FALSE;
++
++	ReportLoadProgress( L"Team Turn Info...", 0 );
++	if (!read(Section::TeamTurns, 24, Action::Read,
++	          [&] { return LoadTeamTurnsFromTheSavedGame(&fileBuffer); },
++	          "LoadTeamTurnsFromTheSavedGameFile failed", "Team Turn Info")) return FALSE;
++
++	ReportLoadProgress( L"Explosion Table...", 1 );
++	if (!read(Section::Explosions, 25, Action::ReadChecked,
++	          [&] { return LoadExplosionTableFromSavedGame(&fileBuffer); },
++	          "LoadExplosionTableFromSavedGameFile failed", "Explosion Table")) return FALSE;
++
++	ReportLoadProgress( L"Creature Spreading...", 1 );
++	if (!read(Section::Creatures, 27, Action::Read,
++	          [&] { return LoadCreatureDirectives(&fileBuffer, guiCurrentSaveGameVersion); },
++	          "LoadCreatureDirectives failed", "Creature Spreading")) return FALSE;
++
++	ReportLoadProgress( L"Strategic Status...", 1 );
++	if (!read(Section::Status, 28, Action::Read,
++	          [&] { return LoadStrategicStatusFromSaveGame(&fileBuffer); },
++	          "LoadStrategicStatusFromSaveGameFile failed", "Strategic Status")) return FALSE;
++
++	ReportLoadProgress( L"Strategic AI...", 1 );
++	if (!read(Section::Strategy, 31, Action::Read,
++	          [&] { return LoadStrategicAI(&fileBuffer); },
++	          "LoadStrategicAI failed", "Strategic AI")) return FALSE;
++
++	ReportLoadProgress( L"Lighting Effects...", 1 );
++	if (!read(Section::Lights, 37, Action::ReadChecked,
++	          [&] { return LoadLightEffectsFromSavedGame(&fileBuffer); },
++	          "LoadLightEffectsFromSavedGame failed", "Lighting Effects")) return FALSE;
++
++	ReportLoadProgress( L"Watched Locs Info...", 1 );
++	if (!read(Section::Watched, 38, Action::Read,
++	          [&] { return LoadWatchedLocsFromSavedGame(&fileBuffer); },
++	          "LoadWatchedLocsFromSavedGame failed", "Watched Locs Info")) return FALSE;
++
++	ReportLoadProgress( L"Item cursor Info...", 1 );
++	if (!read(Section::Cursor, 39, Action::ReadChecked,
++	          [&] { return LoadItemCursorFromSavedGame(&fileBuffer); },
++	          "LoadItemCursorFromSavedGame failed", "Item cursor Info")) return FALSE;
++
++	ReportLoadProgress( L"Civ Quote System...", 1 );
++	if (!read(Section::Quotes, 51, Action::Read,
++	          [&] { return LoadCivQuotesFromSavedGame(&fileBuffer); },
++	          "LoadCivQuotesFromSavedGame failed", "Civ Quote System")) return FALSE;
++
++	ReportLoadProgress( L"Backed up NPC Info...", 1 );
++	if (!read(Section::Backup, 53, Action::Read,
++	          [&] { return LoadBackupNPCInfoFromSavedGame(&fileBuffer, guiCurrentSaveGameVersion); },
++	          "LoadBackupNPCInfoFromSavedGame failed", "Backed up NPC Info")) return FALSE;
++
++	ReportLoadProgress( L"Meanwhile definitions...", 1 );
++	if (!read(Section::Meanwhile, 58, Action::Read,
++	          [&] { return LoadMeanwhileDefsFromSaveGame(&fileBuffer); },
++	          "LoadMeanwhileDefsFromSaveGame failed", "Meanwhile definitions")) return FALSE;
++
++	ReportLoadProgress( L"Schedules...", 1 );
++	if (!read(Section::Schedules, 59, Action::ReplaceSchedules,
++	          [&] { return LoadSchedulesFromSave(&fileBuffer); },
++	          "LoadSchedulesFromSave failed", "Schedules")) return FALSE;
++
++	return TRUE;
++}
+diff --git a/tests/native-core/check_save_load_failure_propagation.py b/tests/native-core/check_save_load_failure_propagation.py
+--- a/tests/native-core/check_save_load_failure_propagation.py
++++ b/tests/native-core/check_save_load_failure_propagation.py
+@@ -33,12 +33,33 @@
+         "LoadSmokeEffectsFromLoadGameFile",
+         "LoadExplosionTableFromSavedGame",
+         "LoadLightEffectsFromSavedGame",
++        "LoadItemCursorFromSavedGame",
+         "LoadLeaveItemList",
+         "NewWayOfLoadingBobbyRMailOrdersToSaveGame",
+     )
++    sections = (root / "Ja2" / "SaveStrategicSections.inc").read_text(encoding="latin-1")
++    checked = {
++        "LoadVehicleInformationFromSavedGame": "Vehicles",
++        "LoadMilitiaMovementInformationFromSavedGame": "Militia",
++        "LoadBulletStructureFromSavedGame": "Bullets",
++        "LoadExplosionTableFromSavedGame": "Explosions",
++        "LoadLightEffectsFromSavedGame": "Lights",
++        "LoadItemCursorFromSavedGame": "Cursor",
++    }
++    propagates = (
++        'if (!ReadStrategicSections(fileBuffer, saveInput)) return FALSE;' in body
++        and 'const BOOLEAN ok = reader();' in sections
++        and re.search(r'if \(\(action == Action::ReadChecked && !ok\) \|\| gfBufferLoadFailed\)'
++                      r'\s*\{[^{}]*saveInput\.FreeBuffer\(\);\s*return false;', sections)
++    )
+     failures = []
+     for loader in loaders:
+-        if not re.search(rf"if\s*\(\s*!\s*{loader}\s*\(", body):
++        if loader in checked:
++            call = (rf'if \(!read\(Section::{checked[loader]}, \d+, Action::ReadChecked,\s*'
++                    rf'\[&\] \{{ return {loader}\(&fileBuffer[^;]*; \}},[^;]*\)\) return FALSE;')
++            if not propagates or not re.search(call, sections):
++                failures.append(loader)
++        elif not re.search(rf"if\s*\(\s*!\s*{loader}\s*\(", body):
+             failures.append(loader)
+ 
+     if failures:
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -701,6 +701,19 @@
+   target_compile_definitions(p710_native_npc_script_save_tests PRIVATE P710_RUST_SAVE)
+   target_link_options(p710_native_npc_script_save_tests PRIVATE "LINKER:--wrap=ja2_save_expand_npc_script")
+   add_test(NAME save.scripts_dispatch COMMAND p710_native_npc_script_save_tests --scripts-dispatch)
++endif()
++
++add_executable(p710_native_section_save_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_section_save_tests.cpp")
++target_link_libraries(p710_native_section_save_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++add_test(NAME save.sections_matrix COMMAND p710_native_section_save_tests --sections)
++if(P710_RUST_SAVE)
++  add_dependencies(p710_native_section_save_tests p710_rust_save_header)
++  target_compile_definitions(p710_native_section_save_tests PRIVATE P710_RUST_SAVE)
++  target_link_options(p710_native_section_save_tests PRIVATE
++    "LINKER:--wrap=ja2_save_section_action")
++  add_test(NAME save.sections_dispatch COMMAND p710_native_section_save_tests --sections-dispatch)
+ endif()
+ 
+ add_executable(p710_native_mine_save_tests
+diff --git a/tests/native-core/native_section_save_tests.cpp b/tests/native-core/native_section_save_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_section_save_tests.cpp
+@@ -0,0 +1,162 @@
++#include "types.h"
++#include "Meanwhile.h"
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <cwchar>
++#include <vector>
++namespace {
++using Words=std::vector<UINT32>;
++Words actions;
++bool record;
++Words trace;
++unsigned cases,step,target,mode,changeAt,replacement;
++UINT32 guiCurrentSaveGameVersion;
++BOOLEAN gfBufferLoadFailed;
++MEANWHILE_DEFINITION gCurrentMeanwhileDef,gMeanwhileDef[NUM_MEANWHILES];
++void check(bool valid,const char* why){
++    if(!valid){std::fprintf(stderr,"FAIL: section case %u: %s\n",cases,why);std::exit(1);}
++}
++void emit(const Words& data){
++    if(!record)trace.insert(trace.end(),data.begin(),data.end());
++    if(record && !data.empty())check(std::fwrite(data.data(),4,data.size(),stdout)==data.size(),"record");
++}
++void ReportLoadProgress(const wchar_t* name,unsigned increment){
++    static const wchar_t* labels[]={L"Town Loyalty...",L"Vehicle Information...",L"Militia Movement...",
++        L"Bullet Information...",L"Physics table...",L"Air Raid Info...",L"Team Turn Info...",
++        L"Explosion Table...",L"Creature Spreading...",L"Strategic Status...",L"Strategic AI...",
++        L"Lighting Effects...",L"Watched Locs Info...",L"Item cursor Info...",L"Civ Quote System...",
++        L"Backed up NPC Info...",L"Meanwhile definitions...",L"Schedules...",L"Extra Vehicle Info..."};
++    check(step<19 && !std::wcscmp(name,labels[step]),"progress");
++    ++step;if(step==changeAt)guiCurrentSaveGameVersion=replacement;
++    actions.insert(actions.end(),{1,step,increment,guiCurrentSaveGameVersion});
++}
++void DestroyAllSchedulesWithoutDestroyingEvents(){actions.push_back(4);}
++BOOLEAN visit(unsigned number,CHAR8** buffer,UINT32 version){
++    check(number==step && !gfBufferLoadFailed && version==guiCurrentSaveGameVersion,"reader order");
++    auto error=number==target?mode:0;
++    *buffer+=number;
++    gfBufferLoadFailed=(error&2)!=0;
++    actions.insert(actions.end(),{2,number,version,error});return !(error&1);
++}
++struct Cleanup { void FreeBuffer(){actions.push_back(3);} };
++#define DebugMsg(...)
++auto LoadStrategicTownLoyaltyFromSavedGame=[](CHAR8** p){return visit(1,p,guiCurrentSaveGameVersion);};
++auto LoadVehicleInformationFromSavedGame=[](CHAR8** p,UINT32 version){return visit(2,p,version);};
++auto LoadMilitiaMovementInformationFromSavedGame=[](CHAR8** p,UINT32 version){return visit(3,p,version);};
++auto LoadBulletStructureFromSavedGame=[](CHAR8** p){return visit(4,p,guiCurrentSaveGameVersion);};
++auto LoadPhysicsTableFromSavedGame=[](CHAR8** p){return visit(5,p,guiCurrentSaveGameVersion);};
++auto LoadAirRaidInfoFromSaveGame=[](CHAR8** p){return visit(6,p,guiCurrentSaveGameVersion);};
++auto LoadTeamTurnsFromTheSavedGame=[](CHAR8** p){return visit(7,p,guiCurrentSaveGameVersion);};
++auto LoadExplosionTableFromSavedGame=[](CHAR8** p){return visit(8,p,guiCurrentSaveGameVersion);};
++auto LoadCreatureDirectives=[](CHAR8** p,UINT32 version){return visit(9,p,version);};
++auto LoadStrategicStatusFromSaveGame=[](CHAR8** p){return visit(10,p,guiCurrentSaveGameVersion);};
++auto LoadStrategicAI=[](CHAR8** p){return visit(11,p,guiCurrentSaveGameVersion);};
++auto LoadLightEffectsFromSavedGame=[](CHAR8** p){return visit(12,p,guiCurrentSaveGameVersion);};
++auto LoadWatchedLocsFromSavedGame=[](CHAR8** p){return visit(13,p,guiCurrentSaveGameVersion);};
++auto LoadItemCursorFromSavedGame=[](CHAR8** p){return visit(14,p,guiCurrentSaveGameVersion);};
++auto LoadCivQuotesFromSavedGame=[](CHAR8** p){return visit(15,p,guiCurrentSaveGameVersion);};
++auto LoadBackupNPCInfoFromSavedGame=[](CHAR8** p,UINT32 version){return visit(16,p,version);};
++auto LoadMeanwhileDefsFromSaveGame=[](CHAR8** p){return visit(17,p,guiCurrentSaveGameVersion);};
++auto LoadSchedulesFromSave=[](CHAR8** p){return visit(18,p,guiCurrentSaveGameVersion);};
++}
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++namespace {
++unsigned plans,substitute;
++UINT32 selected;
++bool observe;
++}
++extern "C" UINT8 __real_ja2_save_section_action(UINT8,UINT32);
++extern "C" UINT8 __wrap_ja2_save_section_action(UINT8 id,UINT32 version){
++    check(id>=1 && id<=18 && id==plans+1 && id==step && version==guiCurrentSaveGameVersion,"plan after progress");
++    ++plans;
++    static constexpr unsigned first[]={21,22,0,24,24,24,24,25,27,28,31,37,38,39,51,53,58,59};
++    const bool checked=id==2 || id==3 || id==4 || id==8 || id==12 || id==14;
++    const auto action=__real_ja2_save_section_action(id,version);
++    check(action==(version<first[id-1]?(id==17?3:0):id==18?4:checked?2:1),"Rust action");
++    if(substitute==1)return 255;
++    if(substitute==2 && id%2==0)return action==2?1:2;
++    if(substitute==3 && id%2==1)return action==0?1:0;
++    selected|=1u<<(id-1);
++    return action;
++}
++#endif
++namespace {
++#include "SaveStrategicSections.inc"
++BOOLEAN isolated(CHAR8*& fileBuffer){
++    Cleanup saveInput;
++#ifdef P710_RUST_SAVE
++    plans=selected=0;
++    UINT32 dispatch=~0u;
++    const bool ok=ReadStrategicSections(fileBuffer,saveInput,observe?&dispatch:nullptr);
++    check(plans==step,"plan count");
++    if(observe)check(dispatch==selected,"selected adapter branches");
++#else
++    const bool ok=ReadStrategicSections(fileBuffer,saveInput);
++#endif
++    if(ok)ReportLoadProgress(L"Extra Vehicle Info...",1);
++    return ok;
++}
++#undef DebugMsg
++void run(unsigned v,unsigned at,unsigned to,unsigned fail,unsigned error,UINT8 id=2){
++    ++cases;actions.clear();step=0;target=fail;mode=error;changeAt=at;replacement=to;
++    guiCurrentSaveGameVersion=v;gfBufferLoadFailed=FALSE;
++    gCurrentMeanwhileDef={11,12,322,id,47};std::memset(gMeanwhileDef,0,sizeof(gMeanwhileDef));
++    CHAR8 bytes[256]{};CHAR8* p=bytes;
++    const bool ok=isolated(p);
++    if(id>=NUM_MEANWHILES){
++        const bool early=fail==14 && error==1;
++        const bool bad=!early && (at==17?to:v)<58;
++        check(ok==(!bad && !early) && gfBufferLoadFailed==bad,"invalid old meanwhile");
++        check(step==(early?14u:bad?17u:19u) && (!ok)==(actions.back()==3),"cleanup");
++        for(auto& d:gMeanwhileDef)check(!d.usTriggerEvent,"unexpected copy");
++    }
++    emit({v,at,to,fail,error,id,ok,gfBufferLoadFailed,UINT32(p-bytes),step,UINT32(actions.size())});
++    emit(actions);
++    for(auto& d:gMeanwhileDef)emit({UINT32(d.sSectorX),UINT32(d.sSectorY),d.usTriggerEvent,d.ubMeanwhileID,d.ubNPCNumber});
++}
++void bounds(){
++    for (UINT8 id : {16,17,255}) {
++        run(57,0,0,0,0,id);
++        run(57,0,0,0,0,2);
++        run(58,0,0,0,0,id);
++        run(57,0,0,14,1,id);
++        run(58,17,57,0,0,id);
++        run(57,17,58,0,0,id);
++    }
++}
++
++void matrix(){
++    trace.clear();cases=0;
++    for(unsigned v=0;v<=187;v++)run(v,0,0,0,0);
++    static_assert(NUM_MEANWHILES==17);
++    for(UINT8 id=0;id<NUM_MEANWHILES;id++)run(57,0,0,0,0,id);
++    run(UINT32_MAX,0,0,0,0);
++    for(unsigned i=1;i<=18;i++){
++        run(0,i,187,0,0);run(187,i,0,0,0);
++        for(unsigned error:{1u,2u,3u}){
++            run(187,0,0,i,error);run(187,0,0,0,0);
++        }
++    }
++}
++}
++int main(int argc,char** argv){
++#ifdef P710_RUST_SAVE
++    if(argc==2 && !std::strcmp(argv[1],"--sections-dispatch")){
++        matrix();bounds();const auto reference=trace;
++        observe=true;matrix();bounds();check(trace==reference,"observed trace");
++        for(unsigned bad=1;bad<=3;bad++){
++            substitute=bad;matrix();bounds();check(trace==reference,"substitution trace");
++            substitute=0;matrix();bounds();check(trace==reference,"follow-up trace");
++        }
++        std::puts("PASS: section substitutions and clean follow-ups");
++        return 0;
++    }
++#endif
++    record=argc==2 && !std::strcmp(argv[1],"--sections-record");
++    if(!record && (argc!=2 || std::strcmp(argv[1],"--sections")))return 2;
++    matrix();if(!record)std::printf("PASS: %u section sequences\n",cases);
++    if(!record)bounds();
++    return std::ferror(stdout)?1:0;
++}

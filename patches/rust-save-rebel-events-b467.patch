@@ -1,0 +1,224 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -28,6 +28,7 @@
+ #include "email.h"
+ #include "strategicmap.h"
+ #include "Game Events.h"
++#include "Game Event Hook.h"
+ #include "Game Clock.h"
+ #include "Soldier Create.h"
+ #include "Action Items.h"
+@@ -7387,6 +7388,36 @@
+ }
+ #endif
+ 
++// The view includes the count and exactly the records accepted by SaveEventSpan.
++// Read only initialized wire bytes; no link from the file is a live pointer.
++static size_t RebelEvents187(const CHAR8* start, size_t span) {
++    static_assert(sizeof(STRATEGICEVENT) == 32 && offsetof(STRATEGICEVENT, uiParam) == 12 &&
++                  offsetof(STRATEGICEVENT, ubCallbackID) == 21 && sizeof(UINT32) == 4 &&
++                  EVENT_REBELCOMMAND <= UINT8_MAX && RebelCommand::RCAM_NUM_MISSIONS == 12);
++    if (!start || span < sizeof(UINT32)) return 0;
++    UINT32 count;
++    std::memcpy(&count, start, sizeof(count));
++    const auto bytes = span - sizeof(count);
++    if (bytes % sizeof(STRATEGICEVENT) || bytes / sizeof(STRATEGICEVENT) != count) return 0;
++    const auto* row = reinterpret_cast<const UINT8*>(start) + sizeof(count);
++    size_t expected = span;
++    for (UINT32 i = 0; i < count; ++i, row += sizeof(STRATEGICEVENT)) {
++        if (row[offsetof(STRATEGICEVENT, ubCallbackID)] != EVENT_REBELCOMMAND) continue;
++        UINT32 param;
++        std::memcpy(&param, row + offsetof(STRATEGICEVENT, uiParam), sizeof(param));
++        const auto id = static_cast<UINT8>((param & 0x80000000u) ? param : param >> 8);
++        if (id >= RebelCommand::RCAM_NUM_MISSIONS) {
++            expected = 0;
++            break;
++        }
++    }
++#ifdef P710_RUST_SAVE
++    const auto result = ja2_save_rebel_events_187({reinterpret_cast<const UINT8*>(start), span}, EVENT_REBELCOMMAND);
++    if (result == expected) return result;
++#endif
++    return expected;
++}
++
+ size_t RebelSpan187(const CHAR8* start, size_t remaining) {
+     const auto bounds = RebelCommand::CurrentSaveBounds();
+     const size_t native = RebelCommand::FitsSave187(start, remaining, bounds) ? sizeof(RebelCommand::SaveInfo) : 0;
+@@ -7630,6 +7661,10 @@
+ }
+ 
+ #if defined(P710_NATIVE_HOST)
++size_t NativeTestRebelEvents187(const CHAR8* start, size_t span) {
++    return RebelEvents187(start, span);
++}
++
+ size_t NativeTestRebelSpan187(const CHAR8* start, size_t remaining) {
+     return RebelSpan187(start, remaining);
+ }
+@@ -7997,6 +8032,13 @@
+ 		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Strategic event queue exceeds save buffer before teardown"));
+ 		saveInput.FreeBuffer();
+ 		return(FALSE);
++	}
++
++	if (SaveGameHeader.uiSavedGameVersion == 187 && !RebelEvents187(eventBuffer, eventSpan))
++	{
++		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Invalid Rebel Command mission in saved event queue"));
++		saveInput.FreeBuffer();
++		return FALSE;
+ 	}
+ 
+ 	auto remaining = eventBytes - eventSpan;
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1656,6 +1656,7 @@
+ add_test(NAME save.division_span_matrix COMMAND p710_native_email_save_tests --division-span)
+ add_test(NAME save.militia_span_matrix COMMAND p710_native_email_save_tests --militia-span)
+ add_test(NAME save.rebel_span_matrix COMMAND p710_native_email_save_tests --rebel-span)
++add_test(NAME save.rebel_events_matrix COMMAND p710_native_email_save_tests --rebel-events)
+ add_test(NAME save.mail_matrix COMMAND p710_native_email_save_tests --mail)
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_email_save_tests p710_rust_save_header)
+@@ -1675,6 +1676,8 @@
+   add_test(NAME save.militia_span_dispatch COMMAND p710_native_email_save_tests --militia-span-dispatch)
+   target_link_options(p710_native_email_save_tests PRIVATE "LINKER:--wrap=ja2_save_rebel_span_187")
+   add_test(NAME save.rebel_span_dispatch COMMAND p710_native_email_save_tests --rebel-span-dispatch)
++  target_link_options(p710_native_email_save_tests PRIVATE "LINKER:--wrap=ja2_save_rebel_events_187")
++  add_test(NAME save.rebel_events_dispatch COMMAND p710_native_email_save_tests --rebel-events-dispatch)
+   add_test(NAME save.mail_dispatch COMMAND p710_native_email_save_tests --mail-dispatch)
+ endif()
+ add_test(NAME saves.original_soldier_native_layout COMMAND p710_native_soldier_save_tests)
+diff --git a/tests/native-core/native_email_save_tests.cpp b/tests/native-core/native_email_save_tests.cpp
+--- a/tests/native-core/native_email_save_tests.cpp
++++ b/tests/native-core/native_email_save_tests.cpp
+@@ -1428,6 +1428,105 @@
+ }
+ }
+ 
++#include "Game Event Hook.h"
++#include "Game Events.h"
++#include <unordered_map>
++namespace RebelCommand {
++extern std::unordered_map<RebelCommandAgentMissions, UINT32> missionMap;
++}
++namespace {
++// Three possible positions, both parameter formats and every callback byte.
++template<class Visit>
++void missionCases(Visit visit) {
++    STRATEGICEVENT events[3] = {};
++    visit(events, 0, true);
++    for (auto& e : events) {
++        e.ubCallbackID = EVENT_REBELCOMMAND;
++        e.uiParam = 0x7fff0bff;
++    }
++    events[2].uiParam = 0xfffffe0b;
++    for (auto& e : events) {
++        const auto initial = e.uiParam;
++        for (UINT32 id = 0; id < 256; ++id) {
++            e.ubFlags = static_cast<UINT8>(id);
++            e.uiParam = 0x7fff00ff | (id << 8);
++            visit(events, 3, id < 12);
++            e.uiParam = 0xffffff00 | id;
++            visit(events, 3, id < 12);
++        }
++        e.uiParam = initial;
++        visit(events, 3, true);
++    }
++    for (unsigned callback = 0; callback < 256; ++callback) {
++        events[1].ubCallbackID = static_cast<UINT8>(callback);
++        events[1].uiParam = 0x8000000c;
++        visit(events, 3, callback != EVENT_REBELCOMMAND);
++    }
++    events[1].ubCallbackID = EVENT_REBELCOMMAND;
++    events[1].uiParam = 0x80000000;
++    visit(events, 3, true);
++}
++}
++extern size_t NativeTestRebelEvents187(const CHAR8*, size_t);
++namespace {
++#ifdef P710_RUST_SAVE
++const UINT8* missionData;
++size_t missionLength, missionExpected, missionCalls;
++unsigned missionFault;
++extern "C" decltype(ja2_save_rebel_events_187) __real_ja2_save_rebel_events_187;
++extern "C" size_t __wrap_ja2_save_rebel_events_187(Ja2SaveBytes input, UINT8 callback) {
++    ++missionCalls;
++    check(input.data == missionData && input.len == missionLength && callback == EVENT_REBELCOMMAND,
++          "mission arguments");
++    const auto bytes = __real_ja2_save_rebel_events_187(input, callback);
++    check(bytes == missionExpected, "mission Rust extent");
++    switch (missionFault) {
++        case 1: return bytes ? 0 : input.len;
++        case 2: return bytes + 1;
++        case 3: return SIZE_MAX;
++        default: return bytes;
++    }
++}
++#endif
++void checkMissionEvents(STRATEGICEVENT* events, unsigned count, bool valid, unsigned fault, bool capture) {
++    Bytes b(4 + 32 * count, 0xff);
++    put32(b, 0, count);
++    for (unsigned i = 0; i < count; ++i) {
++        put32(b, 4 + 32 * i + 12, events[i].uiParam);
++        b[4 + 32 * i + 21] = events[i].ubCallbackID;
++        b[4 + 32 * i + 22] = events[i].ubFlags;
++    }
++    const size_t expected = valid ? b.size() : 0;
++#ifdef P710_RUST_SAVE
++    missionFault = fault;
++    missionData = b.data();
++    missionLength = b.size();
++    missionExpected = expected;
++    missionCalls = 0;
++#else
++    (void)fault;
++#endif
++    const auto* start = reinterpret_cast<const CHAR8*>(b.data());
++    const size_t observed = NativeTestRebelEvents187(start, b.size());
++    check(observed == expected, "mission extent");
++    if (capture) {
++        record32(count);
++        record32(static_cast<UINT32>(observed));
++    }
++    check(!NativeTestRebelEvents187(start, b.size() - 1), "short mission block");
++    put32(b, 0, UINT32_MAX);
++    check(!NativeTestRebelEvents187(start, b.size()), "oversized mission count");
++#ifdef P710_RUST_SAVE
++    check(missionCalls == 1, "one mission call");
++#endif
++}
++void missionSpans(unsigned fault) {
++    missionCases([&](STRATEGICEVENT* events, unsigned count, bool valid) {
++        checkMissionEvents(events, count, valid, fault, true);
++    });
++}
++}
++
+ int main(int argc, char** argv) {
+     try {
+         static_assert(sizeof(wchar_t) == 4, "exercise native wide-character boundary");
+@@ -1436,6 +1535,21 @@
+         check(InitializeFileManager(nullptr), "original FileMan initialized");
+         guiCurrentSaveGameVersion = SAVE_GAME_VERSION;
+         if (argc != 1) {
++#ifdef P710_RUST_SAVE
++            if (argc == 2 && !std::strcmp(argv[1], "--rebel-events-dispatch")) {
++                for (unsigned fault = 1; fault <= 3; ++fault) missionSpans(fault);
++                ShutdownFileManager();
++                std::cout << "PASS: mission event substitutions and retries\n";
++                return std::cout ? 0 : 1;
++            }
++#endif
++            recording = argc == 2 && !std::strcmp(argv[1], "--rebel-events-record");
++            if (recording || (argc == 2 && !std::strcmp(argv[1], "--rebel-events"))) {
++                missionSpans(0);
++                ShutdownFileManager();
++                if (!recording) std::cout << "PASS: mission events before teardown\n";
++                return std::cout ? 0 : 1;
++            }
+ #ifdef P710_RUST_SAVE
+             if (argc == 2 && !std::strcmp(argv[1], "--rebel-span-dispatch")) {
+                 const auto data = writeRebel();

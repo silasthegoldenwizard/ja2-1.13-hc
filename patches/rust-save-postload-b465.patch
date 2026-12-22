@@ -1,0 +1,427 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -6906,6 +6906,7 @@
+ #include "SaveDeliverySteps.inc"
+ #include "SaveCampaignBlocks.inc"
+ #include "SaveFinalBlocks.inc"
++#include "SavePostLoadRepairs.inc"
+ 
+ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ {
+@@ -7842,112 +7843,7 @@
+ 	UINT8 finalFallbacks;
+ 	if (!ReadFinalBlocks(fileBuffer, saveInput, finalFallbacks)) return FALSE;
+ 
+-	//CHRISL: To correct a problem with the MERC email, at this point we want to see if the email has been sent and force it if necessary
+-	if(gGameExternalOptions.fAllMercsAvailable == TRUE && GetWorldDay() >= 3 )
+-	{
+-		bool fBookMark = false;
+-		bool fEmail = false;
+-		for(UINT32 cnt = 0; cnt < MAX_BOOKMARKS; cnt++){
+-			if(LaptopSaveInfo.iBookMarkList[cnt] == 3){
+-				fBookMark = true;
+-				break;
+-			}
+-		}
+-		EmailPtr pEmail=pEmailList;
+-		if(pEmail)
+-		{
+-			while(pEmail)
+-			{
+-				if(pEmail->ubSender == 4)
+-				{
+-					fEmail = true;
+-					break;
+-				}
+-				pEmail=pEmail->Next;
+-			}
+-		}
+-#ifdef JA2UB
+-
+-#else
+-		if ( !fBookMark && !fEmail )
+-		{
+-			AddEmail(MERC_INTRO, MERC_INTRO_LENGTH, SPECK_FROM_MERC, GetWorldTotalMin(), -1, -1, TYPE_EMAIL_EMAIL_EDT, XML_SPECK_INTRO);
+-		}
+-#endif
+-	}
+-
+-	// WANNE: I disabled that for now, because I am not sure if this works like intended
+-	// We got some problems with the merc portraits, so if disabled we are on the safe side.
+-	/*
+-	// CHRISL: To set camo faces correctly from the start
+-	for( UINT16 cnt=0; cnt< CODE_MAXIMUM_NUMBER_OF_PLAYER_MERCS; cnt++)
+-	{
+-		if(MercPtrs[cnt]->ubID == cnt)
+-		{
+-			// WANNE: We should only delete the face, if there was a camo we applied.
+-			// This should fix the bug and crashes with missing faces
+-			if (SetCamoFace( MercPtrs[cnt] ))
+-			{
+-				DeleteSoldierFace( MercPtrs[cnt] );// remove face
+-				MercPtrs[cnt]->iFaceIndex = InitSoldierFace( MercPtrs[cnt] );// create new face
+-			}
+-		}
+-	}
+-	*/
+-
+-	// ATE: Patch? Patch up groups.....( will only do for old saves.. )
+-	UpdatePersistantGroupsFromOldSave( guiCurrentSaveGameVersion );
+-
+-
+-	if( guiCurrentSaveGameVersion	<= 40 )
+-	{
+-		// Cancel all pending purchase orders for BobbyRay's.	Starting with version 41, the BR orders events are 
+-		// posted with the usItemIndex itself as the parameter, rather than the inventory slot index.	This was
+-		// done to make it easier to modify BR's traded inventory lists later on without breaking saves.
+-		CancelAllPendingBRPurchaseOrders();
+-	}
+-
+-	// WANNE: THis should fix the bug with initializing problem in GameInit.lua on startup, in which we could meet crepitus in Tixa underground map
+-	if(guiCurrentSaveGameVersion < FIXED_CREPITUS_IN_REALISTIC_GAME_MODE)
+- 	{
+-		if ( gGameOptions.ubGameStyle == STYLE_SCIFI && gGameExternalOptions.fEnableCrepitus )
+-		{
+-			// Nothing to do here
+-		}
+-		else
+-		{ //not scifi, so use alternate map in Tixa's b1 level that doesn't have the stairs going down to the caves.
+-			UNDERGROUND_SECTORINFO *pSector;
+-			pSector = FindUnderGroundSector( 9, 10, 1 ); //j9_b1
+-			if( pSector )
+-			{
+-				pSector->uiFlags |= SF_USE_ALTERNATE_MAP;
+-			}
+-		}
+-	}
+-	
+-	// WANNE: There were some problems in older savegames, that the MERC are not available on the merc site. Just recalculate the correct number of mercs
+-	// Players that have a bugged savegame and are above Day 50 get ALL Merc on the website!
+-	if(guiCurrentSaveGameVersion < FIXED_MERC_NOT_AVAILABLE_ON_MERC_WEBSITE)
+-	{
+-		// WORKAROUND: If player passed day 30, make merc available on MERC website!
+-		if (LaptopSaveInfo.gubLastMercIndex <= 6 && GetWorldDay() >= 30)
+-		{
+-			LaptopSaveInfo.gubLastMercIndex = 0;
+-
+-			for(UINT8 i=0; i<NUM_PROFILES; i++)
+-			{
+-				if ( gConditionsForMercAvailability[i].ProfilId != 0 && (gConditionsForMercAvailability[i].NewMercsAvailable == TRUE || gConditionsForMercAvailability[i].StartMercsAvailable == TRUE ))
+-				{
+-					LaptopSaveInfo.gubLastMercIndex ++;
+-				}
+-			}
+-			
+-			if (LaptopSaveInfo.gubLastMercIndex > 0)
+-				LaptopSaveInfo.gubLastMercIndex = LaptopSaveInfo.gubLastMercIndex - 1;
+-		}
+-	}
+-
+-	// ---------------------------------------------------------------------------
++	ApplyPostLoadRepairs();
+ 
+ 	//if the world is loaded, apply the temp files to the loaded map
+ 	if( SaveGameHeader.fWorldLoaded || guiCurrentSaveGameVersion < 50 )
+diff --git a/Ja2/SavePostLoadRepairs.inc b/Ja2/SavePostLoadRepairs.inc
+new file mode 100644
+--- /dev/null
++++ b/Ja2/SavePostLoadRepairs.inc
+@@ -0,0 +1,91 @@
++// The clock, mail, order and sector callbacks can change the version.
++// Sample each input at its original decision, after the previous callback.
++static UINT8 ApplyPostLoadRepairs()
++{
++	UINT8 fallbacks = 0;
++#ifdef P710_RUST_SAVE
++	auto select = [&](UINT8 bit, UINT8 proposed, UINT8 expected) {
++		if (proposed == expected) return proposed;
++		fallbacks |= bit;
++		return expected;
++	};
++#endif
++	const auto all = gGameExternalOptions.fAllMercsAvailable;
++	const UINT32 today = all == TRUE ? GetWorldDay() : 0;
++	bool bookmarked = false, sent = false;
++	if (today >= 3)
++	{
++		for (const auto id : LaptopSaveInfo.iBookMarkList)
++			if (id == 3) { bookmarked = true; break; }
++		for (EmailPtr mail = pEmailList; mail; mail = mail->Next)
++			if (mail->ubSender == 4) { sent = true; break; }
++	}
++#ifndef JA2UB
++	bool intro = today >= 3 && !bookmarked && !sent;
++#ifdef P710_RUST_SAVE
++	intro = select(1, ja2_save_merc_intro(all, today, bookmarked, sent), intro);
++#endif
++	if (intro)
++		AddEmail(MERC_INTRO, MERC_INTRO_LENGTH, SPECK_FROM_MERC, GetWorldTotalMin(),
++			-1, -1, TYPE_EMAIL_EMAIL_EDT, XML_SPECK_INTRO);
++#endif
++
++	UpdatePersistantGroupsFromOldSave(guiCurrentSaveGameVersion);
++	const UINT32 orderVersion = guiCurrentSaveGameVersion;
++	bool cancel = orderVersion <= 40;
++#ifdef P710_RUST_SAVE
++	cancel = select(2, ja2_save_cancel_orders(orderVersion), cancel);
++#endif
++	if (cancel) CancelAllPendingBRPurchaseOrders();
++
++	const UINT32 mapVersion = guiCurrentSaveGameVersion;
++	const bool legacyMap = mapVersion < FIXED_CREPITUS_IN_REALISTIC_GAME_MODE;
++	const bool sciFi = legacyMap && gGameOptions.ubGameStyle == STYLE_SCIFI;
++	const bool crepitus = sciFi && gGameExternalOptions.fEnableCrepitus;
++	bool alternate = legacyMap && !crepitus;
++#ifdef P710_RUST_SAVE
++	alternate = select(4, ja2_save_tixa_map(mapVersion, sciFi, crepitus), alternate);
++#endif
++	if (alternate)
++		if (auto* sector = FindUnderGroundSector(9, 10, 1))
++			sector->uiFlags |= SF_USE_ALTERNATE_MAP;
++
++	const UINT32 mercVersion = guiCurrentSaveGameVersion;
++	const bool legacyMerc = mercVersion < FIXED_MERC_NOT_AVAILABLE_ON_MERC_WEBSITE;
++	const UINT8 last = legacyMerc ? LaptopSaveInfo.gubLastMercIndex : 0;
++	bool checkDay = legacyMerc && last <= 6;
++#ifdef P710_RUST_SAVE
++	checkDay = select(8, ja2_save_merc_day(mercVersion, last), checkDay);
++#endif
++	if (!checkDay) return fallbacks;
++
++	const UINT32 day = GetWorldDay();
++	static_assert(NUM_PROFILES == 255);
++#ifdef P710_RUST_SAVE
++	static_assert(sizeof(Ja2MercOffers) == 765 && alignof(Ja2MercOffers) == 1);
++	Ja2MercOffers offers{};
++#endif
++	UINT8 index = 255; // No correction before day 30.
++	if (day >= 30)
++	{
++		UINT8 count = 0;
++		for (unsigned i = 0; i < NUM_PROFILES; ++i)
++		{
++			const auto& entry = gConditionsForMercAvailability[i];
++			if (!entry.ProfilId) continue;
++			const auto initial = entry.NewMercsAvailable == TRUE ? 0 : entry.StartMercsAvailable;
++#ifdef P710_RUST_SAVE
++			offers.rows[i][0] = entry.ProfilId;
++			offers.rows[i][1] = entry.NewMercsAvailable;
++			offers.rows[i][2] = initial;
++#endif
++			if (entry.NewMercsAvailable == TRUE || initial == TRUE) ++count;
++		}
++		index = count ? count - 1 : 0;
++	}
++#ifdef P710_RUST_SAVE
++	index = select(16, ja2_save_merc_index(day, offers), index);
++#endif
++	if (index != 255) LaptopSaveInfo.gubLastMercIndex = index;
++	return fallbacks;
++}
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -701,6 +701,23 @@
+   target_compile_definitions(p710_native_npc_script_save_tests PRIVATE P710_RUST_SAVE)
+   target_link_options(p710_native_npc_script_save_tests PRIVATE "LINKER:--wrap=ja2_save_expand_npc_script")
+   add_test(NAME save.scripts_dispatch COMMAND p710_native_npc_script_save_tests --scripts-dispatch)
++endif()
++
++add_executable(p710_native_postload_save_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_postload_save_tests.cpp")
++target_link_libraries(p710_native_postload_save_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++add_test(NAME save.postload_matrix COMMAND p710_native_postload_save_tests --postload)
++if(P710_RUST_SAVE)
++  add_dependencies(p710_native_postload_save_tests p710_rust_save_header)
++  target_compile_definitions(p710_native_postload_save_tests PRIVATE P710_RUST_SAVE)
++  target_link_options(p710_native_postload_save_tests PRIVATE
++    "LINKER:--wrap=ja2_save_merc_intro"
++    "LINKER:--wrap=ja2_save_cancel_orders"
++    "LINKER:--wrap=ja2_save_tixa_map"
++    "LINKER:--wrap=ja2_save_merc_day"
++    "LINKER:--wrap=ja2_save_merc_index")
++  add_test(NAME save.postload_dispatch COMMAND p710_native_postload_save_tests --postload-dispatch)
+ endif()
+ 
+ add_executable(p710_native_final_save_tests
+diff --git a/tests/native-core/native_postload_save_tests.cpp b/tests/native-core/native_postload_save_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_postload_save_tests.cpp
+@@ -0,0 +1,174 @@
++#include "types.h"
++#include "GameVersion.h"
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <vector>
++namespace {
++using Words=std::vector<UINT32>;
++Words actions;
++bool record,changed;
++Words trace;
++unsigned cases,changeAt,replacement,days,sectorMode;
++UINT32 guiCurrentSaveGameVersion,firstDay,followingDay;
++// Constants and scalar widths verified separately against engine headers.
++constexpr unsigned MAX_BOOKMARKS=20,NUM_PROFILES=255,STYLE_SCIFI=1,SF_USE_ALTERNATE_MAP=64;
++constexpr unsigned MERC_INTRO=19,MERC_INTRO_LENGTH=5,SPECK_FROM_MERC=4,TYPE_EMAIL_EMAIL_EDT=0,XML_SPECK_INTRO=18;
++struct { BOOLEAN fAllMercsAvailable,fEnableCrepitus; } gGameExternalOptions;
++struct { UINT8 ubGameStyle; } gGameOptions;
++struct { INT32 iBookMarkList[MAX_BOOKMARKS]; UINT8 gubLastMercIndex; } LaptopSaveInfo;
++struct Mail { UINT8 ubSender; Mail* Next; };
++using EmailPtr=Mail*;
++EmailPtr pEmailList;
++struct UNDERGROUND_SECTORINFO { UINT32 uiFlags; } testSector;
++struct Entry { UINT8 ProfilId; BOOLEAN NewMercsAvailable,StartMercsAvailable; };
++Entry gConditionsForMercAvailability[NUM_PROFILES];
++void check(bool valid,const char* why){
++    if(!valid){std::fprintf(stderr,"FAIL: postload case %u: %s\n",cases,why);std::exit(1);}
++}
++void emit(const Words& data){
++    if(!record)trace.insert(trace.end(),data.begin(),data.end());
++    if(record && !data.empty())check(std::fwrite(data.data(),4,data.size(),stdout)==data.size(),"record");
++}
++void event(UINT32 id,UINT32 value){
++    actions.insert(actions.end(),{id,guiCurrentSaveGameVersion,value});
++    if(!changed && id==changeAt){changed=true;guiCurrentSaveGameVersion=replacement;}
++}
++UINT32 GetWorldDay(){
++    const auto result=days++?followingDay:firstDay;
++    event(1,result);return result;
++}
++UINT32 GetWorldTotalMin(){event(2,43217);return 43217;}
++void AddEmail(INT32 offset,INT32 length,UINT8 sender,INT32 date,INT32 position,INT16 destination,UINT8 type,UINT16 xml){
++    check(offset==19 && length==5 && sender==4 && date==43217 && position==-1 && destination==-1 && !type && xml==18,"intro");
++    event(3,date);
++}
++void UpdatePersistantGroupsFromOldSave(UINT32 v){event(4,v);}
++void CancelAllPendingBRPurchaseOrders(){event(5,0);}
++UNDERGROUND_SECTORINFO* FindUnderGroundSector(INT16 x,INT16 y,UINT8 z){
++    check(x==9 && y==10 && z==1,"Tixa");event(6,sectorMode);return sectorMode?&testSector:nullptr;
++}
++}
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++namespace {
++unsigned plans,substitute;
++UINT8 rejected;
++UINT8 propose(unsigned id,UINT8 value,UINT8 expected){
++    check(id==++plans && value==expected,"Rust decision");
++    if(!substitute)return value;
++    rejected|=1u<<(id-1);
++    if(substitute==1)return value==255?254:255;
++    if(substitute==2)return value?0:1;
++    return value==2?3:2;
++}
++}
++extern "C" UINT8 __real_ja2_save_merc_intro(UINT8,UINT32,UINT8,UINT8);
++extern "C" UINT8 __wrap_ja2_save_merc_intro(UINT8 all,UINT32 day,UINT8 book,UINT8 sent){
++    check(all==gGameExternalOptions.fAllMercsAvailable && day==(all==1?firstDay:0) &&
++          days==unsigned(all==1) && actions.size()==3*days,"intro timing");
++    return propose(1,__real_ja2_save_merc_intro(all,day,book,sent),all==1 && day>=3 && !book && !sent);
++}
++extern "C" UINT8 __real_ja2_save_cancel_orders(UINT32);
++extern "C" UINT8 __wrap_ja2_save_cancel_orders(UINT32 v){
++    check(v==guiCurrentSaveGameVersion && actions.size()>=3 && actions[actions.size()-3]==4,"after groups");
++    return propose(2,__real_ja2_save_cancel_orders(v),v<41);
++}
++extern "C" UINT8 __real_ja2_save_tixa_map(UINT32,UINT8,UINT8);
++extern "C" UINT8 __wrap_ja2_save_tixa_map(UINT32 v,UINT8 style,UINT8 enabled){
++    check(v==guiCurrentSaveGameVersion,"map version");
++    return propose(3,__real_ja2_save_tixa_map(v,style,enabled),v<=121 &&
++                   (gGameOptions.ubGameStyle!=1 || !gGameExternalOptions.fEnableCrepitus));
++}
++extern "C" UINT8 __real_ja2_save_merc_day(UINT32,UINT8);
++extern "C" UINT8 __wrap_ja2_save_merc_day(UINT32 v,UINT8 last){
++    check(v==guiCurrentSaveGameVersion && last==(v<123?LaptopSaveInfo.gubLastMercIndex:0),"availability version");
++    return propose(4,__real_ja2_save_merc_day(v,last),v<=122 && last<7);
++}
++extern "C" UINT8 __real_ja2_save_merc_index(UINT32,Ja2MercOffers);
++extern "C" UINT8 __wrap_ja2_save_merc_index(UINT32 day,Ja2MercOffers offers){
++    check(!actions.empty() && actions[actions.size()-3]==1 && day==actions.back(),"second day");
++    unsigned n=0;
++    for(const auto& m:gConditionsForMercAvailability)
++        n+=m.ProfilId && (m.NewMercsAvailable==1 || m.StartMercsAvailable==1);
++    return propose(5,__real_ja2_save_merc_index(day,offers),day<30?255:n?n-1:0);
++}
++#endif
++namespace {
++#include "SavePostLoadRepairs.inc"
++void isolated(){
++#ifdef P710_RUST_SAVE
++    plans=rejected=0;
++#endif
++    const auto mask=ApplyPostLoadRepairs();
++#ifdef P710_RUST_SAVE
++    check(plans==(days>unsigned(gGameExternalOptions.fAllMercsAvailable==1)?5u:4u),"plan count");
++    check(mask==rejected,"selected adapter branches");
++#else
++    check(!mask,"native selection");
++#endif
++}
++void run(UINT32 v,UINT8 all,UINT32 day,UINT32 day2,unsigned book,unsigned sender,UINT8 style,UINT8 enabled,
++         unsigned sector,UINT8 last,unsigned roster,unsigned at=0,UINT32 to=0){
++    ++cases;actions.clear();days=0;changed=false;changeAt=at;replacement=to;
++    firstDay=day;followingDay=day2;guiCurrentSaveGameVersion=v;sectorMode=sector;
++    gGameExternalOptions={all,enabled};gGameOptions.ubGameStyle=style;
++    testSector.uiFlags=0x80000005u|(sector==2?64u:0u);
++    LaptopSaveInfo.gubLastMercIndex=last;
++    for(auto& id:LaptopSaveInfo.iBookMarkList)id=-1;
++    if(book==1)LaptopSaveInfo.iBookMarkList[0]=3;
++    if(book==2)LaptopSaveInfo.iBookMarkList[19]=3;
++    if(book==3)LaptopSaveInfo.iBookMarkList[9]=259;
++    Mail end{UINT8(sender==2?4:255),nullptr},middle{UINT8(sender==4?4:3),&end},head{UINT8(sender==1?4:0),&middle};
++    pEmailList=sender?&head:nullptr;
++    for(unsigned i=0;i<NUM_PROFILES;i++){
++        auto& m=gConditionsForMercAvailability[i];m={};
++        switch(roster){
++            case 0:break;
++            case 1:m={0,1,1};break;
++            case 2:if(!i)m={255,1,0};break;
++            case 3:if(i==254)m={1,0,1};break;
++            case 4:m={1,2,255};break;
++            case 5:if(!i || i==254)m={7,1,1};break;
++            case 6:m={UINT8(i+1),1,1};break;
++            case 7:m={UINT8(i%3),UINT8(i%3==1),UINT8(i%3==2)};break;
++            case 8:if(i==5 || i==17)m={17,2,1};break;
++            default:check(false,"roster");
++        }
++    }
++    isolated();
++    emit({v,all,day,day2,book,sender,style,enabled,sector,last,roster,at,to,guiCurrentSaveGameVersion,
++          testSector.uiFlags,LaptopSaveInfo.gubLastMercIndex,UINT32(actions.size())});
++    emit(actions);
++}
++void matrix(){
++    trace.clear();cases=0;
++    for(unsigned i=0;i<189;i++)for(auto all:{0,1})run(i==188?UINT32_MAX:i,all,30,30,0,0,1,1,1,6,6);
++    const UINT32 early[]={0,2,3,UINT32_MAX},late[]={29,30,UINT32_MAX};
++    for(auto all:{0,1,2,255})for(auto day:early)for(int b=0;b<4;b++)for(int s=0;s<5;s++)
++        run(41,all,day,30,b,s,0,0,1,0,2);
++    for(auto v:{121,122,123})for(auto style:{0,1,2})for(auto enabled:{0,1,2,255})for(int sector=0;sector<3;sector++)
++        run(v,1,2,29,1,1,style,enabled,sector,7,0);
++    for(auto v:{122,123})for(auto day:late)for(auto last:{0,6,7,255})for(int r=0;r<9;r++)
++        run(v,0,day,0,0,0,1,0,0,last,r);
++    const UINT32 versions[]={0,40,41,121,122,123,187,UINT32_MAX};
++    for(unsigned at=1;at<=6;at++)for(auto v:{40,187})for(auto to:versions)run(v,1,3,30,0,0,1,0,1,6,7,at,to);
++}
++}
++int main(int argc,char** argv){
++#ifdef P710_RUST_SAVE
++    if(argc==2 && !std::strcmp(argv[1],"--postload-dispatch")){
++        matrix();const auto reference=trace;
++        for(unsigned bad=1;bad<=3;bad++){
++            substitute=bad;matrix();check(trace==reference,"substitution trace");
++            substitute=0;matrix();check(trace==reference,"follow-up trace");
++        }
++        std::puts("PASS: postload substitutions and clean follow-ups");
++        return 0;
++    }
++#endif
++    record=argc==2 && !std::strcmp(argv[1],"--postload-record");
++    if(!record && (argc!=2 || std::strcmp(argv[1],"--postload")))return 2;
++    matrix();if(!record)std::printf("PASS: %u postload sequences\n",cases);
++    return std::ferror(stdout)?1:0;
++}

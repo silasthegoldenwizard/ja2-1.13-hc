@@ -1,5 +1,7 @@
 # Native Linux crash reports
 
+> Snapshot from December 16, 2026. See the [current guide](../CRASH-REPORTING.md).
+
 The current native Linux source includes a local crash reporter. It helps
 maintainers identify the exact executable and failure. Reports stay on the
 machine that runs the game.

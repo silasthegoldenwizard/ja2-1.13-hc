@@ -1,0 +1,251 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -6969,6 +6969,46 @@
+         }
+         return true;
+     }
++    bool general() {
++        static_assert(sizeof(GENERAL_SAVE_INFO) == 2688 && sizeof(MINE_STATUS_TYPE) == 52 &&
++            sizeof(AssociatedMineSector) == 4 && sizeof(HEAD_MINER_TYPE) == 8);
++        static_assert(MAX_TOWNS == 50 && sizeof(TOWN_LOYALTY) == 26 && MAX_VEHICLES == 10 &&
++            sizeof(VEHICLETYPE) == 176 && sizeof(BOOLEAN) == 1 && MILITIA_PATROLS_MAX == 30);
++        static_assert(sizeof(PathSt) == 32 && offsetof(PathSt, uiSectorId) == 0 &&
++            offsetof(PathSt, fSpeed) == 8 && NORMAL_MVT == 1 && MAP_WORLD_X * MAP_WORLD_Y == 324);
++        if (!skip(sizeof(GENERAL_SAVE_INFO))) return false;
++        for (size_t width : {sizeof(MINE_STATUS_TYPE), sizeof(AssociatedMineSector), sizeof(HEAD_MINER_TYPE)}) {
++            INT32 count;
++            if (!read(count)) return false;
++            // Negative counts also skip the original signed loops.
++            if (count > 0 && (size_t(count) > left / width || !skip(size_t(count) * width))) return false;
++        }
++        UINT8 slots;
++        if (!skip(sizeof(gTownLoyalty)) || !read(slots) || slots > MAX_VEHICLES) return false;
++        for (unsigned i = 0; i < slots; ++i) {
++            UINT8 valid;
++            if (!read(valid) || valid > 1) return false;
++            if (!valid) continue;
++            UINT32 count;
++            if (!skip(sizeof(VEHICLETYPE)) || !read(count) || count > left / sizeof(PathSt) ||
++                !skip(count * sizeof(PathSt))) return false;
++        }
++        if (!read(slots) || slots != MILITIA_PATROLS_MAX) return false;
++        for (unsigned i = 0; i < slots; ++i) {
++            UINT32 count;
++            if (!read(count) || count > left / sizeof(PathSt)) return false;
++            for (UINT32 j = 0; j < count; ++j) {
++                UINT32 sector;
++                const auto* node = next;
++                if (!skip(sizeof(PathSt))) return false;
++                memcpy(&sector, node, sizeof(sector));
++                if (sector >= MAP_WORLD_X * MAP_WORLD_Y || UINT8(node[offsetof(PathSt, fSpeed)]) > NORMAL_MVT) return false;
++            }
++            INT16 group;
++            if (!read(group) || group < -1 || group > 255) return false;
++        }
++        return true;
++    }
+     bool dealers() {
+         int lists;
+         if (!read(lists) || lists < 0 || lists > NUM_ARMS_DEALERS ||
+@@ -7119,6 +7159,16 @@
+     }
+ };
+ 
++size_t GeneralSpan187(const CHAR8* start, size_t remaining) {
++    SaveSpan187 cursor{start, remaining};
++    const size_t native = cursor.general() ? remaining - cursor.left : 0;
++#ifdef P710_RUST_SAVE
++    const auto bytes = ja2_save_general_span_187({reinterpret_cast<const UINT8*>(start), remaining});
++    if (bytes == native) return bytes;
++#endif
++    return native;
++}
++
+ size_t DealerSpan187(const CHAR8* start, size_t remaining) {
+     static_assert(NUM_ARMS_DEALERS == 80 && sizeof(ARMS_DEALER_STATUS) == 48020 &&
+         SIZEOF_DEALER_SPECIAL_ITEM_POD == 17 && SIZEOF_OBJECTTYPE_POD == 5);
+@@ -7206,6 +7256,10 @@
+ }
+ 
+ #if defined(P710_NATIVE_HOST)
++size_t NativeTestGeneralSpan187(const CHAR8* start, size_t remaining) {
++    return GeneralSpan187(start, remaining);
++}
++
+ size_t NativeTestDealerSpan187(const CHAR8* start, size_t remaining) {
+     return DealerSpan187(start, remaining);
+ }
+@@ -7557,9 +7611,10 @@
+ 			!consume(FileMailSpan187(cursor, remaining)) ||
+ 			!strategyAndMaps() ||
+ 			!consume(DialogueSpan187(cursor, remaining)) ||
+-			!consume(DealerSpan187(cursor, remaining)))
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Invalid save block between soldiers and dealers before teardown"));
++			!consume(DealerSpan187(cursor, remaining)) ||
++			!consume(GeneralSpan187(cursor, remaining)))
++		{
++			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Invalid save block between soldiers and militia paths before teardown"));
+ 			saveInput.FreeBuffer();
+ 			return FALSE;
+ 		}
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -884,12 +884,15 @@
+   "LINKER:--wrap=_Z21SetEnemyEncounterCodeh"
+   "LINKER:--wrap=_Z29SetExplicitEnemyEncounterCodeh"
+   "LINKER:--wrap=_Z9SoundStopj")
++add_test(NAME save.general_span_matrix COMMAND p710_native_general_save_tests --general-span)
+ add_test(NAME save.general_matrix COMMAND p710_native_general_save_tests --general)
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_general_save_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_general_save_tests PRIVATE P710_RUST_SAVE)
+   target_link_options(p710_native_general_save_tests PRIVATE
+     "LINKER:--wrap=ja2_save_general_layout" "LINKER:--wrap=ja2_save_general_restore")
++  target_link_options(p710_native_general_save_tests PRIVATE "LINKER:--wrap=ja2_save_general_span_187")
++  add_test(NAME save.general_span_dispatch COMMAND p710_native_general_save_tests --general-span-dispatch)
+   add_test(NAME save.general_dispatch COMMAND p710_native_general_save_tests --general-dispatch)
+ endif()
+ 
+diff --git a/tests/native-core/native_general_save_tests.cpp b/tests/native-core/native_general_save_tests.cpp
+--- a/tests/native-core/native_general_save_tests.cpp
++++ b/tests/native-core/native_general_save_tests.cpp
+@@ -139,7 +139,136 @@
+         for(unsigned screen:{5u,9u,10u})run(v,screen,span);
+     }
+ }
++extern size_t NativeTestGeneralSpan187(const CHAR8*, size_t);
++#ifdef P710_RUST_SAVE
++namespace {
++const UINT8* spanData;
++size_t spanLength, spanExpected, spanCalls;
++unsigned spanFault;
++}
++extern "C" decltype(ja2_save_general_span_187) __real_ja2_save_general_span_187;
++extern "C" size_t __wrap_ja2_save_general_span_187(Ja2SaveBytes input) {
++    const auto bytes = __real_ja2_save_general_span_187(input);
++    check(input.data == spanData && input.len == spanLength && bytes == spanExpected,
++          "general span arguments and extent");
++    ++spanCalls;
++    switch (spanFault) {
++        case 1: return bytes ? 0 : 4182;
++        case 2: return bytes + 1;
++        case 3: return SIZE_MAX;
++        default: return bytes;
++    }
++}
++#endif
++namespace {
++void checkSpan(const Bytes& data, size_t limit, size_t expected) {
++    check(limit <= data.size(), "general span input range");
++#ifdef P710_RUST_SAVE
++    spanData = reinterpret_cast<const UINT8*>(data.data());
++    spanLength = limit;
++    spanExpected = expected;
++    spanCalls = 0;
++#endif
++    const auto bytes = NativeTestGeneralSpan187(data.data(), limit);
++    check(bytes == expected, "general span extent");
++#ifdef P710_RUST_SAVE
++    check(spanCalls == 1, "one general span call");
++    spanData = nullptr;
++#endif
++    emit({UINT32(limit), UINT32(bytes)});
++}
++Bytes strategicFixture() {
++    Bytes b=fixture(187,9);
++    b.resize(2688);
++    auto add=[&](auto v){auto n=b.size();b.resize(n+sizeof(v));std::memcpy(&b[n],&v,sizeof(v));};
++    add(INT32(2));b.resize(b.size()+104);
++    add(INT32(3));b.resize(b.size()+12);
++    add(INT32(2));
++    for (auto id : {51,52}) { add(UINT16(id)); b.resize(b.size()+6); }
++    b.resize(b.size()+1300);
++    b.push_back(3);
++    for(int i=0;i<3;++i){
++        b.push_back(i!=1);
++        if(i==1)continue;
++        auto n=b.size();b.resize(n+176);
++        for(unsigned j=0;j<10;++j)b[n+24+j*8]=CHAR8(200);
++        add(UINT32(i));
++        for(int node=0;node<i;++node){add(UINT32(390+node));b.resize(b.size()+28);}
++    }
++    b.push_back(30);
++    for(int i=0;i<30;++i){
++        const int count=i==0?1:i==29?2:0;
++        add(UINT32(count));
++        for(int j=0;j<count;++j){add(UINT32(j?0:323));add(UINT32(300+j));b.push_back(1-j);b.resize(b.size()+23);}
++        add(INT16(i==0?255:-1));
++    }
++    return b;
++}
++void generalSpans(){
++    // Mine counts at 2688/2796/2812, vehicle slots at 4132, patrols at 4560.
++    const auto full = strategicFixture();
++    check(full.size() == 4837, "fixture size");
++    const auto again=[&]{checkSpan(full,4837,4837);};again();
++    for(unsigned n=0;n<4837;n++){checkSpan(full,n,0);again();}
++    auto trial = [&](unsigned at, auto val, unsigned expected = 0) {
++        auto data = full;
++        check(at + sizeof(val) <= data.size(), "fixture field");
++        std::memcpy(&data[at], &val, sizeof(val));
++        checkSpan(data, data.size(), expected);
++        again();
++    };
++    for(unsigned at:{2688,2796,2812,4310,4492,4561,4767})trial(at,INT32(2147483647));
++    for(unsigned at:{4310,4492,4561,4767})trial(at,UINT32(-1));
++    for(unsigned at:{4133,4314,4315})for(UINT8 val:{2,255})trial(at,val);
++    for(UINT8 val:{11,255})trial(4132,val);
++    for(UINT8 val:{0,29,31,255})trial(4560,val);
++    for(unsigned at:{4565,4771,4803}){
++        trial(at,UINT32(324));trial(at,UINT32(-1));trial(at+8,UINT8(2));trial(at+8,UINT8(255));
++    }
++    for(unsigned at:{4597,4835})for(INT16 id:{-2,256,-32768,32767,0,254})trial(at,id,id>=0 && id<256?4837:0);
++    trial(4132,UINT8(0));trial(4492,UINT32(0));
++    Bytes minimal(full.begin(),full.begin()+2688);minimal.resize(2688+12+1300+1+181);minimal[4001]=30;
++    for(auto count:{0,-1,(-2147483647-1)}){
++        for(int i=0;i<3;i++)std::memcpy(&minimal[2688+4*i],&count,4);
++        checkSpan(minimal,4182,4182);again();
++    }
++    minimal[4000]=10;minimal.insert(minimal.begin()+4001,10,0);checkSpan(minimal,4192,4192);again();
++    auto extra=full;extra.resize(5000,127);checkSpan(extra,5000,4837);again();
++    // Supply enough bytes for the rejected count, independent of truncation.
++    minimal.insert(minimal.begin() + 4001, 1, 0);
++    minimal[4000] = 11;
++    checkSpan(minimal, 4193, 0);
++    again();
++    // An invalid flag must not be interpreted as either a hole or an occupied slot.
++    minimal[4000] = 10;
++    minimal.erase(minimal.begin() + 4001);
++    minimal[4010] = 2;
++    checkSpan(minimal, 4192, 0);
++    again();
++    minimal[4010] = 0;
++    minimal.resize(4198);
++    for (UINT8 paths : {29, 31}) {
++        minimal[4011] = paths;
++        checkSpan(minimal, 4198, 0);
++        again();
++    }
++}
++}
++
+ int main(int argc,char** argv){
++#ifdef P710_RUST_SAVE
++    if (argc == 2 && !std::strcmp(argv[1], "--general-span-dispatch")) {
++        for (spanFault = 1; spanFault <= 3; ++spanFault) generalSpans();
++        std::puts("PASS: general span substitutions and retries");
++        return 0;
++    }
++#endif
++    record = argc == 2 && !std::strcmp(argv[1], "--general-span-record");
++    if (record || (argc == 2 && !std::strcmp(argv[1], "--general-span"))) {
++        generalSpans();
++        if (!record) std::puts("PASS: general span boundaries before teardown");
++        return std::ferror(stdout) ? 1 : 0;
++    }
+ #ifdef P710_RUST_SAVE
+     if(argc==2 && !std::strcmp(argv[1],"--general-dispatch")){
+         matrix();const auto reference=trace;

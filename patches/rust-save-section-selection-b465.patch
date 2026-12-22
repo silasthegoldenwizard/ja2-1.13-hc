@@ -1,0 +1,130 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -7795,7 +7795,8 @@
+ 
+ 
+ 
+-	if (!ReadStrategicSections(fileBuffer, saveInput)) return FALSE;
++	UINT32 sectionFallbacks;
++	if (!ReadStrategicSections(fileBuffer, saveInput, sectionFallbacks)) return FALSE;
+ 
+ 	ReportLoadProgress( L"Extra Vehicle Info...", 1 );
+ 
+diff --git a/Ja2/SaveStrategicSections.inc b/Ja2/SaveStrategicSections.inc
+--- a/Ja2/SaveStrategicSections.inc
++++ b/Ja2/SaveStrategicSections.inc
+@@ -1,7 +1,7 @@
+ // The production reader and the native test use this same dispatch. In the
+ // test only, the individual readers and progress callback are controlled.
+ template<class Input>
+-static BOOLEAN ReadStrategicSections(CHAR8*& fileBuffer, Input& saveInput, UINT32* dispatch = nullptr)
++static BOOLEAN ReadStrategicSections(CHAR8*& fileBuffer, Input& saveInput, UINT32& fallbacks)
+ {
+ 	enum class Section : UINT8 {
+ 		Loyalty = 1, Vehicles, Militia, Bullets, Physics, AirRaid, TeamTurns,
+@@ -9,22 +9,36 @@
+ 		Backup, Meanwhile, Schedules
+ 	};
+ 	enum class Action : UINT8 { Skip, Read, ReadChecked, CopyCurrentMeanwhile, ReplaceSchedules };
+-	if (dispatch) *dispatch = 0;
++	fallbacks = 0;
+ 	auto read = [&](Section section, UINT32 since, Action full, auto reader,
+ 	                [[maybe_unused]] const char* error, [[maybe_unused]] const CHAR8* label) -> bool {
+ 		// Use the version in force after this section's progress callback.
+ 		const UINT32 version = guiCurrentSaveGameVersion;
+-		Action action = version >= since ? full :
+-			section == Section::Meanwhile ? Action::CopyCurrentMeanwhile : Action::Skip;
++		const auto select = [&]() -> Action {
+ #ifdef P710_RUST_SAVE
+-		const auto id = static_cast<UINT8>(section);
+-		const auto result = ja2_save_section_action(id, version);
+-		if (result == static_cast<UINT8>(action))
+-		{
+-			action = static_cast<Action>(result);
+-			if (dispatch) *dispatch |= 1u << (id - 1);
+-		}
++			const auto id = static_cast<UINT8>(section);
++			const auto action = static_cast<Action>(ja2_save_section_action(id, version));
++			// Validate the proposed operation; never use a foreign tag unchecked.
++			switch (action)
++			{
++			case Action::Skip:
++				if (section == Section::Meanwhile || version >= since) break;
++				return action;
++			case Action::CopyCurrentMeanwhile:
++				if (section != Section::Meanwhile || version >= since) break;
++				return action;
++			case Action::Read:
++			case Action::ReadChecked:
++			case Action::ReplaceSchedules:
++				if (action != full || version < since) break;
++				return action;
++			}
++			fallbacks |= 1u << (id - 1);
+ #endif
++			return version >= since ? full :
++				section == Section::Meanwhile ? Action::CopyCurrentMeanwhile : Action::Skip;
++		};
++		const Action action = select();
+ 		if (action == Action::Skip) return true;
+ 		if (action == Action::CopyCurrentMeanwhile)
+ 		{
+diff --git a/tests/native-core/native_section_save_tests.cpp b/tests/native-core/native_section_save_tests.cpp
+--- a/tests/native-core/native_section_save_tests.cpp
++++ b/tests/native-core/native_section_save_tests.cpp
+@@ -65,7 +65,6 @@
+ namespace {
+ unsigned plans,substitute;
+ UINT32 selected;
+-bool observe;
+ }
+ extern "C" UINT8 __real_ja2_save_section_action(UINT8,UINT32);
+ extern "C" UINT8 __wrap_ja2_save_section_action(UINT8 id,UINT32 version){
+@@ -88,12 +87,12 @@
+     Cleanup saveInput;
+ #ifdef P710_RUST_SAVE
+     plans=selected=0;
+-    UINT32 dispatch=~0u;
+-    const bool ok=ReadStrategicSections(fileBuffer,saveInput,observe?&dispatch:nullptr);
++#endif
++    UINT32 sectionFallbacks=~0u;
++    const bool ok=ReadStrategicSections(fileBuffer, saveInput, sectionFallbacks);
++#ifdef P710_RUST_SAVE
+     check(plans==step,"plan count");
+-    if(observe)check(dispatch==selected,"selected adapter branches");
+-#else
+-    const bool ok=ReadStrategicSections(fileBuffer,saveInput);
++    check(sectionFallbacks==(((1u<<plans)-1)^selected),"selected adapter branches");
+ #endif
+     if(ok)ReportLoadProgress(L"Extra Vehicle Info...",1);
+     return ok;
+@@ -145,7 +144,6 @@
+ #ifdef P710_RUST_SAVE
+     if(argc==2 && !std::strcmp(argv[1],"--sections-dispatch")){
+         matrix();bounds();const auto reference=trace;
+-        observe=true;matrix();bounds();check(trace==reference,"observed trace");
+         for(unsigned bad=1;bad<=3;bad++){
+             substitute=bad;matrix();bounds();check(trace==reference,"substitution trace");
+             substitute=0;matrix();bounds();check(trace==reference,"follow-up trace");
+@@ -156,7 +154,6 @@
+ #endif
+     record=argc==2 && !std::strcmp(argv[1],"--sections-record");
+     if(!record && (argc!=2 || std::strcmp(argv[1],"--sections")))return 2;
+-    matrix();if(!record)std::printf("PASS: %u section sequences\n",cases);
+-    if(!record)bounds();
++    matrix();bounds();if(!record)std::printf("PASS: %u section sequences\n",cases);
+     return std::ferror(stdout)?1:0;
+ }
+diff --git a/tests/native-core/check_save_load_failure_propagation.py b/tests/native-core/check_save_load_failure_propagation.py
+--- a/tests/native-core/check_save_load_failure_propagation.py
++++ b/tests/native-core/check_save_load_failure_propagation.py
+@@ -47,7 +47,7 @@
+         "LoadItemCursorFromSavedGame": "Cursor",
+     }
+     propagates = (
+-        'if (!ReadStrategicSections(fileBuffer, saveInput)) return FALSE;' in body
++        'if (!ReadStrategicSections(fileBuffer, saveInput, sectionFallbacks)) return FALSE;' in body
+         and 'const BOOLEAN ok = reader();' in sections
+         and re.search(r'if \(\(action == Action::ReadChecked && !ok\) \|\| gfBufferLoadFailed\)'
+                       r'\s*\{[^{}]*saveInput\.FreeBuffer\(\);\s*return false;', sections)

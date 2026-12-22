@@ -1,0 +1,67 @@
+diff --git a/TileEngine/renderworld.cpp b/TileEngine/renderworld.cpp
+--- a/TileEngine/renderworld.cpp
++++ b/TileEngine/renderworld.cpp
+@@ -1,6 +1,9 @@
+ #ifdef P710_RUST_SCROLL
+ #include "ja2_blit.h"
+ #include <exception>
++#endif
++#if !defined(_WIN32)
++#include "native_background.h"
+ #endif
+ #include "native_point.h"
+ #include <cmath>
+@@ -3343,6 +3346,23 @@
+ }
+ 
+ #if !defined(_WIN32)
++// RenderStaticWorld clears pitch * rows bytes. As in RenderNativeScrollStrip,
++// check the actual frame and the matching owned Z allocation before drawing.
++static bool ScrollRedrawReady(UINT16* depth, INT16 rows)
++{
++    UINT32 pitch = 0;
++    BYTE* frame = LockVideoSurface(FRAME_BUFFER, &pitch);
++    if (!frame) return false;
++    sgp::NativeSurfaceView view;
++    sgp::BackgroundView z;
++    const bool ready = sgp::LockedNativeSurfaceView(frame, &view) &&
++        sgp::OwnedZBufferView(depth, &z) && pitch == view.pitch && pitch == z.pitch &&
++        view.width == z.width && view.height == z.height &&
++        rows > 0 && static_cast<UINT32>(rows) <= view.height;
++    UnLockVideoSurface(FRAME_BUFFER);
++    return ready;
++}
++
+ // A pending OR of several moves need not describe one reusable rectangle.
+ // Test geometry only: locks, Z storage and presentation still fail normally.
+ static bool NeedsScrollRedraw(UINT32 direction, INT16 x, INT16 y, int width, int height)
+@@ -3377,6 +3397,11 @@
+         NeedsScrollRedraw(guiScrollDirection, gsScrollXIncrement, gsScrollYIncrement,
+                           gsVIEWPORT_END_X - gsVIEWPORT_START_X,
+                           gsVIEWPORT_WINDOW_END_Y - gsVIEWPORT_WINDOW_START_Y)) {
++        if (!ScrollRedrawReady(gpZBuffer, gsVIEWPORT_END_Y)) {
++            // Even after a failed presentation, do not copy a stale frame.
++            gfNextRefreshFullScreen = FALSE;
++            return;
++        }
+         // Rebuild at the new center before requesting a full copy. Only a
+         // successful presentation may acknowledge the pending scroll.
+         SetRenderFlags(RENDER_FLAG_FULL);
+diff --git a/tests/native-core/native_scroll_tests.cpp b/tests/native-core/native_scroll_tests.cpp
+--- a/tests/native-core/native_scroll_tests.cpp
++++ b/tests/native-core/native_scroll_tests.cpp
+@@ -2877,6 +2877,14 @@
+         check(sgp::BindReservedVideoSurfaces(ids),"real reserved surfaces");
+         UINT32 pitch=0;check(LockVideoSurface(FRAME_BUFFER,&pitch)!=nullptr,"actual frame pitch");UnLockVideoSurface(FRAME_BUFFER);
+         auto* depth=InitZBuffer(pitch,6);check(depth!=nullptr,"actual owned Z allocation");
++        check(LockVideoSurface(FRAME_BUFFER,&pitch)!=nullptr,"hold frame for redraw");
++        check(!world_test::ScrollRedrawReady(depth,6),"reject busy frame");
++        check(!LockVideoSurface(FRAME_BUFFER,&pitch),"leave foreign lock intact");
++        UnLockVideoSurface(FRAME_BUFFER);
++        check(!world_test::ScrollRedrawReady(nullptr,6),"reject missing Z");
++        check(!world_test::ScrollRedrawReady(depth+1,6),"reject interior Z pointer");
++        check(!world_test::ScrollRedrawReady(depth,7),"reject excessive clear");
++        check(world_test::ScrollRedrawReady(depth,6),"redraw after resource recovery");
+         UINT32 bp=0,fp=0;auto* b=sgp::LockBackgroundSurface(BACKBUFFER,&bp);auto* f=sgp::LockBackgroundSurface(FRAME_BUFFER,&fp);
+         sgp::BackgroundView back,frame,z;
+         check(b&&f&&sgp::BackgroundBufferView(b,&back)&&sgp::BackgroundBufferView(f,&frame)&&sgp::BackgroundBufferView(depth,&z),"truthful manager/owned-Z views");

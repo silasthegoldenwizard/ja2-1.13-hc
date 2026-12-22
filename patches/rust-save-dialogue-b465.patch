@@ -1,0 +1,199 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -7040,6 +7040,26 @@
+         return skip(MAX_QUESTS + NUM_FACTS + MODDER_LUA_DATA_MAX * sizeof(INT32) +
+             3 * (MAXTEAMS + TOTAL_SOLDIERS) * TOTAL_SOLDIERS + 2 * MAXTEAMS);
+     }
++    bool dialogue() {
++        // All slots are present on disk, regardless of the three ring indices.
++        if (!skip(3)) return false;
++        for (int i = 0; i < 256; ++i) {
++            UINT32 bytes;
++            if (!read(bytes) || bytes > 1024 || bytes % 2) return false;
++            // UTF-16 bytes followed by the 28-byte StringSaveStruct only for text.
++            if (bytes && !skip(bytes + 28)) return false;
++        }
++        static_assert(NUM_PROFILES == 255 && NUM_NPC_QUOTE_RECORDS == 50 && sizeof(NPCQuoteInfo) == 40);
++        // Main NPC list, then 20 civilian slots. Not the later backup list.
++        for (int i = 0; i < NUM_PROFILES + 20; ++i) {
++            UINT8 present;
++            if (!read(present) || (present && !skip(NUM_NPC_QUOTE_RECORDS * sizeof(NPCQuoteInfo)))) return false;
++        }
++        static_assert(NUM_KEYS == 255 && sizeof(KEY) == 8 && sizeof(guiPreRandomNums) == 256 * 4);
++        UINT32 file;
++        return skip(NUM_KEYS * sizeof(KEY)) && read(file) && skip(file) &&
++            skip(sizeof(guiPreRandomIndex) + sizeof(guiPreRandomNums));
++    }
+     bool filesAndMail() {
+         static_assert(EMAIL_SUBJECT_LENGTH == 128 && BOBBYR_ORDER_CONFIRMED == 320 &&
+             BOBBYR_ORDER_EMAIL_DATA == 187 && sizeof(CHAR16) == 4 &&
+@@ -7075,6 +7095,16 @@
+     }
+ };
+ 
++size_t DialogueSpan187(const CHAR8* start, size_t remaining) {
++    SaveSpan187 cursor{start, remaining};
++    const size_t native = cursor.dialogue() ? remaining - cursor.left : 0;
++#ifdef P710_RUST_SAVE
++    const auto bytes = ja2_save_dialogue_span_187({reinterpret_cast<const UINT8*>(start), remaining});
++    if (bytes == native) return bytes;
++#endif
++    return native;
++}
++
+ // maps is the validated offset just after the group mask, relative to start.
+ // This pass inspects saved sector flags only. The actual loader still reads
+ // live flags after each transfer and handles all filesystem effects.
+@@ -7132,6 +7162,10 @@
+ }
+ 
+ #if defined(P710_NATIVE_HOST)
++size_t NativeTestDialogueSpan187(const CHAR8* start, size_t remaining) {
++    return DialogueSpan187(start, remaining);
++}
++
+ size_t NativeTestMapKnowledgeSpan187(const CHAR8* start, size_t remaining, size_t maps) {
+     return MapKnowledgeSpan187(start, remaining, maps);
+ }
+@@ -7473,9 +7507,10 @@
+ 		};
+ 		if (!consume(SoldierSpan187(cursor, remaining)) ||
+ 			!consume(FileMailSpan187(cursor, remaining)) ||
+-			!strategyAndMaps())
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Invalid save block between soldiers and opponent fields before teardown"));
++			!strategyAndMaps() ||
++			!consume(DialogueSpan187(cursor, remaining)))
++		{
++			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Invalid save block between soldiers and random table before teardown"));
+ 			saveInput.FreeBuffer();
+ 			return FALSE;
+ 		}
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -931,11 +931,14 @@
+ target_link_libraries(p710_native_npc_save_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ target_link_options(p710_native_npc_save_tests PRIVATE "LINKER:--wrap=_Z9FileWritejPKvjPj")
++add_test(NAME save.dialogue_matrix COMMAND p710_native_npc_save_tests --dialogue)
+ add_test(NAME save.npc_matrix COMMAND p710_native_npc_save_tests --npc)
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_npc_save_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_npc_save_tests PRIVATE P710_RUST_SAVE)
+   target_link_options(p710_native_npc_save_tests PRIVATE "LINKER:--wrap=ja2_save_npc_quotes")
++  target_link_options(p710_native_npc_save_tests PRIVATE "LINKER:--wrap=ja2_save_dialogue_span_187")
++  add_test(NAME save.dialogue_dispatch COMMAND p710_native_npc_save_tests --dialogue-dispatch)
+   add_test(NAME save.npc_dispatch COMMAND p710_native_npc_save_tests --npc-dispatch)
+ endif()
+ 
+diff --git a/tests/native-core/native_npc_save_tests.cpp b/tests/native-core/native_npc_save_tests.cpp
+--- a/tests/native-core/native_npc_save_tests.cpp
++++ b/tests/native-core/native_npc_save_tests.cpp
+@@ -195,8 +195,105 @@
+     }
+ }
+ }
++extern size_t NativeTestDialogueSpan187(const CHAR8*, size_t);
++#ifdef P710_RUST_SAVE
++namespace {
++const UINT8* spanData;
++size_t spanLength, spanExpected, spanCalls;
++unsigned spanFault;
++}
++extern "C" decltype(ja2_save_dialogue_span_187) __real_ja2_save_dialogue_span_187;
++extern "C" size_t __wrap_ja2_save_dialogue_span_187(Ja2SaveBytes input) {
++    const auto bytes = __real_ja2_save_dialogue_span_187(input);
++    check(input.data == spanData && input.len == spanLength && bytes == spanExpected,
++          "dialogue arguments and extent");
++    ++spanCalls;
++    switch (spanFault) {
++        case 1: return bytes ? 0 : 4374;
++        case 2: return bytes + 1;
++        case 3: return SIZE_MAX;
++        default: return bytes;
++    }
++}
++#endif
++namespace {
++void checkSpan(const Bytes& data, size_t limit, size_t expected) {
++    check(limit <= data.size(), "dialogue input range");
++#ifdef P710_RUST_SAVE
++    spanData = reinterpret_cast<const UINT8*>(data.data());
++    spanLength = limit;
++    spanExpected = expected;
++    spanCalls = 0;
++#endif
++    const auto bytes = NativeTestDialogueSpan187(data.data(), limit);
++    check(bytes == expected, "dialogue extent");
++#ifdef P710_RUST_SAVE
++    check(spanCalls == 1, "one dialogue call");
++    spanData = nullptr;
++#endif
++    record(limit);
++    record(bytes);
++}
++void dialogueSpans() {
++    Bytes data{1, CHAR8(255), CHAR8(255)};
++    auto word = [&](UINT32 n) {
++        auto at = data.size();
++        data.resize(at + 4);
++        std::memcpy(&data[at], &n, 4);
++    };
++    for (unsigned i = 0; i < 256; ++i) {
++        const unsigned n = i == 0 ? 2 : i == 255 ? 1024 : 0;
++        word(n);
++        if (!n) continue;
++        for (unsigned j = 2; j < n; j += 2) { data.push_back(90); data.push_back(0); }
++        data.resize(data.size() + 2 + 28, 0);
++    }
++    append(data, Fixture(false, 187, 187, 255, 37).input);
++    data.resize(data.size() + 2040, 41);
++    word(71);
++    data.resize(data.size() + 71, 42);
++    word(73);
++    for (unsigned j = 0; j < 256; ++j) word(0x87540000u + j);
++    check(data.size() == 13527, "dialogue fixture");
++    data.push_back(73);
++    for (unsigned cut = 0; cut < 13527; ++cut) {
++        checkSpan(data, cut, 0);
++        checkSpan(data, 13527, 13527);
++    }
++    checkSpan(data, data.size(), 13527);
++    // Leave room for an oversized payload: do not confuse invalid lengths with truncation.
++    Bytes other(4374 + 1026 + 28, 0);
++    for (unsigned at : {3u, 1023u}) {
++        for (UINT32 n : {1u, 3u, 1025u, 1026u, UINT32_MAX}) {
++            std::memcpy(&other[at], &n, 4);
++            checkSpan(other, other.size(), 0);
++            std::memset(&other[at], 0, 4);
++            checkSpan(other, other.size(), 4374);
++        }
++    }
++    for (UINT32 n : {0u, 1u, 1026u, 1054u, 1055u, UINT32_MAX}) {
++        std::memcpy(&other[3342], &n, 4);
++        checkSpan(other, other.size(), n <= 1054 ? 4374 + n : 0);
++    }
++    checkSpan(data, data.size(), 13527);
++}
++}
++
+ int main(int argc,char** argv){
+     for (auto& profile:gMercProfiles) profile.Type=PROFILETYPE_NONE;
++#ifdef P710_RUST_SAVE
++    if (argc == 2 && !std::strcmp(argv[1], "--dialogue-dispatch")) {
++        for (spanFault = 1; spanFault <= 3; ++spanFault) dialogueSpans();
++        std::puts("PASS: dialogue substitutions and retries");
++        return 0;
++    }
++#endif
++    recording = argc == 2 && !std::strcmp(argv[1], "--dialogue-record");
++    if (recording || (argc == 2 && !std::strcmp(argv[1], "--dialogue"))) {
++        dialogueSpans();
++        if (!recording) std::puts("PASS: dialogue boundaries before teardown");
++        return std::ferror(stdout) ? 1 : 0;
++    }
+ #ifdef P710_RUST_SAVE
+     if (argc==2 && !std::strcmp(argv[1],"--npc-dispatch")) {
+         for (auto answer : {1u,2u,3u,4u}) {

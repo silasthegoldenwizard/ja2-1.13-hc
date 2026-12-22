@@ -1,0 +1,826 @@
+diff --git a/Strategic/Map Screen Interface Map Inventory.cpp b/Strategic/Map Screen Interface Map Inventory.cpp
+index 6db4b08..62980aa 100644
+--- a/Strategic/Map Screen Interface Map Inventory.cpp	
++++ b/Strategic/Map Screen Interface Map Inventory.cpp	
+@@ -1,5 +1,11 @@
+ 	#include "Map Screen Interface Map Inventory.h"
+ #include <memory>
++#include <new>
++#include "GameVersion.h"
++#include "FileManIO.h"
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++#endif
+ 	#include "Render Dirty.h"
+ 	#include "vobject.h"
+ 	#include "WCheck.h"
+@@ -3922,12 +3928,93 @@ BOOLEAN CanPlayerUseSectorInventory( SOLDIERTYPE *pSelectedSoldier )
+ }
+ 
+ //dnl ch51 081009 start
++static void DiscardInventoryPoolQ()
++{
++	MemFreeInventoryPoolQ();
++	for (INT32 i = 1; i < INVPOOLLISTNUM; ++i)
++		std::vector<WORLDITEM>().swap(pInventoryPoolListQ[i]);
++}
++
++static BOOLEAN ReadInventoryPoolQ(HWFILE hFile)
++{
++	UINT32 uiNumBytesRead;
++	FileRead(hFile, iCurrentInventoryPoolPageQ+1, (INVPOOLLISTNUM-1)*sizeof(INT32), &uiNumBytesRead);
++	if(uiNumBytesRead != (INVPOOLLISTNUM-1)*sizeof(INT32))
++		return FALSE;
++	FileRead(hFile, iLastInventoryPoolPageQ+1, (INVPOOLLISTNUM-1)*sizeof(INT32), &uiNumBytesRead);
++	if(uiNumBytesRead != (INVPOOLLISTNUM-1)*sizeof(INT32))
++		return FALSE;
++	for (INT32 i = 1; i < INVPOOLLISTNUM; ++i)
++	{
++		INT32 count;
++		FileRead(hFile, &count, sizeof count, &uiNumBytesRead);
++		if (uiNumBytesRead != sizeof count)
++			return FALSE;
++
++		const INT32 capacity = MAP_INVENTORY_POOL_SLOT_COUNT;
++		const INT32 last = iLastInventoryPoolPageQ[i];
++		INT32 slots = count;
++#ifdef P710_RUST_SAVE
++		const auto plan = ja2_save_pool_plan(count, last, capacity);
++		if (plan.action == 1 && count == 0)
++			continue;
++		if (plan.action == 3)
++		{
++			iLastInventoryPoolPageQ[i] = plan.last;
++			iCurrentInventoryPoolPageQ[i] = 0;
++			slots = plan.slots;
++		}
++		else if (plan.action != 2)
++			return FALSE;
++#else
++		if (!count)
++			continue;
++		if (capacity <= 0 || last == INT32_MAX || last == -1)
++			return FALSE;
++		const INT64 previous = INT64(count) / (last + 1);
++		if (previous > INT32_MAX)
++			return FALSE;
++		if (capacity != previous)
++		{
++			const INT64 page = INT64(count) / capacity + 1;
++			const INT64 length = page * capacity;
++			if (length < 0 || length > INT32_MAX)
++				return FALSE;
++			iLastInventoryPoolPageQ[i] = static_cast<INT32>(page);
++			iCurrentInventoryPoolPageQ[i] = 0;
++			slots = static_cast<INT32>(length);
++		}
++#endif
++		if (slots < 0 || slots < count)
++			return FALSE;
++		if (count > 0)
++		{
++			fileman::ReadExtent range;
++			if (!fileman::QueryReadExtent(hFile, range))
++				return FALSE;
++			const bool modern = guiCurrentSaveGameVersion >= NIV_SAVEGAME_DATATYPE_CHANGE;
++			constexpr std::size_t worldItemHeader = 18;
++			constexpr std::size_t objectHeader = 5;
++			static_assert(sizeof(int) == 4);
++			const auto minimum = modern ? worldItemHeader + objectHeader + sizeof(int)
++				: sizeof(OLD_WORLDITEM_101);
++			const auto end = modern ? (std::min)(range.size, std::uint64_t(INT32_MAX)) : range.size;
++			if ((modern && range.size > UINT32_MAX) || range.position > end
++				|| static_cast<UINT32>(count) > (end - range.position) / minimum)
++				return FALSE;
++		}
++		pInventoryPoolListQ[i].resize(slots);
++		for (INT32 j = 0; j < count; ++j)
++			if (!pInventoryPoolListQ[i][j].Load(hFile))
++				return FALSE;
++	}
++	return TRUE;
++}
++
+ BOOLEAN	LoadInventoryPoolQ (UINT8 ubSaveGameID)
+ {
+ 	BOOLEAN ret;
+-	INT32 i, j, iTotNumSlots;
+ 	CHAR8 tmpbuf[1024];
+-	UINT32 uiNumBytesRead;
+ 	HWFILE hFile = 0;
+ 
+ 	//if(MAP_INVENTORY_POOL_SLOT_COUNT <= 0)
+@@ -3957,35 +4044,22 @@ BOOLEAN	LoadInventoryPoolQ (UINT8 ubSaveGameID)
+ 		return(TRUE);
+ 	
+ 	MemFreeInventoryPoolQ();
+-	FileRead(hFile, iCurrentInventoryPoolPageQ+1, (INVPOOLLISTNUM-1)*sizeof(INT32), &uiNumBytesRead);
+-	if(uiNumBytesRead != (INVPOOLLISTNUM-1)*sizeof(INT32))
+-		goto ERR;
+-	FileRead(hFile, iLastInventoryPoolPageQ+1, (INVPOOLLISTNUM-1)*sizeof(INT32), &uiNumBytesRead);
+-	if(uiNumBytesRead != (INVPOOLLISTNUM-1)*sizeof(INT32))
+-		goto ERR;
+-	for(i=1; i<INVPOOLLISTNUM; i++)
++	try
+ 	{
+-		FileRead(hFile, &j, sizeof(INT32), &uiNumBytesRead);
+-		if(uiNumBytesRead != sizeof(INT32))
+-			goto ERR;
+-		if(j == 0)
+-			continue;
+-		iTotNumSlots = j;
+-		if(MAP_INVENTORY_POOL_SLOT_COUNT != (j/(iLastInventoryPoolPageQ[i]+1)))
+-		{
+-			iLastInventoryPoolPageQ[i] = j / MAP_INVENTORY_POOL_SLOT_COUNT + 1;
+-			j = iLastInventoryPoolPageQ[i] * MAP_INVENTORY_POOL_SLOT_COUNT;
+-			iCurrentInventoryPoolPageQ[i] = 0;
+-		}
+-		pInventoryPoolListQ[i].resize(j);
+-		for(j=0; j<iTotNumSlots; j++)
+-			if(!pInventoryPoolListQ[i][j].Load(hFile))
+-				goto ERR;
++		ret = ReadInventoryPoolQ(hFile);
++	}
++	catch (const std::bad_alloc&)
++	{
++		ret = FALSE;
++	}
++	catch (...)
++	{
++		DiscardInventoryPoolQ();
++		FileClose(hFile);
++		throw;
+ 	}
+-	ret = TRUE;
+-ERR:
+ 	if(ret == FALSE)
+-		MemFreeInventoryPoolQ();
++		DiscardInventoryPoolQ();
+ 	FileClose(hFile);
+ 	return(ret);
+ }
+@@ -4637,6 +4711,10 @@ void HandleMapInventoryUnzoom( UINT32 iPage )
+ // will appear in zoomed mode.
+ UINT16 GetInventorySlotCount( BOOLEAN fZoomed )
+ {
++#ifdef P710_RUST_SAVE
++	static_assert(_800x600 == 2 && _1024x768 == 5 && MAP_INVENTORY_POOL_MAX_SLOTS == 170);
++	return ja2_save_inventory_slots(iResolution, isWidescreenUI(), fZoomed);
++#else
+ 	if (!fZoomed)
+ 	{
+ 		if (isWidescreenUI() || iResolution >= _1024x768)
+@@ -4671,6 +4749,7 @@ UINT16 GetInventorySlotCount( BOOLEAN fZoomed )
+ 	// Error!
+ 	AssertMsg( 0, "Zoomed Inventory error: Encountered unknown resolution setting." );
+ 	return 0;
++#endif
+ }
+ 
+ // HEADROCK HAM 5: This is a callback function that will cancel inventory zoom input.
+diff --git a/sgp/FileManIO.cpp b/sgp/FileManIO.cpp
+index 506d020..42c4fb1 100644
+--- a/sgp/FileManIO.cpp
++++ b/sgp/FileManIO.cpp
+@@ -281,6 +281,27 @@ BOOLEAN FileSeek(HWFILE file, UINT32 distance, UINT8 how)
+ #endif
+ }
+ 
++bool fileman::QueryReadExtent(HWFILE file, ReadExtent& result)
++{
++    std::lock_guard<std::recursive_mutex> lock(mutex);
++#ifdef P710_RUST_FILEMAN
++    const auto plan = ja2_file_query(file, JA2_FILE_QUERY_EOF, 0, 0, 0);
++    if (plan.action != JA2_FILE_QUERY_EOF) return false;
++    const auto entry = decodeEntry(plan.entry);
++#else
++    const auto it = files.find(file);
++    if (it == files.end()) return false;
++    const auto entry = it->second;
++#endif
++    if (entry.write) return false;
++    const auto& backend = entry.file;
++    const auto position = backend.operations->tell(backend.context, false);
++    const auto size = backend.operations->size(backend.context);
++    if (position > size) return false;
++    result = {position, size};
++    return true;
++}
++
+ INT32 FileGetPos(HWFILE file)
+ {
+ #ifdef P710_RUST_FILEMAN
+diff --git a/sgp/FileManIO.h b/sgp/FileManIO.h
+index 56a5f4d..8e28cac 100644
+--- a/sgp/FileManIO.h
++++ b/sgp/FileManIO.h
+@@ -32,6 +32,12 @@ INT32 FileGetPos(HWFILE file);
+ UINT32 FileGetSize(HWFILE file);
+ BOOLEAN FileCheckEndOfFile(HWFILE file);
+ 
++namespace fileman
++{
++struct ReadExtent { std::uint64_t position, size; };
++bool QueryReadExtent(HWFILE file, ReadExtent& result);
++}
++
+ 
+ 
+ inline void* FileHandleToCallbackToken(HWFILE file)
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index c419c48..cbc8e77 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -370,6 +370,7 @@ if(P710_RUST_SAVE)
+                           "${P710_ENGINE_ROOT}/Strategic/MilitiaSquads.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Scheduling.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Queen Command.cpp"
++                          "${P710_ENGINE_ROOT}/Strategic/Map Screen Interface Map Inventory.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Map Screen Interface Bottom.cpp")
+     set_property(SOURCE "${source}" APPEND PROPERTY COMPILE_DEFINITIONS
+       "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,p710_engine_Utils>:P710_RUST_SAVE>"
+@@ -640,6 +641,23 @@ target_link_libraries(p710_native_strategic_ai_save_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ add_test(NAME saves.original_strategic_ai_bounds
+   COMMAND p710_native_strategic_ai_save_tests)
++add_executable(p710_native_inventory_pool_save_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_inventory_pool_save_tests.cpp")
++target_link_libraries(p710_native_inventory_pool_save_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++target_link_options(p710_native_inventory_pool_save_tests PRIVATE
++  "LINKER:--wrap=_Z8FileReadjPvjPj" "LINKER:--wrap=_Z9FileClosej")
++add_test(NAME save.inventory_pool_matrix COMMAND p710_native_inventory_pool_save_tests)
++add_test(NAME save.inventory_pool_bounds COMMAND p710_native_inventory_pool_save_tests --bounds)
++add_test(NAME save.inventory_pool_legacy COMMAND p710_native_inventory_pool_save_tests --legacy)
++if(P710_RUST_SAVE)
++  add_dependencies(p710_native_inventory_pool_save_tests p710_rust_save_header)
++  target_compile_definitions(p710_native_inventory_pool_save_tests PRIVATE P710_RUST_SAVE)
++  target_link_options(p710_native_inventory_pool_save_tests PRIVATE
++    "LINKER:--wrap=ja2_save_inventory_slots" "LINKER:--wrap=ja2_save_pool_plan")
++  add_test(NAME save.inventory_pool_dispatch COMMAND p710_native_inventory_pool_save_tests --dispatch)
++endif()
++
+ add_executable(p710_native_save_header_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_save_header_tests.cpp")
+ target_link_libraries(p710_native_save_header_tests PRIVATE
+diff --git a/tests/native-core/fileman_tests.cpp b/tests/native-core/fileman_tests.cpp
+index fc5eb56..e83af6d 100644
+--- a/tests/native-core/fileman_tests.cpp
++++ b/tests/native-core/fileman_tests.cpp
+@@ -221,12 +221,22 @@ void readAndSeek()
+     check(FileGetSize(id) == std::numeric_limits<UINT32>::max(), "max representable size");
+     file.sizeOverride = std::uint64_t{1} << 32;
+     check(FileGetSize(id) == 0, "size overflow rejected");
++    fileman::ReadExtent extent{};
++    check(fileman::QueryReadExtent(id, extent) && extent.position == (std::uint64_t{1} << 31)
++          && extent.size == (std::uint64_t{1} << 32), "preserve full position and size");
++    file.positionOverride = std::numeric_limits<std::uint64_t>::max();
++    check(!fileman::QueryReadExtent(id, extent) && extent.position == (std::uint64_t{1} << 31)
++          && extent.size == (std::uint64_t{1} << 32), "past-end probe preserves output");
++    file.sizeOverride = file.positionOverride;
++    check(fileman::QueryReadExtent(id, extent) && extent.position == extent.size &&
++          extent.position == std::numeric_limits<std::uint64_t>::max(), "full-width exact EOF");
+     file.sizeOverride.reset();
+     file.positionOverride.reset();
+     FileClose(id);
+     check(file.closes == 1, "close once");
+     FileClose(id);
+     check(file.closes == 1 && FileGetPos(id) == -1, "repeat close and stale position");
++    check(!fileman::QueryReadExtent(id, extent), "closed handle has no read extent");
+     const auto next = open("data");
+     check(next != id && next != 0, "new ID for reused native address");
+     check(&context("base", "data") == &file, "fixture reused exact context address");
+@@ -282,6 +292,9 @@ void writeAndProfiles()
+     check(!FileWrite(id, nullptr, 1, &count) && count == 0, "nonempty write requires buffer");
+     check(!FileRead(id, buffer, 1, &count) && count == 0, "legacy readwrite selects write mode");
+     check(!FileReadLine(id, nullptr), "write handle rejects line read");
++    fileman::ReadExtent writable{7, 9};
++    check(!fileman::QueryReadExtent(id, writable) && writable.position == 7 && writable.size == 9,
++          "write handle has no read extent");
+     file.writeLimit = 2;
+     check(!FileWrite(id, "HELLO", 5, &count) && count == 2, "short write reports actual count");
+     file.writeLimit = std::numeric_limits<UINT32>::max();
+diff --git a/tests/native-core/native_inventory_pool_save_tests.cpp b/tests/native-core/native_inventory_pool_save_tests.cpp
+new file mode 100644
+index 0000000..3ace39a
+--- /dev/null
++++ b/tests/native-core/native_inventory_pool_save_tests.cpp
+@@ -0,0 +1,518 @@
++#include "types.h"
++#include "GameSettings.h"
++#include "GameVersion.h"
++#include "local.h"
++#include "Overhead.h"
++#include "FileMan.h"
++#include "Map Screen Interface Map Inventory.h"
++#include "SaveLoadGame.h"
++#include "World Items.h"
++#include "mapscreen.h"
++
++#include <vfs/Core/vfs.h>
++#include <vfs/Core/vfs_profile.h>
++#include <vfs/Core/Location/vfs_directory_tree.h>
++#include <vfs/Tools/vfs_log.h>
++
++#include <algorithm>
++#include <array>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <filesystem>
++#include <fstream>
++#include <memory>
++#include <limits>
++#include <stdexcept>
++#include <vector>
++
++#include "FileManIO.h"
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++#endif
++
++namespace {
++enum class Fault { None, NoMemory, ReadError };
++Fault inject;
++HWFILE faultFile;
++unsigned faultClose;
++unsigned headerReads;
++struct ReadError {};
++#ifdef P710_RUST_SAVE
++unsigned slotCalls;
++std::array<unsigned, 4> plans{};
++#endif
++}
++
++extern "C" BOOLEAN __real__Z8FileReadjPvjPj(HWFILE, PTR, UINT32, UINT32*);
++extern "C" void __real__Z9FileClosej(HWFILE);
++extern "C" BOOLEAN __wrap__Z8FileReadjPvjPj(HWFILE file, PTR data, UINT32 size, UINT32* actual) {
++    if (size == 18) ++headerReads;
++    if (inject != Fault::None && size == sizeof(INT32)) {
++        const auto fault = inject;
++        inject = Fault::None;
++        faultFile = file;
++        if (fault == Fault::NoMemory) throw std::bad_alloc{};
++        throw ReadError{};
++    }
++    return __real__Z8FileReadjPvjPj(file, data, size, actual);
++}
++
++extern "C" void __wrap__Z9FileClosej(HWFILE file) {
++    if (file && file == faultFile) ++faultClose;
++    __real__Z9FileClosej(file);
++}
++
++#ifdef P710_RUST_SAVE
++extern "C" uint16_t __real_ja2_save_inventory_slots(int32_t, uint8_t, uint8_t);
++extern "C" Ja2SavePoolPlan __real_ja2_save_pool_plan(int32_t, int32_t, int32_t);
++
++extern "C" uint16_t __wrap_ja2_save_inventory_slots(int32_t resolution, uint8_t wide, uint8_t zoom) {
++    ++slotCalls;
++    if (resolution != iResolution || wide != (resolution == _1280x720)) std::abort();
++    return __real_ja2_save_inventory_slots(resolution, wide, zoom);
++}
++
++extern "C" Ja2SavePoolPlan __wrap_ja2_save_pool_plan(int32_t count, int32_t last, int32_t capacity) {
++    const auto plan = __real_ja2_save_pool_plan(count, last, capacity);
++    if (capacity != MAP_INVENTORY_POOL_SLOT_COUNT || plan.action >= plans.size()) std::abort();
++    ++plans[plan.action];
++    return plan;
++}
++#endif
++
++extern std::vector<WORLDITEM> pInventoryPoolListQ[INVPOOLLISTNUM];
++extern INT32 iCurrentInventoryPoolPageQ[INVPOOLLISTNUM];
++extern INT32 iLastInventoryPoolPageQ[INVPOOLLISTNUM];
++extern INT32 MAP_INVENTORY_POOL_SLOT_COUNT;
++extern CHAR8 gSaveDir[];
++extern UINT32 guiCurrentSaveGameVersion;
++extern UINT16 VAL_SLOT_START;
++extern BOOLEAN fMapInventoryZoom;
++UINT16 GetInventorySlotCount(BOOLEAN);
++
++namespace fs = std::filesystem;
++namespace {
++static_assert(INVPOOLLISTNUM == 10 && sizeof(INT32) == 4);
++constexpr UINT8 slot = 0;
++unsigned checks = 0;
++
++void check(bool ok, const char* reason) {
++    ++checks;
++    if (!ok) throw std::runtime_error(reason);
++}
++
++struct Temporary {
++    fs::path root;
++    fs::path previous = fs::current_path();
++    Temporary() {
++        char pattern[] = "/tmp/p710-inventory-pool-XXXXXX";
++        const char* made = ::mkdtemp(pattern);
++        check(made != nullptr, "Privates Verzeichnis anlegen");
++        root = made;
++    }
++    ~Temporary() {
++        std::error_code error;
++        fs::current_path(previous, error);
++        fs::remove_all(root, error);
++    }
++};
++
++struct VfsLifetime {
++    bool initialized = false;
++    ~VfsLifetime() {
++        if (initialized) ShutdownFileManager();
++        vfs::Log::flushDeleteAll();
++        vfs::CVirtualFileSystem::shutdownVFS();
++        vfs::ObjectAllocator::clear();
++    }
++};
++
++void mount(const fs::path& root) {
++    const vfs::Path physical(root.u8string());
++    auto profile = std::make_unique<vfs::CVirtualProfile>("inventory-test", physical, true);
++    auto tree = std::make_unique<vfs::CDirectoryTree>(vfs::Path(), physical);
++    check(tree->init(), "Privaten Verzeichnisbaum einlesen");
++    auto* location = tree.get();
++    profile->addLocation(tree.release());
++    auto* mounted = profile.get();
++    getVFS()->getProfileStack()->pushProfile(profile.release());
++    check(getVFS()->addLocation(location, mounted), "Privates VFS-Profil einhängen");
++}
++
++struct Pool { int current, last, size; };
++using State = std::array<Pool, INVPOOLLISTNUM>;
++struct Mode { int resolution; BOOLEAN zoom; int slots; };
++constexpr Mode modes[] = {
++    {_640x480, FALSE, 40}, {_800x600, FALSE, 77}, {_1024x768, FALSE, 170},
++    {_640x480, TRUE, 6}, {_800x600, TRUE, 15}, {_1280x720, TRUE, 40}
++};
++
++WORLDITEM item(int generation, int pool, int entry) {
++    WORLDITEM result{};
++    result.fExists = TRUE;
++    result.sGridNo = generation * 3000 + pool * 400 + entry + 1;
++    result.ubLevel = entry % 2;
++    result.usFlags = static_cast<UINT16>(0x1200u + pool);
++    result.bRenderZHeightAboveLevel = entry % 13;
++    result.bVisible = 1;
++    result.ubNonExistChance = static_cast<UINT8>(entry % 90);
++    return result;
++}
++
++bool same(const WORLDITEM& a, const WORLDITEM& b) {
++    return a.fExists == b.fExists && a.sGridNo == b.sGridNo &&
++           a.ubLevel == b.ubLevel && a.usFlags == b.usFlags &&
++           a.bRenderZHeightAboveLevel == b.bRenderZHeightAboveLevel &&
++           a.bVisible == b.bVisible && a.ubNonExistChance == b.ubNonExistChance &&
++           a.soldierID == b.soldierID && a.object.usItem == 0 && b.object.usItem == 0 &&
++           a.object.ubNumberOfObjects == 0 && b.object.ubNumberOfObjects == 0;
++}
++
++void seed(int pool, Pool spec, int generation) {
++    auto& items = pInventoryPoolListQ[pool];
++    items.clear();
++    for (int j = 0; j < spec.size; ++j) items.push_back(item(generation, pool, j));
++    iCurrentInventoryPoolPageQ[pool] = spec.current;
++    iLastInventoryPoolPageQ[pool] = spec.last;
++}
++
++std::vector<unsigned char> record;
++bool recording = false;
++void word(std::uint32_t value) {
++    if (recording)
++        for (unsigned shift = 0; shift < 32; shift += 8)
++            record.push_back(static_cast<unsigned char>(value >> shift));
++}
++
++void verify(const State& expected, const State& original, int generation) {
++    const WORLDITEM empty{};
++    for (int p = 0; p < INVPOOLLISTNUM; ++p) {
++        const auto [current, last, size] = expected[p];
++        const auto& items = pInventoryPoolListQ[p];
++        check(iCurrentInventoryPoolPageQ[p] == current && iLastInventoryPoolPageQ[p] == last,
++              "Aktuelle und letzte Seite stimmen");
++        check(items.size() == static_cast<std::size_t>(size), "Poollänge stimmt");
++        for (int j = 0; j < size; ++j) {
++            const auto wanted = j < original[p].size ? item(p ? generation : 0, p, j) : empty;
++            const auto& it = items[j];
++            check(same(it, wanted), "Eintrag oder neuer Leerslot stimmt nicht");
++            std::uint16_t id{};
++            static_assert(sizeof it.soldierID == sizeof id);
++            std::memcpy(&id, &it.soldierID, sizeof id);
++            word(it.fExists);
++            word(it.sGridNo);
++            word(it.ubLevel);
++            word(it.usFlags);
++            word(it.bRenderZHeightAboveLevel);
++            word(it.bVisible);
++            word(it.ubNonExistChance);
++            word(id);
++            word(it.object.usItem);
++            word(it.object.ubNumberOfObjects);
++        }
++        word(iCurrentInventoryPoolPageQ[p]);
++        word(iLastInventoryPoolPageQ[p]);
++        word(static_cast<std::uint32_t>(items.size()));
++    }
++}
++
++std::uint32_t readWord(std::ifstream& in) {
++    unsigned char b[4];
++    check(bool(in.read(reinterpret_cast<char*>(b), sizeof b)), "Vier Dateibytes lesen");
++    return std::uint32_t(b[0]) | (std::uint32_t(b[1]) << 8) |
++           (std::uint32_t(b[2]) << 16) | (std::uint32_t(b[3]) << 24);
++}
++
++void inspect(const fs::path& path, const State& saved, int generation, std::uintmax_t& stride) {
++    constexpr std::uintmax_t overhead = 27 * 4;
++    const auto bytes = fs::file_size(path);
++    unsigned count = 0;
++    for (int p = 1; p < INVPOOLLISTNUM; ++p) count += saved[p].size;
++    check(count != 0 && bytes > overhead && (bytes - overhead) % count == 0,
++          "Datei enthält Nutzdaten mit einheitlicher Satzlänge");
++    const auto width = (bytes - overhead) / count;
++    check(width > 16 && width < 256 && (stride == 0 || stride == width),
++          "Leerer Objektkörper hat über alle Saves dieselbe Satzlänge");
++    stride = width;
++
++    std::ifstream in(path, std::ios::binary);
++    check(bool(in), "Originaldatei unabhängig vom VFS öffnen");
++    for (int p = 1; p < INVPOOLLISTNUM; ++p)
++        check(readWord(in) == std::uint32_t(saved[p].current), "Datei aktuelle Seite");
++    for (int p = 1; p < INVPOOLLISTNUM; ++p)
++        check(readWord(in) == std::uint32_t(saved[p].last), "Datei letzte Seite");
++    for (int p = 1; p < INVPOOLLISTNUM; ++p) {
++        const auto slots = readWord(in);
++        check(slots == std::uint32_t(saved[p].size), "Datei gespeicherte Slotzahl");
++        for (unsigned j = 0; j < slots; ++j) {
++            // Im nativen Kopf beginnt die Grid-ID bei Byte vier. Füllbytes ignorieren.
++            in.seekg(4, std::ios::cur);
++            check(readWord(in) == std::uint32_t(item(generation, p, j).sGridNo),
++                  "Datei Grid-ID in der erwarteten Reihenfolge");
++            in.seekg(static_cast<std::streamoff>(width - 8), std::ios::cur);
++        }
++    }
++    check(in.tellg() == std::streampos(static_cast<std::streamoff>(bytes)) &&
++          in.peek() == std::char_traits<char>::eof() && !in.bad(), "Datei endet nach Pool neun");
++}
++
++void select(const Mode& mode) {
++    iResolution = mode.resolution;
++    fMapInventoryZoom = mode.zoom;
++    check(GetInventorySlotCount(mode.zoom) == mode.slots, "Slotzahl für Auflösung und Zoom");
++}
++
++void legacy(const fs::path& path) {
++    constexpr Pool guard{2, 4, 3};
++    seed(0, guard, 0);
++    select(modes[3]);
++    check(SaveInventoryPoolQ(slot), "Privaten Pfad im VFS registrieren");
++    guiCurrentSaveGameVersion = NIV_SAVEGAME_DATATYPE_CHANGE - 1;
++    static_assert(NIV_SAVEGAME_DATATYPE_CHANGE == 102);
++    for (int generation = 1; generation <= 2; ++generation) {
++        const int count = generation == 1 ? 12 : 13;
++        const int last = generation == 1 ? 2 : 1;
++        std::array<INT32, 19> start{};
++        start[0] = 1;
++        start[9] = last;
++        start[18] = count;
++        std::ofstream out(path, std::ios::binary | std::ios::trunc);
++        out.write(reinterpret_cast<const char*>(start.data()), sizeof start);
++        for (int i = 0; i < count; ++i) {
++            OLD_WORLDITEM_101 old{};
++            const auto value = item(generation, 1, i);
++            old.fExists = value.fExists;
++            old.sGridNo = static_cast<INT16>(value.sGridNo);
++            old.ubLevel = value.ubLevel;
++            old.usFlags = value.usFlags;
++            old.bRenderZHeightAboveLevel = value.bRenderZHeightAboveLevel;
++            old.bVisible = value.bVisible;
++            old.ubNonExistChance = value.ubNonExistChance;
++            out.write(reinterpret_cast<const char*>(&old), sizeof old);
++        }
++        const std::array<INT32, 8> tail{};
++        out.write(reinterpret_cast<const char*>(tail.data()), sizeof tail);
++        out.close();
++        check(bool(out) && fs::file_size(path) == 108u + count * sizeof(OLD_WORLDITEM_101),
++              "Historische Dateilänge");
++        check(LoadInventoryPoolQ(slot), "Version 101 laden");
++        State saved{};
++        saved[0] = guard;
++        saved[1] = {1, last, count};
++        State loaded = saved;
++        if (generation == 1) loaded[1] = {0, 3, 18};
++        verify(loaded, saved, generation);
++    }
++    fs::resize_file(path, 76u + 13u * sizeof(OLD_WORLDITEM_101) - 1u);
++    check(!LoadInventoryPoolQ(slot), "Abgeschnittenen letzten Alteintrag abweisen");
++    State cleared{};
++    cleared[0] = guard;
++    verify(cleared, cleared, 0);
++}
++
++void bounds(const fs::path& path) {
++    constexpr Pool guard{2, 4, 3};
++    State cleared{};
++    cleared[0] = guard;
++    seed(0, guard, 0);
++    select(modes[3]);
++    check(SaveInventoryPoolQ(slot), "Leere Pooldatei anlegen");
++    check(fs::file_size(path) == 108u, "Neun leere Pools");
++    auto prepare = [&](INT32 count, INT32 last) {
++        std::array<INT32, 27> data{};
++        data[0] = 4;
++        data[9] = last;
++        data[18] = count;
++        std::ofstream out(path, std::ios::binary | std::ios::trunc);
++        out.write(reinterpret_cast<const char*>(data.data()), sizeof data);
++        out.close();
++        check(bool(out) && fs::file_size(path) == sizeof data, "Kontrolldatei vollständig ersetzen");
++        seed(1, {1, 2, 3}, 7);
++    };
++    constexpr INT32 low = std::numeric_limits<INT32>::min();
++    constexpr INT32 high = std::numeric_limits<INT32>::max();
++    for (auto [count, last] : {std::pair<INT32, INT32>{1,-1}, {1,high}, {low,-2}, {-6,-2}, {-12,0}, {8192,0}}) {
++        prepare(count, last);
++        check(!LoadInventoryPoolQ(slot), "Unbrauchbare Poolgröße abweisen");
++        check(pInventoryPoolListQ[1].capacity() == 0, "Restkapazität nach Ablehnung freigegeben");
++        verify(cleared, cleared, 0);
++    }
++    for (auto fault : {Fault::NoMemory, Fault::ReadError}) {
++        prepare(0, 0);
++        faultFile = 0;
++        faultClose = 0;
++        inject = fault;
++        bool thrown = false;
++        BOOLEAN accepted = FALSE;
++        try {
++            accepted = LoadInventoryPoolQ(slot);
++        } catch (const ReadError&) {
++            thrown = true;
++        }
++        check(faultFile != 0 && faultClose == 1 && inject == Fault::None, "Handle genau einmal schließen");
++        faultFile = 0;
++        check(!accepted && thrown == (fault == Fault::ReadError), "Ausnahme oder Rückgabefehler");
++        verify(cleared, cleared, 0);
++    }
++    for (auto [count, last, expected, size] : {std::array<INT32, 4>{0,-1,-1,0}, {0,high,high,0}, {-1,0,1,6}, {-6,0,0,0}}) {
++        prepare(count, last);
++        check(LoadInventoryPoolQ(slot), "Definierte Sonderfälle erhalten");
++        State loaded = cleared;
++        loaded[1] = {count ? 0 : 4, expected, size};
++        verify(loaded, cleared, 0);
++    }
++    for (unsigned bytes : {26u, 27u}) {
++        std::array<unsigned char, 108 + 27> data{};
++        data[104] = 1;
++        std::ofstream out(path, std::ios::binary | std::ios::trunc);
++        out.write(reinterpret_cast<const char*>(data.data()), 108 + bytes);
++        out.close();
++        check(bool(out) && fs::file_size(path) == 108 + bytes, "Datei mit kleinstem Objekt im letzten Pool");
++        headerReads = 0;
++        const bool ok = LoadInventoryPoolQ(slot);
++        check(ok == (bytes == 27), "Mindestgröße des leeren Objektstapels im letzten Pool");
++        check(headerReads == unsigned(ok), "Zu kurzen Satz vor dem ersten Kopflesen ablehnen");
++        if (!ok) {
++            check(pInventoryPoolListQ[9].capacity() == 0, "Kein Speicher für verkürzten Satz");
++        } else {
++            const auto& pool = pInventoryPoolListQ[9];
++            check(pool.size() == 6 && iCurrentInventoryPoolPageQ[9] == 0 && iLastInventoryPoolPageQ[9] == 1,
++                  "Eine neue Seite für den minimalen Satz");
++            check(pool.front().object.usItem == NONE && pool.front().object.objectStack.empty(),
++                  "Gültiger leerer Objektstapel ohne Nutzdaten");
++        }
++    }
++    for (int resolution : {low, -1, 0, 1, 2, 3, 4, 5, 6, high}) {
++        const bool large = resolution == 4 || resolution >= 5;
++        for (int zoom : {0, 1, 2, 255}) {
++            const int slots = large ? (zoom ? 40 : 170)
++                                    : resolution >= 2 ? (zoom ? 15 : 77) : (zoom ? 6 : 40);
++            select({resolution, static_cast<BOOLEAN>(zoom), slots});
++        }
++    }
++#ifdef P710_RUST_SAVE
++    check(slotCalls == 56, "Anzahl Größenaufrufe für Grenzfälle");
++    check(plans == std::array<unsigned, 4>{5, 50, 0, 5}, "Planergebnisse der Grenzfälle");
++#endif
++}
++
++void run(const fs::path& path) {
++    constexpr Pool guard{2, 4, 3};
++    State cleared{};
++    cleared[0] = guard;
++    seed(0, guard, 0);
++    State missing = cleared;
++    missing[1] = {1, 2, 7};
++    seed(1, missing[1], 7);
++    select(modes[0]);
++    check(!fs::exists(path) && LoadInventoryPoolQ(slot), "Fehlende optionale Datei ist kein Fehler");
++    check(!fs::exists(path), "Fehlende optionale Datei wird nicht angelegt");
++    verify(missing, missing, 7);
++
++    std::uintmax_t stride = 0;
++    int generation = 0;
++    for (const auto& mode : modes) {
++        ++generation;
++        select(mode);
++        const int s = mode.slots;
++        State saved = cleared;
++        saved[1] = {1, 1, 2*s};
++        saved[2] = {1, 1, 2*s + 1};
++        saved[3] = {2, 2, 2*s};
++        saved[4] = {2, 2, 2*s + 1};
++        saved[5] = {0, 0, 1};
++        saved[6] = {2, 3, 0};
++        saved[7] = {1, std::numeric_limits<INT32>::max(), 0};
++        for (int p = 1; p < INVPOOLLISTNUM; ++p) seed(p, saved[p], generation);
++        check(SaveInventoryPoolQ(slot), "Native IPQ speichern");
++        check(MAP_INVENTORY_POOL_SLOT_COUNT == s, "Speichern setzt die Slotzahl");
++        word(s);
++        inspect(path, saved, generation, stride);
++        verify(saved, saved, generation);
++
++        for (int p = 1; p < INVPOOLLISTNUM; ++p) seed(p, {3, 4, 2}, 8);
++        check(LoadInventoryPoolQ(slot), "Native IPQ laden");
++        check(MAP_INVENTORY_POOL_SLOT_COUNT == s, "Laden setzt die Slotzahl");
++        State loaded = saved;
++        // Pool zwei bleibt trotz Rest unverändert. Pool drei erhält einen Zusatzblock.
++        loaded[3] = {0, 3, 3*s};
++        loaded[4] = {0, 3, 3*s};
++        loaded[5] = {0, 1, s};
++        verify(loaded, saved, generation);
++    }
++
++    // Beide Seitenfelder sind vollständig. Nur das erste Zählwort ist zu kurz.
++    fs::resize_file(path, 2 * 9 * 4 + 1);
++    check(fs::file_size(path) == 73, "Echte Kurzdatei nach den Seitenfeldern");
++    check(!LoadInventoryPoolQ(slot), "Angebrochenes Zählwort wird abgelehnt");
++    verify(cleared, cleared, 0);
++}
++}
++
++int main(int argc, char** argv) {
++    try {
++        recording = argc == 2 && std::strcmp(argv[1], "--inventory-record") == 0;
++        const bool old = argc == 2 && std::strcmp(argv[1], "--legacy") == 0;
++        const bool limits = argc == 2 && std::strcmp(argv[1], "--bounds") == 0;
++#ifdef P710_RUST_SAVE
++        const bool dispatch = argc == 2 && std::strcmp(argv[1], "--dispatch") == 0;
++#else
++        constexpr bool dispatch = false;
++#endif
++        check(argc == 1 || recording || old || limits || dispatch, "Unerwartete Testoption");
++        Temporary temporary;
++        fs::current_path(temporary.root);
++        fs::create_directory(temporary.root / "saves");
++        {
++            VfsLifetime lifetime;
++            mount(temporary.root);
++            lifetime.initialized = InitializeFileManager(nullptr);
++            check(lifetime.initialized, "Originalen Dateimanager initialisieren");
++            VAL_SLOT_START = 0;
++            std::strcpy(gSaveDir, "saves");
++            guiCurrentSaveGameVersion = SAVE_GAME_VERSION;
++            check(guiCurrentSaveGameVersion >= NIV_SAVEGAME_DATATYPE_CHANGE, "Aktuelles Itemformat");
++            CHAR8 name[1024]{};
++            CreateSavedGameFileNameFromNumber(slot, name);
++            std::replace(name, name + std::strlen(name), '\\', '/');
++            const fs::path save(name);
++            check(save.parent_path() == fs::path("saves") && save.has_extension(),
++                  "Nativer Slot-0-Name liegt im privaten Save-Verzeichnis");
++            const auto path = temporary.root / (save.string() + ".IPQ");
++            if (old) legacy(path);
++            else if (limits) bounds(path);
++            else run(path);
++        }
++        if (old) {
++#ifdef P710_RUST_SAVE
++            check(slotCalls == 5 && plans == std::array<unsigned, 4>{0, 16, 2, 1}, "Version 101 und Rust-Aufrufe");
++#endif
++            std::puts("PASS: 3 inventory files with version 101");
++            return 0;
++        }
++        if (limits) {
++            std::puts("PASS: 14 pool cases and 40 slot counts");
++            return 0;
++        }
++#ifdef P710_RUST_SAVE
++        if (!(slotCalls == 21 && plans == std::array<unsigned, 4>{0, 24, 12, 18})) throw std::runtime_error("Echte Rust-Aufrufe");
++        if (dispatch) {
++            std::printf("PASS: %u inventory slot counts and %u pool plans\n", slotCalls,
++                        plans[0] + plans[1] + plans[2] + plans[3]);
++            return 0;
++        }
++#endif
++        if (recording) {
++            check(record.size() == (14 * 3 * INVPOOLLISTNUM + 6 + 6685 * 10) * 4, "Feste Binärsatzlänge");
++            return std::fwrite(record.data(), 1, record.size(), stdout) == record.size() &&
++                   std::fflush(stdout) == 0 ? 0 : 1;
++        }
++        std::printf("PASS: Inventarpool und VFS (%u Prüfungen)\n", checks);
++        return 0;
++    } catch (const std::exception& error) {
++        std::fprintf(stderr, "FEHLER im Inventarpool oder VFS – %s\n", error.what());
++        return 1;
++    }
++}

@@ -1,0 +1,195 @@
+diff --git a/Tactical/Dialogue Control.cpp b/Tactical/Dialogue Control.cpp
+--- a/Tactical/Dialogue Control.cpp
++++ b/Tactical/Dialogue Control.cpp
+@@ -549,6 +549,8 @@
+ }
+ 
+ 
++static BOOLEAN TryCharacterDialogue( UINT8 ubCharacterNum, UINT16 usQuoteNum, INT32 iFaceIndex, UINT8 bUIHandlerID, BOOLEAN fFromSoldier, bool& emptyText );
++
+ void HandleDialogue( )
+ {
+ 	INT32 iQSize;
+@@ -1029,7 +1031,12 @@
+ 
+ 			gubCurrentTalkingID	= QItem.ubCharacterNum;
+ 
+-			if ( ExecuteCharacterDialogue( QItem.ubCharacterNum, QItem.usQuoteNum, QItem.iFaceIndex, QItem.bUIHandlerID, QItem.fFromSoldier ) && gpCurrentTalkingFace != NULL )
++			bool emptyText = false;
++            const BOOLEAN started = TryCharacterDialogue(QItem.ubCharacterNum, QItem.usQuoteNum,
++                QItem.iFaceIndex, QItem.bUIHandlerID, QItem.fFromSoldier, emptyText);
++            // Even without speech, defer a readable empty reply to normal face completion.
++            if ( gpCurrentTalkingFace && (started || (emptyText && !gpCurrentTalkingFace->fTalking &&
++                 !(gpCurrentTalkingFace->uiFlags & FACE_PCTRIGGER_NPC))) )
+ 			{
+ 				// Setup face with data!
+ 				gpCurrentTalkingFace->uiFlags				|= FACE_PCTRIGGER_NPC;
+@@ -1530,7 +1537,7 @@
+ }
+ 
+ template<std::size_t N>
+-BOOLEAN GetDialogue( UINT8 ubCharacterNum, UINT16 usQuoteNum, UINT32 iDataSize, CHAR16 (&zDialogueText)[N], UINT32 *puiSoundID, CHAR8 *zSoundString );
++BOOLEAN GetDialogue( UINT8 ubCharacterNum, UINT16 usQuoteNum, UINT32 iDataSize, CHAR16 (&zDialogueText)[N], UINT32 *puiSoundID, CHAR8 *zSoundString, bool& emptyText );
+ 
+ template<std::size_t N>
+ BOOLEAN GetSnitchDialogue( UINT8 ubCharacterNum, UINT16 usQuoteNum, UINT32 iDataSize, CHAR16 (&zDialogueText)[N], UINT32 *puiSound1ID, UINT32 *puiSound2ID, UINT32 *puiSound3ID, CHAR8 zSoundFiles[][64], UINT8 ubTargetProfile, UINT8 ubSecondaryTargetProfile );
+@@ -2106,6 +2113,12 @@
+ extern SoldierID gusIDOfCivTrader;
+ 
+ BOOLEAN ExecuteCharacterDialogue( UINT8 ubCharacterNum, UINT16 usQuoteNum, INT32 iFaceIndex, UINT8 bUIHandlerID, BOOLEAN fFromSoldier )
++{
++    bool emptyText = false;
++    return TryCharacterDialogue(ubCharacterNum, usQuoteNum, iFaceIndex, bUIHandlerID, fFromSoldier, emptyText);
++}
++
++static BOOLEAN TryCharacterDialogue( UINT8 ubCharacterNum, UINT16 usQuoteNum, INT32 iFaceIndex, UINT8 bUIHandlerID, BOOLEAN fFromSoldier, bool& emptyText )
+ {
+ 	UINT32	uiSoundID;
+ 	SOLDIERTYPE *pSoldier;
+@@ -2231,7 +2244,7 @@
+ 	// Check face index
+ 	CHECKF( IsValidDialogueFaceIndex(iFaceIndex) );
+ 	
+-	if ( !GetDialogue( ubCharacterNum, usQuoteNum, DIALOGUESIZE, gzQuoteStr, &uiSoundID, gzSoundString ) )
++	if ( !GetDialogue( ubCharacterNum, usQuoteNum, DIALOGUESIZE, gzQuoteStr, &uiSoundID, gzSoundString, emptyText ) )
+ 	{
+ 		return( FALSE );
+ 	}
+@@ -2608,7 +2621,7 @@
+ }
+ 
+ template<std::size_t N>
+-BOOLEAN GetDialogue( UINT8 ubCharacterNum, UINT16 usQuoteNum, UINT32 iDataSize, CHAR16 (&zDialogueText)[N], UINT32 *puiSoundID, CHAR8 *zSoundString )
++BOOLEAN GetDialogue( UINT8 ubCharacterNum, UINT16 usQuoteNum, UINT32 iDataSize, CHAR16 (&zDialogueText)[N], UINT32 *puiSoundID, CHAR8 *zSoundString, bool& emptyText )
+ {
+ 	STR8 pFilename;
+ 	BOOLEAN fTextAvailable = FALSE;
+@@ -2618,12 +2631,13 @@
+ 	{
+ 		if ( DialogueDataFileExistsForProfile( ubCharacterNum, 0, FALSE, &pFilename ) )
+ 		{
+-			LoadEncryptedDataFromFile( pFilename, zDialogueText, usQuoteNum * iDataSize, iDataSize );
++			const BOOLEAN readOk = LoadEncryptedDataFromFile( pFilename, zDialogueText, usQuoteNum * iDataSize, iDataSize );
+ 			if(zDialogueText[0] == 0)
+ 			{
+ 				swprintf( zDialogueText, L"I have no text in the EDT file ( %d ) %S", usQuoteNum, pFilename );
+ 
+ #ifndef JA2BETAVERSION
++				emptyText = readOk != FALSE;
+ 				return( FALSE );
+ #endif
+ 			}
+diff --git a/tests/native-core/check_dialogue_event_guards.py b/tests/native-core/check_dialogue_event_guards.py
+--- a/tests/native-core/check_dialogue_event_guards.py
++++ b/tests/native-core/check_dialogue_event_guards.py
+@@ -37,10 +37,13 @@
+         ),
+         (
+             bool(re.search(
+-                r"DIALOGUE_SPECIAL_EVENT_PCTRIGGERNPC.*?"
+-                r"if\s*\(\s*ExecuteCharacterDialogue\s*\(.*?\)\s*&&\s*"
+-                r"gpCurrentTalkingFace\s*!=\s*NULL\s*\)\s*\{.*?"
+-                r"FACE_PCTRIGGER_NPC",
++                r"DIALOGUE_SPECIAL_EVENT_PCTRIGGERNPC\s*\)\s*\{[^}]*?"
++                r"if\s*\(\s*IsValidDialogueFaceIndex\(QItem\.iFaceIndex\)\s*\)\s*\{[^}]*?"
++                r"gpCurrentTalkingFace\s*=\s*&gFacesData\[\s*QItem\.iFaceIndex\s*\];\s*\}[^}]*?"
++                r"const BOOLEAN started = TryCharacterDialogue\([^;]+;[^}]*?"
++                r"if\s*\(\s*gpCurrentTalkingFace && \(started \|\| \(emptyText && !gpCurrentTalkingFace->fTalking &&\s*"
++                r"!\(gpCurrentTalkingFace->uiFlags & FACE_PCTRIGGER_NPC\)\)\)\s*\)\s*\{[^}]*?"
++                r"gpCurrentTalkingFace->uiFlags\s*\|= FACE_PCTRIGGER_NPC;",
+                 body,
+                 re.DOTALL,
+             )),
+diff --git a/tests/native-core/native_npc_dialogue_chain_tests.cpp b/tests/native-core/native_npc_dialogue_chain_tests.cpp
+--- a/tests/native-core/native_npc_dialogue_chain_tests.cpp
++++ b/tests/native-core/native_npc_dialogue_chain_tests.cpp
+@@ -40,6 +40,61 @@
+ {
+ 	EmptyDialogueQueue();
+ 	giNPCReferenceCount = 0;
++}
++}
++
++// Exercise the queue and face completion, not a second implementation of them.
++extern FACETYPE* gpCurrentTalkingFace;
++namespace {
++unsigned reads, deliveries;
++BOOLEAN exists, readable;
++}
++
++extern "C" BOOLEAN __wrap__Z10FileExistsPKc(const char*) { return exists; }
++extern "C" BOOLEAN __wrap__Z25LoadEncryptedDataFromFilePcPwjj(char*, CHAR16* text, UINT32 offset, UINT32 bytes)
++{
++	++reads;
++	expect(bytes && offset == 64 * bytes, "requested the response record");
++	text[0] = 0;
++	return readable;
++}
++extern "C" void __wrap__Z16TriggerNPCRecordhh(UINT8 npc, UINT8 record)
++{
++	expect(npc == MIGUEL && record == 6 && giNPCReferenceCount == 1, "only the response reference was consumed");
++	++deliveries;
++}
++
++namespace {
++void response(SOLDIERTYPE& speaker, BOOLEAN present, BOOLEAN success, bool frozen, bool talking, bool pending)
++{
++	resetDialogue();
++	giNPCReferenceCount = 1; // prior TURN_UI_OFF, not owned by the reply
++	reads = deliveries = 0;
++	exists = present;
++	readable = success;
++	speaker.usSkillCooldown[SOLDIER_COOLDOWN_CRYO] = frozen;
++	auto& face = gFacesData[1];
++	face.fTalking = talking;
++	face.uiFlags = pending ? FACE_PCTRIGGER_NPC : 0;
++	face.uiUserData1 = face.uiUserData2 = 42;
++	expect(CharacterDialogueWithSpecialEvent(speaker.ubProfile, 64, 1, DIALOGUE_TACTICAL_UI, TRUE, FALSE,
++	       DIALOGUE_SPECIAL_EVENT_PCTRIGGERNPC, MIGUEL, 6) && giNPCReferenceCount == 2, "queued the response");
++	HandleDialogue();
++	expect(DialogueQueueIsEmpty() && !deliveries && giNPCReferenceCount == 2, "no immediate delivery or unlock");
++	expect(reads == unsigned(present && !frozen), "honored the speech and file gates");
++	const bool arm = present && success && !frozen && !talking && !pending;
++	expect(gpCurrentTalkingFace == &face && !!(face.uiFlags & FACE_PCTRIGGER_NPC) == (arm || pending), "deferred face trigger");
++	expect(face.uiUserData1 == (arm ? MIGUEL : 42) && face.uiUserData2 == (arm ? 6 : 42), "preserved unrelated face data");
++	if (arm) {
++		HandleDialogue();
++		expect(deliveries == 1 && !gpCurrentTalkingFace && !(face.uiFlags & FACE_PCTRIGGER_NPC), "delivered once and cleared");
++		HandleDialogue();
++		expect(deliveries == 1 && giNPCReferenceCount == 1, "no repeat on idle frame");
++	}
++	gpCurrentTalkingFace = nullptr;
++	face.fTalking = FALSE;
++	face.uiFlags = 0;
++	speaker.usSkillCooldown[SOLDIER_COOLDOWN_CRYO] = 0;
+ }
+ }
+ 
+@@ -96,6 +151,14 @@
+ 	       "a missing NPC leaves the dialogue queue unchanged");
+ 
+ 	resetDialogue();
++	response(second, TRUE, TRUE, false, false, false);
++	response(second, TRUE, FALSE, false, false, false);
++	response(second, FALSE, TRUE, false, false, false);
++	response(second, TRUE, TRUE, true, false, false);
++	response(second, TRUE, TRUE, false, true, false);
++	response(second, TRUE, TRUE, false, false, true);
++	response(second, TRUE, TRUE, false, false, false);
++	resetDialogue();
+ 	std::cout << checks << " NPC dialogue-chain assertions passed\n";
+ 	return 0;
+ }
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -2126,6 +2126,9 @@
+   "${P710_ENGINE_ROOT}/tests/native-core/native_npc_dialogue_chain_tests.cpp")
+ target_link_libraries(p710_native_npc_dialogue_chain_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++target_link_options(p710_native_npc_dialogue_chain_tests PRIVATE
++  "-Wl,--wrap=_Z10FileExistsPKc" "-Wl,--wrap=_Z25LoadEncryptedDataFromFilePcPwjj"
++  "-Wl,--wrap=_Z16TriggerNPCRecordhh")
+ add_test(NAME dialogue.original_npc_dialogue_chain
+   COMMAND p710_native_npc_dialogue_chain_tests)
+ add_test(NAME runtime.original_division_guards

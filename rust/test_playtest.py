@@ -123,6 +123,32 @@ class LateLoadTests(unittest.TestCase):
             with self.subTest(before=before, after=after), self.assertRaises(RuntimeError):
                 late_load.verify_event(data.replace(before, after), self.trace(), saved, laptop=True)
 
+    def test_cut_last_profile_requires_intact_retry_before_success(self):
+        data = (b"town 0 0 0 1 0 1\n"
+                b"header 1 3000000 800 0 1 1\n"
+                b"options 1 3000000 20 800 1 1\n"
+                b"tactical 1 3000000 180 820 1 1\n"
+                b"profile_cut 1 3000000 2321586 1000 1 1\n"
+                b"profile_result 1 0 1 0 1 0\n"
+                b"town 0 0 0 0 1 1\n"
+                b"header 2 3000000 800 0 1 1\n"
+                b"options 2 3000000 20 800 1 1\n"
+                b"tactical 2 3000000 180 820 1 1\n"
+                b"event_read 2 3000000 4 1000 1 1\n"
+                b"laptop_read 2 3000000 257856 1036 1 1\n"
+                b"profile_read 2 3000000 255 258892 1 1\n"
+                b"profile_result 2 0 0 0 1 1\n")
+        saved = dict(bytes=3000000, unveraendert=True)
+        result = late_load.verify_event(data, self.trace(), saved, profile=True)
+        self.assertEqual((result["profiloffset"], result["profile"], result["fehlende_profilbytes"],
+                          result["abbauten_vor_fehler"], result["erneut_geladen"]), (258892, 255, 1, 0, True))
+        for before, after in ((b"2321586", b"2321587"), (b"2321586", b"2321585"),
+                              (b"255 258892", b"254 258892"), (b"255 258892", b"255 258893"),
+                              (b"profile_result 1 0 1 0", b"profile_result 1 0 1 1"),
+                              (b"profile_result 2 0 0 0 1 1", b"profile_result 2 0 0 0 1 0")):
+            with self.subTest(before=before, after=after), self.assertRaises(RuntimeError):
+                late_load.verify_event(data.replace(before, after), self.trace(), saved, profile=True)
+
     def test_clock_reader_failure_is_destructive_after_twelve_steps(self):
         data = (b"town 0 0 0 1 0 1\n"
                 b"header 1 2000 800 0 1 1\n"

@@ -1,0 +1,337 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -9045,42 +9045,58 @@
+ 
+ 
+ 
++namespace {
++constexpr UINT32 RestoreProfileBody = 1, VoiceFromSlot = 2, TypeFromTable = 4;
++
++UINT32 SavedProfileCount(UINT32 version)
++{
++	static_assert(NUM_PROFILES_v111 <= NUM_PROFILES && NUM_PROFILES <= UINT16_MAX);
++	const UINT32 expected = version < STOMP12_SAVEGAME_DATATYPE_CHANGE ? NUM_PROFILES_v111 : NUM_PROFILES;
++#ifdef P710_RUST_SAVE
++	static_assert(STOMP12_SAVEGAME_DATATYPE_CHANGE == 111 && NUM_PROFILES_v111 == 170 && NUM_PROFILES == 255);
++	const auto count = ja2_save_profile_count(version);
++	// Even a smaller in-bounds value can shift every following reader.
++	if (count == expected) return count;
++#endif
++	return expected;
++}
++
++UINT32 LoadedProfileAction(UINT32 version, INT8 lifeMax)
++{
++#ifdef P710_RUST_SAVE
++	static_assert(SEPARATE_VOICESETS == 173 && PROFILETYPE_STORED == 180);
++	const auto action = ja2_save_profile_action(version, lifeMax);
++	if (!(action & ~(RestoreProfileBody | VoiceFromSlot | TypeFromTable)) &&
++	    bool(action & RestoreProfileBody) == (lifeMax <= 0) &&
++	    bool(action & VoiceFromSlot) == (version < SEPARATE_VOICESETS) &&
++	    bool(action & TypeFromTable) == (version < PROFILETYPE_STORED)) return action;
++#endif
++	UINT32 fallback = lifeMax <= 0 ? RestoreProfileBody : 0;
++	if (version < SEPARATE_VOICESETS) fallback |= VoiceFromSlot;
++	if (version < PROFILETYPE_STORED) fallback |= TypeFromTable;
++	return fallback;
++}
++}
++
+ BOOLEAN	LoadSavedMercProfiles(CHAR8** ppBuffer)
+ {
+-	UINT16	cnt;
+ 	MERCPROFILESTRUCT tempMercProfile;
+-	//Loop through all the profiles to Load
+-	for ( cnt = 0; cnt < NUM_PROFILES; cnt++ )
+-	{
+-		// At some point after STOMP12_SAVEGAME_DATATYPE_CHANGE, NUM_PROFILES was changed from NUM_PROFILES_v111
+-		if ( guiCurrentSaveGameVersion < STOMP12_SAVEGAME_DATATYPE_CHANGE && cnt >= NUM_PROFILES_v111 )
+-			break;
+-		// silversurfer: What if mercs are added while we are mid game?
+-		// let's store the current data in a placeholder
++	const UINT32 count = SavedProfileCount(guiCurrentSaveGameVersion);
++	for (UINT16 cnt = 0; cnt < count; ++cnt)
++	{
+ 		tempMercProfile = gMercProfiles[cnt];
+-		// now load the merc data from savegame
+ 		if ( !gMercProfiles[cnt].Load(ppBuffer, false, false, true) )
+ 		{
+ 			return(FALSE);
+ 		}
+-		// now check if we loaded a valid merc profile
+-		// if not then overwrite with the previously stored data
+-		if ( gMercProfiles[cnt].bLifeMax <= 0 )
+-			gMercProfiles[cnt] = tempMercProfile;
+-
+-		// Flugente: until the introduction of a separate varriable for the voiceset, the voice was identical with the slot
+-		if ( guiCurrentSaveGameVersion < SEPARATE_VOICESETS )
+-		{
+-			gMercProfiles[cnt].usVoiceIndex = cnt;
+-		}
+-
+-		// Flugente: if this is an older savefile, load from separate structure
+-		if ( guiCurrentSaveGameVersion < PROFILETYPE_STORED )
+-		{
+-			gMercProfiles[cnt].Type = gProfileType[cnt];
+-		}
+-	}
+-
++
++		auto& profile = gMercProfiles[cnt];
++		const auto action = LoadedProfileAction(guiCurrentSaveGameVersion, profile.bLifeMax);
++		// The legacy assignment restores only the POD and three inventory vectors.
++		if (action & RestoreProfileBody) profile = tempMercProfile;
++		if (action & VoiceFromSlot) profile.usVoiceIndex = cnt;
++		if (action & TypeFromTable) profile.Type = gProfileType[cnt];
++	}
+ 	return(TRUE);
+ }
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -727,6 +727,7 @@
+   "LINKER:--wrap=_Z9PauseTimeh"
+   "LINKER:--wrap=_Z9SoundStopj"
+   "LINKER:--wrap=_Z16FadeOutNextFramev")
++add_test(NAME save.profiles_matrix COMMAND p710_native_save_header_tests --profiles)
+ add_test(NAME save.header_route_matrix COMMAND p710_native_save_header_tests --header-route)
+ add_test(NAME save.quick_load_matrix COMMAND p710_native_save_header_tests --quick-load)
+ add_test(NAME save.hint_matrix COMMAND p710_native_save_header_tests --hints)
+@@ -749,13 +750,14 @@
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_save_header_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_save_header_tests PRIVATE P710_RUST_SAVE)
+-  foreach(symbol IN ITEMS header_route quick_load slot hint navigate shortcut turn layout select filename header version field read elements
++  foreach(symbol IN ITEMS profile_count profile_action header_route quick_load slot hint navigate shortcut turn layout select filename header version field read elements
+       history_encode history_decode finance_encode finance_decode
+       history_page finance_page ledger_count ledger_last
+       finance_scan finance_sum finance_debits posting cash_pack cash_unpack
+       dossier_encode dossier_decode dossier_unread)
+     target_link_options(p710_native_save_header_tests PRIVATE "LINKER:--wrap=ja2_save_${symbol}")
+   endforeach()
++  add_test(NAME save.profiles_dispatch COMMAND p710_native_save_header_tests --profiles-dispatch)
+   add_test(NAME save.header_route_dispatch COMMAND p710_native_save_header_tests --header-route-dispatch)
+   add_test(NAME save.quick_load_dispatch COMMAND p710_native_save_header_tests --quick-load-dispatch)
+   add_test(NAME save.hint_dispatch COMMAND p710_native_save_header_tests --hints-dispatch)
+diff --git a/tests/native-core/native_save_header_tests.cpp b/tests/native-core/native_save_header_tests.cpp
+--- a/tests/native-core/native_save_header_tests.cpp
++++ b/tests/native-core/native_save_header_tests.cpp
+@@ -134,6 +134,8 @@
+ extern void SaveLoadGameNumber(INT32);
+ extern void LoadSavedGameWarningMessageBoxCallBack(UINT8);
+ extern void LoadSavedGameDeleteAllSaveGameMessageBoxCallBack(UINT8);
++extern BOOLEAN SaveMercProfiles(HWFILE);
++extern BOOLEAN LoadSavedMercProfiles(CHAR8**);
+ namespace fs = std::filesystem;
+ namespace {
+ unsigned checks = 0;
+@@ -390,6 +392,185 @@
+         }
+     }
+     return hint;
++}
++#endif
++
++using ProfileBytes = std::vector<CHAR8>;
++
++INT8 fixtureLife(unsigned index) {
++    constexpr INT8 values[] = {1, 0, -1, 127, -128};
++    return values[index % 5];
++}
++
++void setupProfiles(bool live) {
++    for (unsigned i = 0; i < NUM_PROFILES; ++i) {
++        auto& m = gMercProfiles[i];
++        m.initialize();
++        m.bLifeMax = live ? 80 : fixtureLife(i);
++        m.zName[0] = live ? L'L' : L'S';
++        m.inv = {live ? 902 : 102, int(i)};
++        m.bInvStatus = {live ? 9 : 6, 3};
++        m.bInvNumber = {1, live ? 3 : 2};
++        m.usVoiceIndex = (live ? 0x21000000u : 0xf0000000u) + i;
++        m.Type = (live ? 0x10000000u : 0xe0000000u) + i;
++        m.usBackground = live ? 701 : 405;
++        m.ubSnitchExposedCooldown = 0;
++        m.bGrowthModifierLife = m.bGrowthModifierStrength = m.bGrowthModifierAgility = 0;
++        m.bGrowthModifierDexterity = m.bGrowthModifierWisdom = m.bGrowthModifierMarksmanship = 0;
++        m.bGrowthModifierExplosive = m.bGrowthModifierLeadership = m.bGrowthModifierMedical = 0;
++        m.bGrowthModifierMechanical = m.bGrowthModifierExpLevel = 0;
++        gProfileType[i] = static_cast<UINT8>(255 - i);
++    }
++}
++
++ProfileBytes saveProfiles() {
++    setupProfiles(false);
++    char path[] = "saves/profiles";
++    auto file = FileOpen(path, FILE_ACCESS_WRITE | FILE_OPEN_ALWAYS, FALSE);
++    check(file != 0, "open profile output");
++    const bool saved = SaveMercProfiles(file);
++    const UINT32 length = FileGetPos(file);
++    FileClose(file);
++    check(saved && length && length % NUM_PROFILES == 0, "profile writer");
++    file = FileOpen(path, FILE_ACCESS_READ | FILE_OPEN_EXISTING, FALSE);
++    check(file != 0, "open profile input");
++    ProfileBytes data(length);
++    UINT32 read = 0;
++    const bool ok = FileRead(file, data.data(), length, &read);
++    FileClose(file);
++    check(ok && read == length, "read profile input");
++    return data;
++}
++
++// Synthetic profile blocks, not historic complete saves. Start from the
++// compiler's actual writer layout; adjust the insertion field and suffix.
++ProfileBytes olderProfiles(const ProfileBytes& source, unsigned version) {
++    const auto stride = source.size() / NUM_PROFILES;
++    const auto& m = gMercProfiles[0];
++    const auto field = reinterpret_cast<const char*>(&m.usStrategicInsertionData) - reinterpret_cast<const char*>(&m);
++    const auto afterZ = reinterpret_cast<const char*>(&m.bSectorZ) + 1 - reinterpret_cast<const char*>(&m);
++    const auto oldStart = (afterZ + 1) & ~1;
++    check(oldStart + 2 == field && static_cast<std::size_t>(field + 4) < stride, "insertion layout");
++    const unsigned tail = (version < 184 ? 11 : 0) + (version < 180 ? 4 : 0) + (version < 173 ? 4 : 0);
++    ProfileBytes data;
++    for (unsigned i = 0; i < NUM_PROFILES; ++i) {
++        const auto first = source.begin() + i * stride;
++        data.insert(data.end(), first, first + oldStart);
++        data.insert(data.end(), first + field, first + field + 2);
++        data.insert(data.end(), first + field + 4, first + stride - tail);
++    }
++    return data;
++}
++
++#ifdef P710_RUST_SAVE
++struct ProfileProbe {
++    UINT32 version, countResult, actionResult;
++    int calls, index;
++    bool active, replaceCount, replaceAction;
++};
++ProfileProbe profileProbe;
++extern "C" UINT32 __real_ja2_save_profile_count(UINT32);
++extern "C" UINT32 __wrap_ja2_save_profile_count(UINT32 version) {
++    const auto count = __real_ja2_save_profile_count(version);
++    auto& p = profileProbe;
++    if (!p.active) return count;
++    if (version != p.version || p.calls++ != 0 || p.index || count != (version < 111 ? 170u : 255u))
++        throw std::runtime_error("profile count input or result");
++    return p.replaceCount ? p.countResult : count;
++}
++extern "C" UINT32 __real_ja2_save_profile_action(UINT32, INT8);
++extern "C" UINT32 __wrap_ja2_save_profile_action(UINT32 version, INT8 life) {
++    const auto action = __real_ja2_save_profile_action(version, life);
++    auto& p = profileProbe;
++    if (!p.active) return action;
++    const UINT32 expected = (version < 173 ? 6u : version < 180 ? 4u : 0u) + unsigned(life <= 0);
++    if (version != p.version || p.calls != 1 || p.index >= NUM_PROFILES || life != fixtureLife(p.index) ||
++        life != gMercProfiles[p.index].bLifeMax || action != expected)
++        throw std::runtime_error("profile action input or result");
++    ++p.index;
++    return p.replaceAction ? p.actionResult : action;
++}
++#endif
++
++void profileCase(const ProfileBytes& source, int broken, unsigned version = SAVE_GAME_VERSION) {
++    setupProfiles(true);
++    guiCurrentSaveGameVersion = version;
++    const auto stride = source.size() / NUM_PROFILES;
++    const bool success = broken < 0;
++    const auto length = success ? source.size() : stride * (broken + 1) - 1;
++    ProfileBytes data(source.begin(), source.begin() + length);
++    CHAR8* cursor = gpLoadBufferStart = data.data();
++    giLoadBufferSize = static_cast<INT32>(length);
++    gfBufferLoadFailed = FALSE;
++#ifdef P710_RUST_SAVE
++    auto& p = profileProbe;
++    p.active = true;
++    p.version = version;
++    p.calls = p.index = 0;
++#endif
++    const auto loaded = LoadSavedMercProfiles(&cursor);
++#ifdef P710_RUST_SAVE
++    p.active = false;
++    if (p.calls != 1 || p.index != (success ? NUM_PROFILES : broken))
++        throw std::runtime_error("unexpected profile count or action after failed read");
++#endif
++    const auto consumed = cursor - data.data();
++    record32(guiCurrentSaveGameVersion); record32(broken); record32(loaded);
++    record32(gfBufferLoadFailed); record64(consumed);
++    check(bool(loaded) == success && bool(gfBufferLoadFailed) != success && cursor == data.data() + length,
++          "profile reader result and cursor");
++    gpLoadBufferStart = nullptr;
++    giLoadBufferSize = 0;
++    gfBufferLoadFailed = FALSE;
++    for (int i = 0; i < NUM_PROFILES; ++i) {
++        const auto& m = gMercProfiles[i];
++        const bool unread = !success && i > broken;
++        const bool live = unread || ((success || i < broken) && fixtureLife(i) <= 0);
++        check(m.bLifeMax == (live ? 80 : fixtureLife(i)) && m.zName[0] == (live ? L'L' : L'S') &&
++              m.inv == std::vector<int>{live ? 902 : 102, i} && m.bInvStatus == std::vector<int>{live ? 9 : 6, 3} &&
++              m.bInvNumber == std::vector<int>{1, live ? 3 : 2}, "profile POD and inventory choice");
++        const UINT32 voice = unread ? 0x21000000u + i : version < 173 ? UINT32(i) : 0xf0000000u + i;
++        const UINT32 type = unread ? 0x10000000u + i : version < 180 ? UINT32(255 - i) : 0xe0000000u + i;
++        check(m.usBackground == (unread ? 701 : 405) && m.usVoiceIndex == voice && m.Type == type,
++              "profile extension choice");
++        record32(m.bLifeMax); record32(m.zName[0]); record32(m.inv[0]); record32(m.inv[1]);
++        record32(m.bInvStatus[0]); record32(m.bInvNumber[1]); record32(m.usBackground);
++        record32(m.usVoiceIndex); record32(m.Type);
++    }
++}
++
++void profileMatrix() {
++    const auto source = saveProfiles();
++    for (int broken : {0, 1, 169, 170, 254}) {
++        profileCase(source, broken);
++        profileCase(source, -1);
++    }
++    for (unsigned version : {172u, 173u, 179u, 180u, 183u, 184u})
++        profileCase(olderProfiles(source, version), -1, version);
++    profileCase(source, -1, 185);
++}
++
++#ifdef P710_RUST_SAVE
++void profileDispatch() {
++    const auto source = saveProfiles();
++    auto& p = profileProbe;
++    for (UINT32 count : {0u, 169u, 170u, 254u, 256u, UINT32_MAX}) {
++        p.replaceCount = true;
++        p.countResult = count;
++        profileCase(source, -1);
++        p.replaceCount = false;
++        profileCase(source, -1);
++    }
++    for (UINT32 version : {172u, 173u, 179u, 180u, 187u}) {
++        const auto block = version < 185 ? olderProfiles(source, version) : source;
++        for (UINT32 mask : {0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, UINT32_MAX}) {
++            p.replaceAction = true;
++            p.actionResult = mask;
++            profileCase(block, -1, version);
++            p.replaceAction = false;
++            profileCase(block, -1, version);
++        }
++    }
+ }
+ #endif
+ 
+@@ -3004,6 +3185,21 @@
+         check(InitializeFileManager(nullptr), "original FileMan initialized");
+         VAL_SLOT_START = 0;
+         std::strcpy(gSaveDir, "saves");
++#ifdef P710_RUST_SAVE
++        if (argc == 2 && !std::strcmp(argv[1], "--profiles-dispatch")) {
++            profileDispatch();
++            cleanup();
++            std::cout << "PASS: profile count and action substitutions with clean follow-ups\n";
++            return std::cout ? 0 : 1;
++        }
++#endif
++        recording = argc == 2 && !std::strcmp(argv[1], "--profiles-record");
++        if (recording || (argc == 2 && !std::strcmp(argv[1], "--profiles"))) {
++            profileMatrix();
++            cleanup();
++            if (!recording) std::cout << "PASS: " << checks << " profile checks\n";
++            return std::cout ? 0 : 1;
++        }
+         if (argc != 1) {
+ #ifdef P710_RUST_SAVE
+             if (argc == 2 && !std::strcmp(argv[1], "--hints-dispatch")) {

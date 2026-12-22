@@ -1,0 +1,378 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -6905,6 +6905,7 @@
+ #include "SaveStrategicSections.inc"
+ #include "SaveDeliverySteps.inc"
+ #include "SaveCampaignBlocks.inc"
++#include "SaveFinalBlocks.inc"
+ 
+ BOOLEAN LoadSavedGame( int ubSavedGameID )
+ {
+@@ -7838,89 +7839,8 @@
+ 	UINT16 campaignFallbacks;
+ 	if (!ReadCampaignBlocks(fileBuffer, saveInput, campaignFallbacks)) return FALSE;
+ 
+-	ReportLoadProgress( L"Load PMC data ...", 1 );
+-
+-	LoadPMC(&fileBuffer);
+-	if ( gfBufferLoadFailed )
+-	{
+-		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadPMC failed"));
+-		saveInput.FreeBuffer();
+-		return(FALSE);
+-	}
+-	#ifdef JA2BETAVERSION
+-		LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "PMC data");
+-	#endif
+-
+-	if ( guiCurrentSaveGameVersion >= ENEMY_HELICOPTERS )
+-	{
+-		ReportLoadProgress( L"Load Arulco special division data...", 1 );
+-
+-		LoadASDData(&fileBuffer);
+-		if ( gfBufferLoadFailed )
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadASDData failed"));
+-			saveInput.FreeBuffer();
+-			return(FALSE);
+-		}
+-		#ifdef JA2BETAVERSION
+-			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Arulco special division data");
+-		#endif
+-	}
+-	else
+-	{
+-		// if loading an old savegame that did not have this feature, initialise
+-		InitASD();
+-	}
+-
+-	// Flugente: in campaigns started before ENEMY_HELICOPTERS, the periodic ASD update routine was not properly initialised. To be sure, we definetly set it up here
+-	if ( guiCurrentSaveGameVersion < ASD_INIT_FIX )
+-	{
+-		// Flugente: if this a savegame from an older version where ASD didn't exist, we have to manually add the periodic event
+-		DeleteAllStrategicEventsOfType( EVENT_ASD_UPDATE );
+-		AddPeriodStrategicEvent( EVENT_ASD_UPDATE, 90, 0 );
+-	}
+-
+-	if ( guiCurrentSaveGameVersion >= INDIVIDUAL_MILITIA )
+-	{
+-		ReportLoadProgress( L"Load individual militia data...", 1 );
+-
+-		LoadIndividualMilitiaData(&fileBuffer);
+-		if ( gfBufferLoadFailed )
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadIndividualMilitiaData failed"));
+-			saveInput.FreeBuffer();
+-			return(FALSE);
+-		}
+-		#ifdef JA2BETAVERSION
+-			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Individual militia data");
+-		#endif
+-	}
+-	else
+-	{
+-		InitIndividualMilitiaData();
+-	}
+-
+-	ReportLoadProgress( L"Load rebel command data...", 1 );
+-
+-	RebelCommand::Load(&fileBuffer);
+-	if ( gfBufferLoadFailed )
+-	{
+-		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("RebelCommand::Load failed"));
+-		saveInput.FreeBuffer();
+-		return(FALSE);
+-	}
+-	#ifdef JA2BETAVERSION
+-		LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Rebel Command data");
+-	#endif
+-
+-#if LOADSAVEGAME_LOGTIME
+-	TimingLog("File read done", 10);
+-#endif
+-
+-	//
+-	//Close the saved game file
+-	//
+-	saveInput.FreeBuffer();
++	UINT8 finalFallbacks;
++	if (!ReadFinalBlocks(fileBuffer, saveInput, finalFallbacks)) return FALSE;
+ 
+ 	//CHRISL: To correct a problem with the MERC email, at this point we want to see if the email has been sent and force it if necessary
+ 	if(gGameExternalOptions.fAllMercsAvailable == TRUE && GetWorldDay() >= 3 )
+diff --git a/Ja2/SaveFinalBlocks.inc b/Ja2/SaveFinalBlocks.inc
+new file mode 100644
+--- /dev/null
++++ b/Ja2/SaveFinalBlocks.inc
+@@ -0,0 +1,104 @@
++// A reader or an initializer may change the version for the next step.
++// A nonzero update interval replaces all existing ASD updates in one step.
++template<class Input>
++static BOOLEAN ReadFinalBlocks(CHAR8*& fileBuffer, Input& saveInput, UINT8& fallbacks)
++{
++	enum class Step : UINT8 { Division = 1, Updates, Militia };
++	fallbacks = 0;
++	auto select = [&]([[maybe_unused]] Step step, UINT32 threshold, UINT8 older, UINT8 newer) {
++		const UINT32 version = guiCurrentSaveGameVersion;
++#ifdef P710_RUST_SAVE
++		const auto id = static_cast<UINT8>(step);
++		const auto action = ja2_save_final_action(id, version);
++		if ((action == older && version < threshold) || (action == newer && version >= threshold))
++			return action;
++		fallbacks |= 1u << (id - 1);
++#endif
++		return version < threshold ? older : newer;
++	};
++
++	ReportLoadProgress( L"Load PMC data ...", 1 );
++
++	LoadPMC(&fileBuffer);
++	if ( gfBufferLoadFailed )
++	{
++		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadPMC failed"));
++		saveInput.FreeBuffer();
++		return(FALSE);
++	}
++	#ifdef JA2BETAVERSION
++		LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "PMC data");
++	#endif
++
++	if ( select(Step::Division, ENEMY_HELICOPTERS, 0, 1) )
++	{
++		ReportLoadProgress( L"Load Arulco special division data...", 1 );
++
++		LoadASDData(&fileBuffer);
++		if ( gfBufferLoadFailed )
++		{
++			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadASDData failed"));
++			saveInput.FreeBuffer();
++			return(FALSE);
++		}
++		#ifdef JA2BETAVERSION
++			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Arulco special division data");
++		#endif
++	}
++	else
++	{
++		// if loading an old savegame that did not have this feature, initialise
++		InitASD();
++	}
++
++	// Flugente: in campaigns started before ENEMY_HELICOPTERS, the periodic ASD update routine was not properly initialised. To be sure, we definetly set it up here
++	if ( const UINT8 minutes = select(Step::Updates, ASD_INIT_FIX, 90, 0) )
++	{
++		// Flugente: if this a savegame from an older version where ASD didn't exist, we have to manually add the periodic event
++		DeleteAllStrategicEventsOfType( EVENT_ASD_UPDATE );
++		AddPeriodStrategicEvent( EVENT_ASD_UPDATE, minutes, 0 );
++	}
++
++	if ( select(Step::Militia, INDIVIDUAL_MILITIA, 0, 1) )
++	{
++		ReportLoadProgress( L"Load individual militia data...", 1 );
++
++		LoadIndividualMilitiaData(&fileBuffer);
++		if ( gfBufferLoadFailed )
++		{
++			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadIndividualMilitiaData failed"));
++			saveInput.FreeBuffer();
++			return(FALSE);
++		}
++		#ifdef JA2BETAVERSION
++			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Individual militia data");
++		#endif
++	}
++	else
++	{
++		InitIndividualMilitiaData();
++	}
++
++	ReportLoadProgress( L"Load rebel command data...", 1 );
++
++	RebelCommand::Load(&fileBuffer);
++	if ( gfBufferLoadFailed )
++	{
++		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("RebelCommand::Load failed"));
++		saveInput.FreeBuffer();
++		return(FALSE);
++	}
++	#ifdef JA2BETAVERSION
++		LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Rebel Command data");
++	#endif
++
++#if LOADSAVEGAME_LOGTIME
++	TimingLog("File read done", 10);
++#endif
++
++	//
++	//Close the saved game file
++	//
++	saveInput.FreeBuffer();
++	return TRUE;
++}
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -701,6 +701,19 @@
+   target_compile_definitions(p710_native_npc_script_save_tests PRIVATE P710_RUST_SAVE)
+   target_link_options(p710_native_npc_script_save_tests PRIVATE "LINKER:--wrap=ja2_save_expand_npc_script")
+   add_test(NAME save.scripts_dispatch COMMAND p710_native_npc_script_save_tests --scripts-dispatch)
++endif()
++
++add_executable(p710_native_final_save_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_final_save_tests.cpp")
++target_link_libraries(p710_native_final_save_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++add_test(NAME save.final_matrix COMMAND p710_native_final_save_tests --final)
++if(P710_RUST_SAVE)
++  add_dependencies(p710_native_final_save_tests p710_rust_save_header)
++  target_compile_definitions(p710_native_final_save_tests PRIVATE P710_RUST_SAVE)
++  target_link_options(p710_native_final_save_tests PRIVATE
++    "LINKER:--wrap=ja2_save_final_action")
++  add_test(NAME save.final_dispatch COMMAND p710_native_final_save_tests --final-dispatch)
+ endif()
+ 
+ add_executable(p710_native_campaign_save_tests
+diff --git a/tests/native-core/native_final_save_tests.cpp b/tests/native-core/native_final_save_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_final_save_tests.cpp
+@@ -0,0 +1,138 @@
++#include "types.h"
++#include "GameVersion.h"
++#include "Game Event Hook.h"
++#include <cstdio>
++#include <cstdlib>
++#include <cwchar>
++#include <cstring>
++#include <vector>
++namespace {
++using Words=std::vector<UINT32>;
++Words actions;
++bool record;
++Words trace;
++unsigned cases,target,mode,changeAt,replacement,updates;
++UINT32 guiCurrentSaveGameVersion;
++BOOLEAN gfBufferLoadFailed;
++struct Cleanup { void FreeBuffer(){actions.push_back(0);} };
++void check(bool valid,const char* why){
++    if(!valid){std::fprintf(stderr,"FAIL: final case %u: %s\n",cases,why);std::exit(1);}
++}
++void emit(const Words& data){
++    if(!record)trace.insert(trace.end(),data.begin(),data.end());
++    if(record && !data.empty())check(std::fwrite(data.data(),4,data.size(),stdout)==data.size(),"record");
++}
++BOOLEAN visit(unsigned id,CHAR8** buffer=nullptr){
++    check(!gfBufferLoadFailed && actions.size()%4==0,"no operation after failure or cleanup");
++    unsigned error=id==target?mode:0;
++    actions.insert(actions.end(),{id,guiCurrentSaveGameVersion,updates,error});
++    if(buffer)*buffer+=id;
++    if(id==changeAt)guiCurrentSaveGameVersion=replacement;
++    gfBufferLoadFailed=(error&2)!=0;
++    return !(error&1);
++}
++void ReportLoadProgress(const wchar_t* name,unsigned increment){
++    check(increment==1,"progress");
++    struct Label {unsigned id;const wchar_t* name;};
++    static constexpr Label labels[]={
++        {1,L"Load PMC data ..."},{3,L"Load Arulco special division data..."},
++        {8,L"Load individual militia data..."},{11,L"Load rebel command data..."}};
++    for(auto label:labels)if(!std::wcscmp(label.name,name)){visit(label.id);return;}
++    check(false,"unknown progress");
++}
++BOOLEAN LoadPMC(CHAR8** p){return visit(2,p);}
++BOOLEAN LoadASDData(CHAR8** p){return visit(4,p);}
++void InitASD(){visit(5);}
++constexpr auto DeleteAllStrategicEventsOfType=[](UINT8 callback){
++    check(callback==EVENT_ASD_UPDATE,"remove ASD updates");visit(6);updates=0;
++};
++constexpr auto AddPeriodStrategicEvent=[](UINT8 callback,UINT32 minutes,UINT32 value)->BOOLEAN{
++    check(callback==EVENT_ASD_UPDATE && minutes==90 && !value,"periodic ASD update");
++    if(!visit(7))return FALSE;
++    ++updates;return TRUE;
++};
++BOOLEAN LoadIndividualMilitiaData(CHAR8** p){return visit(9,p);}
++void InitIndividualMilitiaData(){visit(10);}
++namespace RebelCommand {BOOLEAN Load(CHAR8** p){return visit(12,p);}}
++#define DebugMsg(...)
++}
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++namespace {
++unsigned plans,substitute;
++UINT8 rejected;
++}
++extern "C" UINT8 __real_ja2_save_final_action(UINT8,UINT32);
++extern "C" UINT8 __wrap_ja2_save_final_action(UINT8 id,UINT32 v){
++    ++plans;
++    check(id>=1 && id<=3 && id==plans && v==guiCurrentSaveGameVersion,"step and version");
++    check(actions.size()>=4 && actions.size()%4==0,"selection outside reader");
++    const auto previous=actions[actions.size()-4];
++    check(id==1 ? previous==2 : id==2 ? previous==4 || previous==5 :
++          previous==4 || previous==5 || previous==7,"selection order");
++    const auto action=__real_ja2_save_final_action(id,v);
++    check(action==(id==2 ? (v<168?90:0) : v>=(id==1?164u:166u)),"Rust selection");
++    if(!substitute || (substitute==4 && id!=2))return action;
++    rejected|=1u<<(id-1);
++    if(substitute==1)return 255;
++    if(substitute==2)return id==2?1:90;
++    if(substitute==4)return 89;
++    return action?0:(id==2?90:1);
++}
++#endif
++namespace {
++#include "SaveFinalBlocks.inc"
++BOOLEAN isolated(CHAR8*& fileBuffer){
++    Cleanup saveInput;
++#ifdef P710_RUST_SAVE
++    plans=rejected=0;
++#endif
++    UINT8 fallbacks=255;
++    const bool ok=ReadFinalBlocks(fileBuffer, saveInput, fallbacks);
++#ifdef P710_RUST_SAVE
++    check(plans==(ok?3u:target==2?0u:target==4?1u:3u),"plan count");
++    check(fallbacks==rejected,"selected adapter branches");
++#else
++    check(!fallbacks,"native selection");
++#endif
++    return ok;
++}
++#undef DebugMsg
++void run(UINT32 v,UINT32 queued,unsigned at=0,UINT32 to=0,unsigned fail=0,unsigned error=0){
++    ++cases;actions.clear();target=fail;mode=error;changeAt=at;replacement=to;updates=queued;
++    guiCurrentSaveGameVersion=v;gfBufferLoadFailed=FALSE;
++    CHAR8 bytes[64]{},*cursor=bytes;
++    const bool ok=isolated(cursor);
++    check(!actions.empty() && actions.size()%4==1 && actions.back()==0,"one cleanup");
++    emit({v,queued,at,to,fail,error,ok,UINT32(cursor-bytes),guiCurrentSaveGameVersion,gfBufferLoadFailed,
++          updates,UINT32(actions.size())});
++    emit(actions);
++}
++void matrix(){
++    trace.clear();cases=0;
++    for(UINT32 v=0;v<=187;v++){run(v,0);run(v,3);}
++    run(UINT32_MAX,0);run(UINT32_MAX,3);
++    const UINT32 versions[]={0,163,164,165,166,167,168,187,UINT32_MAX};
++    for(unsigned id=1;id<=12;id++)for(auto to:versions)run(id==5 || id==10?163:167,2,id,to);
++    for(unsigned id:{2,4,7,9,12})for(unsigned error=1;error<=(id==7?1u:3u);error++){
++        run(167,2,0,0,id,error);run(167,2);
++    }
++}
++}
++int main(int argc,char** argv){
++#ifdef P710_RUST_SAVE
++    if(argc==2 && !std::strcmp(argv[1],"--final-dispatch")){
++        matrix();const auto reference=trace;
++        for(unsigned bad=1;bad<=4;bad++){
++            substitute=bad;matrix();check(trace==reference,"substitution trace");
++            substitute=0;matrix();check(trace==reference,"follow-up trace");
++        }
++        std::puts("PASS: final substitutions and clean follow-ups");
++        return 0;
++    }
++#endif
++    record=argc==2 && !std::strcmp(argv[1],"--final-record");
++    if(!record && (argc!=2 || std::strcmp(argv[1],"--final")))return 2;
++    matrix();if(!record)std::printf("PASS: %u final sequences\n",cases);
++    return std::ferror(stdout)?1:0;
++}

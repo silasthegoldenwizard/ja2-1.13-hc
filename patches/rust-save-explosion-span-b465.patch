@@ -1,0 +1,296 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -6967,6 +6967,22 @@
+                     !read(slots) || slots < 0 || slots > MAX_ITEMS_IN_LBE) return false;
+                 for (int k = 0; k < slots; ++k) if (!object(depth + 1, rules)) return false;
+             }
++        }
++        return true;
++    }
++    bool explosions() {
++        static_assert(sizeof(ExplosionQueueElement) == 12 && sizeof(EXPLOSIONTYPE) == 40);
++        static_assert(offsetof(EXPLOSIONTYPE, Params.ubTypeID) == 6 &&
++                      offsetof(EXPLOSIONTYPE, Params.sGridNo) == 16);
++        static_assert(NUM_EXPLOSION_SLOTS == 100 && NUM_EXP_TYPES == 50);
++        UINT32 queued, count;
++        if (!read(queued) || queued > 40 || !skip(40 * sizeof(ExplosionQueueElement)) ||
++            !read(count) || count > NUM_EXPLOSION_SLOTS) return false;
++        for (UINT32 i = 0; i < count; ++i) {
++            UINT8 type;
++            INT32 grid;
++            if (!skip(6) || !read(type) || type >= NUM_EXP_TYPES || !skip(9) ||
++                !read(grid) || grid < 0 || !skip(20)) return false;
+         }
+         return true;
+     }
+@@ -7219,6 +7235,16 @@
+ }
+ #endif
+ 
++size_t ExplosionSpan187(const CHAR8* start, size_t remaining) {
++    SaveSpan187 cursor{start, remaining};
++    const size_t native = cursor.explosions() ? remaining - cursor.left : 0;
++#ifdef P710_RUST_SAVE
++    const auto bytes = ja2_save_explosion_span_187({reinterpret_cast<const UINT8*>(start), remaining});
++    if (bytes == native) return bytes;
++#endif
++    return native;
++}
++
+ size_t TurnSpan187(const CHAR8* start, size_t remaining) {
+     SaveSpan187 cursor{start, remaining};
+     const size_t native = cursor.turns() ? remaining - cursor.left : 0;
+@@ -7326,6 +7352,10 @@
+ }
+ 
+ #if defined(P710_NATIVE_HOST)
++size_t NativeTestExplosionSpan187(const CHAR8* start, size_t remaining) {
++    return ExplosionSpan187(start, remaining);
++}
++
+ size_t NativeTestTurnSpan187(const CHAR8* start, size_t remaining) {
+     return TurnSpan187(start, remaining);
+ }
+@@ -7692,9 +7722,10 @@
+ 			!consume(DealerSpan187(cursor, remaining)) ||
+ 			!consume(GeneralSpan187(cursor, remaining)) ||
+ 			!consume(FlightSpan187(cursor, remaining)) ||
+-			!consume(TurnSpan187(cursor, remaining)))
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Invalid save block between soldiers and turn order before teardown"));
++			!consume(TurnSpan187(cursor, remaining)) ||
++			!consume(ExplosionSpan187(cursor, remaining)))
++		{
++			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Invalid save block between soldiers and explosions before teardown"));
+ 			saveInput.FreeBuffer();
+ 			return FALSE;
+ 		}
+diff --git a/TileEngine/Explosion Control.cpp b/TileEngine/Explosion Control.cpp
+--- a/TileEngine/Explosion Control.cpp
++++ b/TileEngine/Explosion Control.cpp
+@@ -5116,6 +5116,9 @@
+ 
+ BOOLEAN LoadExplosionTableFromSavedGame(CHAR8** ppBuffer)
+ {
++#if defined(P710_NATIVE_HOST)
++	static_assert(MAX_BOMB_QUEUE == 40);
++#endif
+ 	UINT32 uiCnt;
+ 	ExplosionQueueElement loadedQueue[MAX_BOMB_QUEUE] = {};
+ 	EXPLOSIONTYPE loadedExplosions[NUM_EXPLOSION_SLOTS] = {};
+@@ -5162,6 +5165,15 @@
+ 	{
+ 		if ( !LoadDataFromBuffer(&loadedExplosions[uiCnt], *ppBuffer,
+ 			sizeof(EXPLOSIONTYPE), "EXPLOSIONTYPE") )
++		{
++			return FALSE;
++		}
++		// Check every effect against the loaded world before publishing either
++		// table. Activation indexes terrain and animation data immediately.
++		const EXPLOSION_PARAMS& params = loadedExplosions[uiCnt].Params;
++		if ( static_cast<UINT8>(params.ubTypeID) >= NUM_EXP_TYPES ||
++			!gpWorldLevelData || WORLD_COLS <= 0 || WORLD_ROWS <= 0 ||
++			params.sGridNo < 0 || params.sGridNo / WORLD_COLS >= WORLD_ROWS )
+ 		{
+ 			return FALSE;
+ 		}
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -650,11 +650,14 @@
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ add_test(NAME saves.original_explosion_queue_count COMMAND p710_native_explosion_queue_save_tests)
+ add_test(NAME save.turn_span_matrix COMMAND p710_native_explosion_queue_save_tests --turn-span)
++add_test(NAME save.explosion_span_matrix COMMAND p710_native_explosion_queue_save_tests --explosion-span)
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_explosion_queue_save_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_explosion_queue_save_tests PRIVATE P710_RUST_SAVE)
+   target_link_options(p710_native_explosion_queue_save_tests PRIVATE "LINKER:--wrap=ja2_save_turn_span_187")
+   add_test(NAME save.turn_span_dispatch COMMAND p710_native_explosion_queue_save_tests --turn-span-dispatch)
++  target_link_options(p710_native_explosion_queue_save_tests PRIVATE "LINKER:--wrap=ja2_save_explosion_span_187")
++  add_test(NAME save.explosion_span_dispatch COMMAND p710_native_explosion_queue_save_tests --explosion-span-dispatch)
+ endif()
+ add_executable(p710_native_physics_save_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_physics_save_tests.cpp")
+diff --git a/tests/native-core/native_explosion_queue_save_tests.cpp b/tests/native-core/native_explosion_queue_save_tests.cpp
+--- a/tests/native-core/native_explosion_queue_save_tests.cpp
++++ b/tests/native-core/native_explosion_queue_save_tests.cpp
+@@ -8,6 +8,7 @@
+ #include "ja2_save.h"
+ #endif
+ #include "Explosion Control.h"
++#include "worlddef.h"
+ #include "BufferMan.h"
+ #include <vfs/Core/vfs.h>
+ #include <vfs/Core/vfs_profile.h>
+@@ -330,8 +331,169 @@
+ }
+ }
+ 
++extern size_t NativeTestExplosionSpan187(const CHAR8*, size_t);
++#ifdef P710_RUST_SAVE
++namespace {
++const UINT8* blastData;
++size_t blastLength, blastExpected, blastCalls;
++unsigned blastFault;
++}
++extern "C" decltype(ja2_save_explosion_span_187) __real_ja2_save_explosion_span_187;
++extern "C" size_t __wrap_ja2_save_explosion_span_187(Ja2SaveBytes input) {
++    const auto bytes = __real_ja2_save_explosion_span_187(input);
++    check(input.data == blastData && input.len == blastLength && bytes == blastExpected,
++          "explosion span arguments and extent");
++    ++blastCalls;
++    switch (blastFault) {
++        case 1: return bytes ? 0 : 488;
++        case 2: return bytes + 1;
++        case 3: return SIZE_MAX;
++        default: return bytes;
++    }
++}
++#endif
++namespace {
++bool blastRecord;
++void blastRegion(const Bytes& data, size_t limit, size_t expected) {
++    check(limit <= data.size(), "explosion span input range");
++#ifdef P710_RUST_SAVE
++    blastData = reinterpret_cast<const UINT8*>(data.data());
++    blastLength = limit;
++    blastExpected = expected;
++    blastCalls = 0;
++#endif
++    const auto bytes = NativeTestExplosionSpan187(reinterpret_cast<const CHAR8*>(data.data()), limit);
++    check(bytes == expected, "explosion span extent");
++#ifdef P710_RUST_SAVE
++    check(blastCalls == 1, "one explosion span call");
++    blastData = nullptr;
++#endif
++    if (blastRecord) {
++        const UINT32 pair[] = {UINT32(limit), UINT32(bytes)};
++        check(std::fwrite(pair, 4, 2, stdout) == 2, "explosion record");
++    }
++}
++}
++namespace {
++using ExplosionBytes = std::vector<UINT8>;
++template<class T> void writeBlast(ExplosionBytes& data, size_t at, T value) {
++    check(at + sizeof(value) <= data.size(), "explosion fixture offset");
++    std::memcpy(data.data() + at, &value, sizeof(value));
++}
++ExplosionBytes blastFixture(UINT32 queue, UINT32 count) {
++    ExplosionBytes data(488 + 40 * count + 1);
++    writeBlast(data, 0, queue);
++    for (UINT32 i = 0; i < 40; ++i) {
++        writeBlast(data, 4 + 12 * i, 31u + i);
++        writeBlast(data, 8 + 12 * i, 0x55443300u + i);
++        data[12 + 12 * i] = i < queue;
++        data[13 + 12 * i] = 0xff;
++    }
++    writeBlast(data, 484, count);
++    for (UINT32 i = 0; i < count; ++i) {
++        const size_t pos = 488 + i * 40;
++        writeBlast<UINT16>(data, pos + 4, 1284);
++        data[pos + 6] = i % 50;
++        writeBlast(data, pos + 16, 30000u + i);
++        data[pos + 24] = 1;
++        writeBlast(data, pos + 28, 132u + i);
++        writeBlast(data, pos + 32, 245u + i);
++    }
++    data.back() = 0xa5;
++    return data;
++}
++void blastSpans() {
++    const auto full = blastFixture(40, 100);
++    const auto again = [&] { blastRegion(full, full.size(), 4488); };
++    again();
++    for (size_t cut = 0; cut < 4488; ++cut) {
++        blastRegion(full, cut, 0);
++        again();
++    }
++    for (UINT32 q : {0, 1, 39, 40, 41, 255, 256}) {
++        for (UINT32 n : {0, 1, 49, 50, 99, 100, 101}) {
++            auto b = blastFixture(q, n);
++            blastRegion(b, b.size() - 1, q <= 40 && n <= 100 ? b.size() - 1 : 0);
++            again();
++        }
++    }
++    for (size_t pos : {488, 528, 4448}) {
++        for (unsigned type : {0, 1, 49, 50, 127, 128, 255}) {
++            auto b = full;
++            b[pos + 6] = type;
++            b[pos + 24] = 0; // the reader activates all counted records
++            blastRegion(b, 4488, type < 50 ? 4488 : 0);
++            again();
++        }
++        for (INT32 grid : {-2147483647 - 1, -1, 0, 25599, 25600, 3999999, 4000000, 2147483647}) {
++            auto b = full;
++            writeBlast(b, pos + 16, grid);
++            blastRegion(b, 4488, grid < 0 ? 0 : 4488);
++            again();
++        }
++    }
++    for (unsigned at : {0, 484}) {
++        auto b = full;
++        writeBlast(b, at, UINT32_MAX);
++        blastRegion(b, 4488, 0);
++        again();
++    }
++}
++}
++namespace {
++void rejectInvalidEffects() {
++    auto* const world = gpWorldLevelData;
++    const auto cols = WORLD_COLS, rows = WORLD_ROWS;
++    static MAP_ELEMENT tiles[6];
++    WORLD_COLS = 3;
++    WORLD_ROWS = 2;
++    auto reject = [&](UINT8 type, INT32 grid, bool missing = false) {
++        gpWorldLevelData = missing ? nullptr : tiles;
++        auto data = blastFixture(0, 2);
++        writeBlast<INT32>(data, 488 + 16, 5);
++        data[528 + 6] = type;
++        data[528 + 24] = 0;
++        writeBlast(data, 528 + 16, grid);
++        gubElementsOnExplosionQueue = 7;
++        guiNumExplosions = 23;
++        gExplosionQueue[0].uiWorldBombIndex = 99;
++        gExplosionData[0].iLightID = 177;
++        BufferBounds bounds(data);
++        auto* cursor = gpLoadBufferStart;
++        check(!LoadExplosionTableFromSavedGame(&cursor) && !gfBufferLoadFailed &&
++              cursor == gpLoadBufferStart + (missing ? 528 : 568), "invalid effect rejected");
++        check(gubElementsOnExplosionQueue == 7 && guiNumExplosions == 23 &&
++              gExplosionQueue[0].uiWorldBombIndex == 99 && gExplosionData[0].iLightID == 177,
++              "invalid effect leaves both tables unchanged");
++    };
++    reject(50, 0);
++    reject(255, 0);
++    reject(49, -1);
++    reject(49, 6);
++    reject(49, 0, true);
++    gpWorldLevelData = world;
++    WORLD_COLS = cols;
++    WORLD_ROWS = rows;
++}
++}
++
+ int main(int argc, char** argv) {
+     try {
++#ifdef P710_RUST_SAVE
++        if (argc == 2 && !std::strcmp(argv[1], "--explosion-span-dispatch")) {
++            for (blastFault = 1; blastFault <= 3; ++blastFault) blastSpans();
++            std::puts("PASS: explosion span substitutions and retries");
++            return 0;
++        }
++#endif
++        blastRecord = argc == 2 && !std::strcmp(argv[1], "--explosion-span-record");
++        if (blastRecord || (argc == 2 && !std::strcmp(argv[1], "--explosion-span"))) {
++            blastSpans();
++            if (!blastRecord) rejectInvalidEffects();
++            if (!blastRecord) std::puts("PASS: explosion span boundaries before teardown");
++            return std::ferror(stdout) ? 1 : 0;
++        }
++
+ #ifdef P710_RUST_SAVE
+         if (argc == 2 && !std::strcmp(argv[1], "--turn-span-dispatch")) {
+             for (spanFault = 1; spanFault <= 3; ++spanFault) turnSpans();

@@ -1,0 +1,297 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -7158,7 +7158,7 @@
+         }
+         return object(1, ObjectRules::Standalone) && skip(NUM_CIV_QUOTES * 2 * sizeof(UINT16));
+     }
+-    bool strategicAi(INT32 initial, UINT8 definitions) {
++    bool strategicAi(INT32 initial, UINT8 definitions, UINT16& slots) {
+         static_assert(sizeof(STRATEGIC_STATUS) == 16124);
+         static_assert(sizeof(ARMY_COMPOSITION) == 20 && MAX_ARMY_COMPOSITIONS == 60);
+         static_assert(sizeof(PATROL_GROUP) == 20 && MAX_PATROL_GROUPS == 50);
+@@ -7179,6 +7179,7 @@
+             if (static_cast<UINT8>(rows[i * sizeof(GARRISON_GROUP) + 1]) >= MAX_ARMY_COMPOSITIONS)
+                 return false;
+         }
++        slots = static_cast<UINT16>(count);
+         return true;
+     }
+     bool explosions() {
+@@ -7650,17 +7651,26 @@
+     return native;
+ }
+ 
+-size_t StrategicAiSpan187(const CHAR8* start, size_t remaining) {
++size_t StrategicAiSpan187(const CHAR8* start, size_t remaining, const CHAR8* sectors) {
+     SaveSpan187 cursor{start, remaining};
+     const auto initial = iOrigGarrisonArraySize;
+     const auto definitions = NUM_ARMY_COMPOSITIONS;
+-    const size_t native = cursor.strategicAi(initial, definitions) ? remaining - cursor.left : 0;
++    UINT16 slots = 0;
++    const size_t native = cursor.strategicAi(initial, definitions, slots) ? remaining - cursor.left : 0;
++    auto extent = native;
+ #ifdef P710_RUST_SAVE
+     const auto bytes = ja2_save_strategic_ai_span_187(
+         {reinterpret_cast<const UINT8*>(start), remaining}, initial, definitions);
+-    if (bytes == native) return bytes;
+-#endif
+-    return native;
++    if (bytes == native) extent = bytes;
++#endif
++    if (!extent || !sectors) return extent;
++    static_assert(sizeof(SECTORINFO) == 160 && offsetof(SECTORINFO, ubGarrisonID) == 5);
++    UINT8 ids[256];
++    for (size_t i = 0; i < sizeof(ids); ++i)
++        ids[i] = static_cast<UINT8>(sectors[i * sizeof(SECTORINFO) + offsetof(SECTORINFO, ubGarrisonID)]);
++    // N7 depends on the loaded world. Do not consult the previous campaign here.
++    const auto revision = static_cast<UINT8>(start[17 + sizeof(STRATEGIC_STATUS) + 38]);
++    return SavedGarrisonLinks(ids, slots, revision, false) == 256 ? extent : 0;
+ }
+ 
+ size_t ExplosionSpan187(const CHAR8* start, size_t remaining) {
+@@ -7786,6 +7796,25 @@
+ }
+ }
+ 
++UINT16 SavedGarrisonLinks(const UINT8 (&ids)[256], UINT16 count, UINT8 revision, bool repairN7)
++{
++    static_assert(SEC_C5 == 36 && SEC_N7 == 214 && NO_GARRISON == 255);
++    UINT16 native = 256;
++    for (UINT16 i = 0; i < 256; ++i) {
++        const bool required = (i == SEC_C5 && revision < 19) ||
++                              (i == SEC_N7 && revision < 27 && repairN7);
++        if ((ids[i] != NO_GARRISON || required) && ids[i] >= count) {
++            native = i;
++            break;
++        }
++    }
++#ifdef P710_RUST_SAVE
++    const auto result = ja2_save_garrison_links({ids, sizeof(ids)}, count, revision, repairN7);
++    if (result == native) return result;
++#endif
++    return native;
++}
++
+ std::size_t InventoryPoolSpan187(const UINT8* data, std::size_t length, INT32 capacity) {
+     static_assert(INVPOOLLISTNUM == 10 && sizeof(INT32) == 4 && WorldItemHeaderSize == 18);
+     if (!data || !length || length > INT32_MAX || capacity <= 0) return 0;
+@@ -7842,7 +7871,11 @@
+ }
+ 
+ size_t NativeTestStrategicAiSpan187(const CHAR8* start, size_t remaining) {
+-    return StrategicAiSpan187(start, remaining);
++    return StrategicAiSpan187(start, remaining, nullptr);
++}
++
++size_t NativeTestGarrisonLinks187(const CHAR8* start, size_t remaining, const CHAR8* sectors) {
++    return StrategicAiSpan187(start, remaining, sectors);
+ }
+ 
+ size_t NativeTestExplosionSpan187(const CHAR8* start, size_t remaining) {
+@@ -8284,9 +8317,12 @@
+ 			remaining -= bytes;
+ 			return true;
+ 		};
++		const CHAR8* surfaceSectors = nullptr;
+ 		auto strategyAndMaps = [&] {
+ 			const auto maps = StrategicSpan187(cursor, remaining);
+ 			if (!maps || maps > remaining) return false;
++			// StrategicSpan187 verified the entire map and all 256 sector records.
++			surfaceSectors = cursor + 324 * sizeof(StrategicMapElement);
+ 			const auto bytes = MapKnowledgeSpan187(cursor, remaining, maps);
+ 			return consume(maps) && consume(bytes);
+ 		};
+@@ -8299,7 +8335,7 @@
+ 			!consume(FlightSpan187(cursor, remaining)) ||
+ 			!consume(TurnSpan187(cursor, remaining)) ||
+ 			!consume(ExplosionSpan187(cursor, remaining)) ||
+-			!consume(StrategicAiSpan187(cursor, remaining)) ||
++			!consume(StrategicAiSpan187(cursor, remaining, surfaceSectors)) ||
+ 			!consume(CursorSpan187(cursor, remaining)) ||
+ 			!consume(BackupSpan187(cursor, remaining, gfSchedulesHosed)) ||
+ 			!consume(DeliverySpan187(cursor, remaining, giMAXIMUM_NUMBER_OF_PLAYER_SLOTS, ContractRenewalList.size())) ||
+diff --git a/Strategic/Strategic AI.h b/Strategic/Strategic AI.h
+--- a/Strategic/Strategic AI.h
++++ b/Strategic/Strategic AI.h
+@@ -8,6 +8,8 @@
+ void KillStrategicAI();
+ 
+ BOOLEAN SaveStrategicAI( HWFILE hFile );
++// Both the 187 preflight and the real reader pass exactly 256 surface-sector IDs.
++UINT16 SavedGarrisonLinks(const UINT8 (&ids)[256], UINT16 count, UINT8 revision, bool repairN7);
+ BOOLEAN LoadStrategicAI(CHAR8** ppBuffer);
+ 
+ //NPC ACTION TRIGGERS SPECIAL CASE AI
+diff --git a/Strategic/Strategic AI.cpp b/Strategic/Strategic AI.cpp
+--- a/Strategic/Strategic AI.cpp
++++ b/Strategic/Strategic AI.cpp
+@@ -3874,6 +3874,22 @@
+ 			return FALSE;
+ 		}
+ 	}
++	// Use the new world's sectors. Legacy repairs index C5 and sometimes N7
++	// directly, without first checking for NO_GARRISON.
++	const bool repairN7 = ubSAIVersion < 27 && gGameOptions.ubDifficultyLevel == DIF_LEVEL_EASY &&
++		(gWorldSectorX != 7 || gWorldSectorY != 14 || gbWorldSectorZ);
++	UINT8 ids[256];
++	if (SectorInfo.size() < sizeof(ids))
++	{
++		gfBufferLoadFailed = TRUE;
++		return FALSE;
++	}
++	for (size_t i = 0; i < sizeof(ids); ++i) ids[i] = SectorInfo[i].ubGarrisonID;
++	if (SavedGarrisonLinks(ids, static_cast<UINT16>(iGarrisonArraySize), ubSAIVersion, repairN7) != 256)
++	{
++		gfBufferLoadFailed = TRUE;
++		return FALSE;
++	}
+ 	memcpy(loadedArmyComp, savedArmyComp,
+ 		NUM_ARMY_COMPOSITIONS * sizeof(ARMY_COMPOSITION));
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -709,10 +709,13 @@
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ add_test(NAME saves.original_strategic_ai_bounds
+   COMMAND p710_native_strategic_ai_save_tests)
++add_test(NAME save.garrison_links_matrix COMMAND p710_native_strategic_ai_save_tests --garrison-links)
+ add_test(NAME save.strategic_ai_span_matrix COMMAND p710_native_strategic_ai_save_tests --strategic-ai-span)
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_strategic_ai_save_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_strategic_ai_save_tests PRIVATE P710_RUST_SAVE)
++  target_link_options(p710_native_strategic_ai_save_tests PRIVATE "LINKER:--wrap=ja2_save_garrison_links")
++  add_test(NAME save.garrison_links_dispatch COMMAND p710_native_strategic_ai_save_tests --garrison-links-dispatch)
+   target_link_options(p710_native_strategic_ai_save_tests PRIVATE "LINKER:--wrap=ja2_save_strategic_ai_span_187")
+   add_test(NAME save.strategic_ai_span_dispatch COMMAND p710_native_strategic_ai_save_tests --strategic-ai-span-dispatch)
+ endif()
+diff --git a/tests/native-core/native_strategic_ai_save_tests.cpp b/tests/native-core/native_strategic_ai_save_tests.cpp
+--- a/tests/native-core/native_strategic_ai_save_tests.cpp
++++ b/tests/native-core/native_strategic_ai_save_tests.cpp
+@@ -383,8 +383,125 @@
+ }
+ }
+ 
++#include "strategicmap.h"
++#include "GameInitOptionsScreen.h"
++#include "GameSettings.h"
++extern size_t NativeTestGarrisonLinks187(const CHAR8*, size_t, const CHAR8*);
++namespace {
++UINT8 expectedLinks[256];
++#ifdef P710_RUST_SAVE
++unsigned linkFault, linkCalls;
++unsigned expectedCount, expectedRevision, expectedRepair, expectedSector;
++#endif
++}
++#ifdef P710_RUST_SAVE
++extern "C" decltype(ja2_save_garrison_links) __real_ja2_save_garrison_links;
++extern "C" UINT16 __wrap_ja2_save_garrison_links(Ja2SaveBytes links,UINT16 count,UINT8 revision,UINT8 repair){
++    ++linkCalls;
++    check(links.len==256 && links.data && !std::memcmp(links.data,expectedLinks,256),"surface sectors");
++    check(count==expectedCount && revision==expectedRevision && repair==expectedRepair,"garrison parameters");
++    auto result=__real_ja2_save_garrison_links(links,count,revision,repair);
++    check(result==expectedSector,"first broken link");
++    switch(linkFault){
++        case 1:return result==256?0:256;
++        case 2:return UINT16_MAX;
++        case 3:return result?result-1:1;
++        default:return result;
++    }
++}
++#endif
++namespace {
++void linkCase(unsigned saved,unsigned initial,unsigned sector,unsigned link,unsigned revision,unsigned world){
++    const unsigned count=std::min(256u,std::max(initial,saved));
++    const bool n7=revision<27 && world>=2;
++    const bool early=link<count || (link==255 && !(sector==SEC_C5 && revision<19));
++    const bool late=early && !(n7 && sector==SEC_N7 && link>=count);
++    auto data=strategyFixture(saved,0);data[aiStart+38]=revision;
++    // Deliberately different from the live world, including adjacent fields.
++    Bytes surface(256*160,0xff);
++    std::memset(expectedLinks,0,sizeof(expectedLinks));expectedLinks[sector]=link;
++    for (unsigned i=0;i<256;++i){
++        surface[i*160+5]=expectedLinks[i];
++        SectorInfo[i].ubGarrisonID=early?254:0;
++    }
++    iOrigGarrisonArraySize=initial;NUM_ARMY_COMPOSITIONS=1;
++    const auto extent=deniedStart+count;
++#ifdef P710_RUST_SAVE
++    expectedCount=count;expectedRevision=revision;expectedRepair=0;
++    expectedSector=early?256:sector;linkCalls=0;
++    strategyData=data.data();strategyLength=data.size();strategyExpected=extent;strategyCalls=0;
++#endif
++    const auto span=NativeTestGarrisonLinks187(reinterpret_cast<const CHAR8*>(data.data()),data.size(),
++                                              reinterpret_cast<const CHAR8*>(surface.data()));
++    check(span==(early?extent:0),"sector preflight");
++#ifdef P710_RUST_SAVE
++    check(strategyCalls==1 && linkCalls==1,"one span and one link decision");
++    expectedRepair=n7;expectedSector=late?256:sector;linkCalls=0;
++#endif
++    for (unsigned i=0;i<256;++i) SectorInfo[i].ubGarrisonID=expectedLinks[i];
++    gGameOptions.ubDifficultyLevel=world?DIF_LEVEL_EASY:2;
++    gWorldSectorX=world==2?8:7;gWorldSectorY=world==3?15:14;gbWorldSectorZ=world==4;
++    size_t consumed = extent;
++    bool accepted;
++    if (!late) {
++        seedPublishedState();iOrigGarrisonArraySize=initial;
++        BufferBounds bounds(data);auto cursor=gpLoadBufferStart+aiStart;
++        accepted=LoadStrategicAI(&cursor);
++        consumed=cursor-gpLoadBufferStart;
++        check(!accepted && gfBufferLoadFailed && consumed==extent,
++              "reject missing garrison before replacement");
++        checkPublishedStateUnchanged("unresolved link preserves AI tables");
++        cleanupAfterFailedLoad();
++    } else {
++        accepted=SavedGarrisonLinks(expectedLinks,count,revision,n7)==256;
++        check(accepted,"usable links");
++    }
++#ifdef P710_RUST_SAVE
++    check(linkCalls==1,"one live link decision");
++#endif
++    if (strategyRecord) {
++        const UINT32 row[]={count,revision,sector,SectorInfo[sector].ubGarrisonID,
++                            UINT32(span?span:extent),UINT32(consumed),unsigned(span!=0),unsigned(accepted)};
++        check(std::fwrite(row,4,8,stdout)==8,"link record");
++    }
++}
++void linkMatrix(){
++    for (unsigned sector=0;sector<256;++sector)
++        for (auto id:{0,56,57,254,255}) linkCase(1,57,sector,id,29,0);
++    for (const auto& pair:{std::pair{1,1},std::pair{255,2},std::pair{1,256},std::pair{257,3}})
++        for (auto sector:{SEC_C5,SEC_N7}) for (auto id:{254,255})
++            for (auto revision:{0,18,19,26,27,255}) for (unsigned world=0;world<5;++world)
++                linkCase(pair.first,pair.second,sector,id,revision,world);
++    if (!strategyRecord) {
++        auto data=strategyFixture(1,0);
++        seedPublishedState();
++        BufferBounds bounds(data);auto cursor=gpLoadBufferStart+aiStart;
++        SectorInfo.resize(255);
++        check(!LoadStrategicAI(&cursor) && gfBufferLoadFailed && cursor==gpLoadBufferStart+deniedStart+1,
++              "incomplete surface table");
++        checkPublishedStateUnchanged("incomplete sector table preserves AI");
++        cleanupAfterFailedLoad();
++        SectorInfo.resize(256);
++        linkCase(1,57,255,56,29,0);
++    }
++}
++}
++
+ int main(int argc, char** argv) {
+     try {
++        strategyRecord = argc == 2 && !std::strcmp(argv[1], "--garrison-links-record");
++        if (strategyRecord || (argc == 2 && !std::strcmp(argv[1], "--garrison-links"))) {
++            linkMatrix();
++            if (!strategyRecord) std::puts("PASS: surface sectors and garrison links");
++            return std::ferror(stdout) ? 1 : 0;
++        }
++#ifdef P710_RUST_SAVE
++        if (argc == 2 && !std::strcmp(argv[1], "--garrison-links-dispatch")) {
++            for (linkFault = 1; linkFault <= 3; ++linkFault) linkMatrix();
++            std::puts("PASS: garrison link substitutions and retries");
++            return 0;
++        }
++#endif
+ #ifdef P710_RUST_SAVE
+         if (argc == 2 && !std::strcmp(argv[1], "--strategic-ai-span-dispatch")) {
+             for (strategyFault = 1; strategyFault <= 3; ++strategyFault) strategySpans();

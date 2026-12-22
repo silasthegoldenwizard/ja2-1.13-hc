@@ -1,0 +1,504 @@
+diff --git a/Ja2/SaveLoadScreen.cpp b/Ja2/SaveLoadScreen.cpp
+--- a/Ja2/SaveLoadScreen.cpp
++++ b/Ja2/SaveLoadScreen.cpp
+@@ -1364,6 +1364,89 @@
+ 	}
+ }
+ 
++namespace {
++enum class LoadStep : UINT32 { Fade, ResumeAndFade, WarnSave, WarnGame, WarnBoth, ReadError, AskDelete };
++
++LoadStep NextLoadStep(bool warning, UINT8 value, bool tactical)
++{
++#ifdef P710_RUST_SAVE
++	static_assert(MSG_BOX_RETURN_YES == 2);
++	const auto step = static_cast<LoadStep>(ja2_save_header_route(warning, value, tactical));
++	// Never let an inconsistent result skip a warning or open a deletion prompt.
++	switch (step)
++	{
++	case LoadStep::Fade:
++	case LoadStep::ResumeAndFade:
++		if ((step == LoadStep::ResumeAndFade) == tactical &&
++		    (warning ? value == MSG_BOX_RETURN_YES : value == SLS_HEADER_OK)) return step;
++		break;
++	case LoadStep::WarnSave:
++		if (!warning && value == SLS_SAVED_GAME_VERSION_OUT_OF_DATE) return step;
++		break;
++	case LoadStep::WarnGame:
++		if (!warning && value == SLS_GAME_VERSION_OUT_OF_DATE) return step;
++		break;
++	case LoadStep::WarnBoth:
++		if (!warning && value == SLS_BOTH_SAVE_GAME_AND_GAME_VERSION_OUT_OF_DATE) return step;
++		break;
++	case LoadStep::ReadError:
++		if (!warning && value == SLS_HEADER_LOAD_FAILED) return step;
++		break;
++	case LoadStep::AskDelete:
++		if (warning && value != MSG_BOX_RETURN_YES) return step;
++		break;
++	}
++#endif
++	if (warning)
++	{
++		if (value != MSG_BOX_RETURN_YES) return LoadStep::AskDelete;
++	}
++	else if (value != SLS_HEADER_OK)
++	{
++		if (value == SLS_HEADER_LOAD_FAILED) return LoadStep::ReadError;
++		if (value == SLS_GAME_VERSION_OUT_OF_DATE) return LoadStep::WarnGame;
++		if (value == SLS_SAVED_GAME_VERSION_OUT_OF_DATE) return LoadStep::WarnSave;
++		return LoadStep::WarnBoth;
++	}
++	return tactical ? LoadStep::ResumeAndFade : LoadStep::Fade;
++}
++
++void QueueLoadFade(bool resumeTimer)
++{
++	if (resumeTimer) PauseTime(FALSE);
++	gFadeOutDoneCallback = DoneFadeOutForSaveLoadScreen;
++	FadeOutNextFrame();
++	gfStartedFadingOut = TRUE;
++	gfExitAfterMessageBox = TRUE;
++}
++
++void ApplyLoadStep(LoadStep step)
++{
++	auto warn = [](STR16 text) {
++		DoSaveLoadMessageBox(MSG_BOX_BASIC_STYLE, text, SAVE_LOAD_SCREEN,
++		                     MSG_BOX_FLAG_YESNO, LoadSavedGameWarningMessageBoxCallBack);
++	};
++	switch (step)
++	{
++	case LoadStep::Fade:
++	case LoadStep::ResumeAndFade:
++		QueueLoadFade(step == LoadStep::ResumeAndFade);
++		break;
++	case LoadStep::WarnSave: warn(zSaveLoadText[SLG_SAVED_GAME_VERSION_DIF]); break;
++	case LoadStep::WarnGame: warn(zSaveLoadText[SLG_GAME_VERSION_DIF]); break;
++	case LoadStep::WarnBoth: warn(zSaveLoadText[SLG_BOTH_GAME_AND_SAVED_GAME_DIF]); break;
++	case LoadStep::ReadError:
++		DoSaveLoadMessageBox(MSG_BOX_BASIC_STYLE, zSaveLoadText[SLG_LOAD_GAME_ERROR], SAVE_LOAD_SCREEN,
++		                     MSG_BOX_FLAG_OK, SaveHeaderLoadFailedCallBack);
++		break;
++	case LoadStep::AskDelete:
++		DoSaveLoadMessageBox(MSG_BOX_BASIC_STYLE, zSaveLoadText[SLG_DELETE_ALL_SAVE_GAMES], SAVE_LOAD_SCREEN,
++		                     MSG_BOX_FLAG_YESNO, LoadSavedGameDeleteAllSaveGameMessageBoxCallBack);
++		break;
++	}
++}
++}
++
+ void SaveLoadGameNumber( INT32 bSaveGameID )
+ {
+ 	UINT8		ubRetVal=0;
+@@ -1402,30 +1485,7 @@
+ 	{
+ 		//Check to see if the save game headers are the same
+ 		ubRetVal = CompareSaveGameVersion( bSaveGameID );
+-		if( ubRetVal != SLS_HEADER_OK )
+-		{
+-			if( ubRetVal == SLS_HEADER_LOAD_FAILED )
+-			{
+-				DoSaveLoadMessageBox( MSG_BOX_BASIC_STYLE, zSaveLoadText[SLG_LOAD_GAME_ERROR], SAVE_LOAD_SCREEN, MSG_BOX_FLAG_OK, SaveHeaderLoadFailedCallBack );
+-			}
+-			else if( ubRetVal == SLS_GAME_VERSION_OUT_OF_DATE )
+-			{
+-				DoSaveLoadMessageBox( MSG_BOX_BASIC_STYLE, zSaveLoadText[SLG_GAME_VERSION_DIF], SAVE_LOAD_SCREEN, MSG_BOX_FLAG_YESNO, LoadSavedGameWarningMessageBoxCallBack );
+-			}
+-			else if( ubRetVal == SLS_SAVED_GAME_VERSION_OUT_OF_DATE )
+-			{
+-				DoSaveLoadMessageBox( MSG_BOX_BASIC_STYLE, zSaveLoadText[SLG_SAVED_GAME_VERSION_DIF], SAVE_LOAD_SCREEN, MSG_BOX_FLAG_YESNO, LoadSavedGameWarningMessageBoxCallBack );
+-			}
+-			else
+-			{
+-				DoSaveLoadMessageBox( MSG_BOX_BASIC_STYLE, zSaveLoadText[SLG_BOTH_GAME_AND_SAVED_GAME_DIF], SAVE_LOAD_SCREEN, MSG_BOX_FLAG_YESNO, LoadSavedGameWarningMessageBoxCallBack );
+-			}
+-		}
+-		else
+-		{
+-			//Setup up the fade routines
+-			StartFadeOutForSaveLoadScreen();
+-		}
++		ApplyLoadStep(NextLoadStep(false, ubRetVal, guiPreviousOptionScreen == GAME_SCREEN));
+ 	}
+ }
+ 
+@@ -2618,19 +2678,7 @@
+ 
+ void LoadSavedGameWarningMessageBoxCallBack( UINT8 bExitValue )
+ {
+-	// yes, load the game
+-	if( bExitValue == MSG_BOX_RETURN_YES )
+-	{
+-		//Setup up the fade routines
+-		StartFadeOutForSaveLoadScreen();
+-	}
+-
+-	//The user does NOT want to continue..
+-	else
+-	{
+-		//ask if the user wants to delete all the saved game files
+-		DoSaveLoadMessageBox( MSG_BOX_BASIC_STYLE, zSaveLoadText[SLG_DELETE_ALL_SAVE_GAMES], SAVE_LOAD_SCREEN, MSG_BOX_FLAG_YESNO, LoadSavedGameDeleteAllSaveGameMessageBoxCallBack );
+-	}
++	ApplyLoadStep(NextLoadStep(true, bExitValue, guiPreviousOptionScreen == GAME_SCREEN));
+ }
+ 
+ void LoadSavedGameDeleteAllSaveGameMessageBoxCallBack( UINT8 bExitValue )
+@@ -3315,17 +3363,7 @@
+ 
+ void StartFadeOutForSaveLoadScreen()
+ {
+-	//if the game is paused, and we are in tactical, unpause
+-	if( guiPreviousOptionScreen == GAME_SCREEN )
+-	{
+-		PauseTime( FALSE );
+-	}
+-
+-	gFadeOutDoneCallback = DoneFadeOutForSaveLoadScreen;
+-
+-	FadeOutNextFrame( );
+-	gfStartedFadingOut = TRUE;
+-	gfExitAfterMessageBox = TRUE;
++	QueueLoadFade(guiPreviousOptionScreen == GAME_SCREEN);
+ }
+ 
+ BOOLEAN SaveDataSaveToSaveGameFile( HWFILE hFile )
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -723,9 +723,11 @@
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ add_test(NAME saves.original_header_boundaries COMMAND p710_native_save_header_tests)
+ target_link_options(p710_native_save_header_tests PRIVATE
++  "LINKER:--wrap=_Z12DoMessageBoxhPwjjPFvhEP7SGPRecth"
+   "LINKER:--wrap=_Z9PauseTimeh"
+   "LINKER:--wrap=_Z9SoundStopj"
+   "LINKER:--wrap=_Z16FadeOutNextFramev")
++add_test(NAME save.header_route_matrix COMMAND p710_native_save_header_tests --header-route)
+ add_test(NAME save.quick_load_matrix COMMAND p710_native_save_header_tests --quick-load)
+ add_test(NAME save.hint_matrix COMMAND p710_native_save_header_tests --hints)
+ add_test(NAME save.navigation_matrix COMMAND p710_native_save_header_tests --navigation)
+@@ -747,13 +749,14 @@
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_save_header_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_save_header_tests PRIVATE P710_RUST_SAVE)
+-  foreach(symbol IN ITEMS quick_load slot hint navigate shortcut turn layout select filename header version field read elements
++  foreach(symbol IN ITEMS header_route quick_load slot hint navigate shortcut turn layout select filename header version field read elements
+       history_encode history_decode finance_encode finance_decode
+       history_page finance_page ledger_count ledger_last
+       finance_scan finance_sum finance_debits posting cash_pack cash_unpack
+       dossier_encode dossier_decode dossier_unread)
+     target_link_options(p710_native_save_header_tests PRIVATE "LINKER:--wrap=ja2_save_${symbol}")
+   endforeach()
++  add_test(NAME save.header_route_dispatch COMMAND p710_native_save_header_tests --header-route-dispatch)
+   add_test(NAME save.quick_load_dispatch COMMAND p710_native_save_header_tests --quick-load-dispatch)
+   add_test(NAME save.hint_dispatch COMMAND p710_native_save_header_tests --hints-dispatch)
+   add_test(NAME save.navigation_dispatch COMMAND p710_native_save_header_tests --navigation-dispatch)
+diff --git a/tests/native-core/native_save_header_tests.cpp b/tests/native-core/native_save_header_tests.cpp
+--- a/tests/native-core/native_save_header_tests.cpp
++++ b/tests/native-core/native_save_header_tests.cpp
+@@ -128,6 +128,12 @@
+ #include "soundman.h"
+ extern BOOLEAN gfStartedFadingOut, gfDoingQuickLoad;
+ extern UINT32 guiCurrentScreen, uiSoundSample;
++extern UINT32 guiPreviousOptionScreen;
++extern BOOLEAN gfSaveGame;
++extern INT32 giSaveLoadMessageBox;
++extern void SaveLoadGameNumber(INT32);
++extern void LoadSavedGameWarningMessageBoxCallBack(UINT8);
++extern void LoadSavedGameDeleteAllSaveGameMessageBoxCallBack(UINT8);
+ namespace fs = std::filesystem;
+ namespace {
+ unsigned checks = 0;
+@@ -387,6 +393,203 @@
+ }
+ #endif
+ 
++struct HeaderRouteProbe {
++    bool active;
++    INT32 reply;
++    unsigned steps, dialogs, text, flags, callback;
++    MSGBOX_CALLBACK answer;
++};
++HeaderRouteProbe headerRoute;
++extern "C" INT32 __real__Z12DoMessageBoxhPwjjPFvhEP7SGPRecth(
++    UINT8, STR16, UINT32, UINT32, MSGBOX_CALLBACK, SGPRect*, UINT8);
++extern "C" INT32 __wrap__Z12DoMessageBoxhPwjjPFvhEP7SGPRecth(
++    UINT8 style, STR16 text, UINT32 screen, UINT32 flags, MSGBOX_CALLBACK cb, SGPRect* rect, UINT8 extra) {
++    auto& p = headerRoute;
++    if (!p.active) return __real__Z12DoMessageBoxhPwjjPFvhEP7SGPRecth(style,text,screen,flags,cb,rect,extra);
++    check(!p.steps && !gFadeOutDoneCallback && !gfStartedFadingOut && !gfExitAfterMessageBox &&
++          style == MSG_BOX_BASIC_STYLE && screen == SAVE_LOAD_SCREEN && rect && p.dialogs < 2,
++          "header dialog before any fade");
++    ++p.dialogs;
++    p.text = text == zSaveLoadText[SLG_SAVED_GAME_VERSION_DIF] ? 1 :
++             text == zSaveLoadText[SLG_GAME_VERSION_DIF] ? 2 :
++             text == zSaveLoadText[SLG_BOTH_GAME_AND_SAVED_GAME_DIF] ? 3 :
++             text == zSaveLoadText[SLG_LOAD_GAME_ERROR] ? 4 :
++             text == zSaveLoadText[SLG_DELETE_ALL_SAVE_GAMES] ? 5 : 6;
++    p.callback = cb == LoadSavedGameWarningMessageBoxCallBack ? 1 : cb == SaveHeaderLoadFailedCallBack ? 2 :
++                 cb == LoadSavedGameDeleteAllSaveGameMessageBoxCallBack ? 3 : 4;
++    p.flags = flags;
++    p.answer = cb;
++    return p.reply;
++}
++#ifdef P710_RUST_SAVE
++struct RouteCall {
++    UINT8 header, answer, count;
++    bool substitute;
++    UINT32 replacement;
++};
++RouteCall routeCall;
++extern "C" UINT32 __real_ja2_save_header_route(UINT8, UINT8, UINT8);
++extern "C" UINT32 __wrap_ja2_save_header_route(UINT8 warning, UINT8 value, UINT8 tactical) {
++    const auto step = __real_ja2_save_header_route(warning, value, tactical);
++    if (!headerRoute.active) return step;
++    auto& call = routeCall;
++    if (headerRoute.steps || warning != call.count || warning > 1 || headerRoute.dialogs != warning ||
++        value != (warning ? call.answer : call.header) || tactical != (guiPreviousOptionScreen == GAME_SCREEN))
++        throw std::runtime_error("header route sequence or input");
++    const UINT32 expected[] = {tactical, 2, 3, 4, 5};
++    if (step != (warning ? (value == MSG_BOX_RETURN_YES ? tactical : 6u) : expected[call.header]))
++        throw std::runtime_error("header route raw result");
++    ++call.count;
++    return call.substitute ? call.replacement : step;
++}
++#endif
++// A visible warning can return -1. Its nested request then returns 0
++// without installing a new callback. Never answer the deletion request.
++void headerRouteRecovery(bool error) {
++    VAL_SLOT_START = 19;
++    constexpr int row = 2, slot = 19 + row;
++    auto header = validHeader();
++    if (!error) header.zGameVersionNumber[0] ^= 1;
++    writeFixture(slot, &header, sizeof header - unsigned(error));
++    const auto good = validHeader();
++    writeFixture(slot + 1, &good, sizeof good);
++    guiPreviousOptionScreen = MAINMENU_SCREEN;
++    gbSelectedSaveLocation = row;
++    SLG_UNSELECTED_SLOT_GRAPHICS_NUMBER = 7;
++    gbSaveGameSelectedLocation[row] = 9;
++    gfRedrawSaveLoadScreen = gfSaveLoadScreenExit = FALSE;
++    guiSaveLoadExitScreen = 0x5a5a5a5a;
++    gfStartedFadingOut = gfExitAfterMessageBox = FALSE;
++    gFadeOutDoneCallback = nullptr;
++    giSaveLoadMessageBox = -9;
++    auto& p = headerRoute;
++    p = {};
++    p.active = true;
++    p.reply = -1;
++#ifdef P710_RUST_SAVE
++    routeCall.header = error ? 4 : 2;
++    routeCall.answer = MSG_BOX_RETURN_NO;
++    routeCall.count = 0;
++#endif
++    SaveLoadGameNumber(row);
++    const unsigned flags = MSG_BOX_FLAG_USE_CENTERING_RECT | (error ? MSG_BOX_FLAG_OK : MSG_BOX_FLAG_YESNO);
++    check(p.dialogs == 1 && p.text == (error ? 4u : 2u) && p.flags == flags && giSaveLoadMessageBox == -1 &&
++          p.answer == (error ? SaveHeaderLoadFailedCallBack : LoadSavedGameWarningMessageBoxCallBack),
++          "header recovery first dialog");
++    p.reply = 0;
++    p.answer(error ? MSG_BOX_RETURN_OK : MSG_BOX_RETURN_NO);
++    if (error) {
++        check(p.dialogs == 1 && giSaveLoadMessageBox == -1 && !gbSaveGameArray[slot] &&
++              gbSelectedSaveLocation == -1 && gbSaveGameSelectedLocation[row] == 7 && gfRedrawSaveLoadScreen,
++              "header error selection reset and redraw");
++    } else {
++        check(p.dialogs == 2 && p.text == 5 && p.flags == flags && giSaveLoadMessageBox == 0 &&
++              p.answer == LoadSavedGameDeleteAllSaveGameMessageBoxCallBack && gbSaveGameArray[slot] &&
++              gbSelectedSaveLocation == row && gbSaveGameSelectedLocation[row] == 9 && !gfRedrawSaveLoadScreen,
++              "header occupied dialog after No");
++    }
++    check(!p.steps && !gFadeOutDoneCallback && !gfStartedFadingOut && !gfExitAfterMessageBox &&
++          !gfSaveLoadScreenExit && guiSaveLoadExitScreen == 0x5a5a5a5a &&
++          gbSaveGameArray[slot + 1] && VAL_SLOT_START == 19, "header recovery stays on load screen");
++#ifdef P710_RUST_SAVE
++    if (routeCall.count != (error ? 1 : 2)) throw std::runtime_error("header recovery call count");
++    const bool saved = routeCall.substitute;
++    routeCall.substitute = false;
++    routeCall.header = routeCall.count = 0;
++#endif
++    p = {};
++    p.active = true;
++    gbSelectedSaveLocation = row + 1;
++    SaveLoadGameNumber(row + 1);
++    check(!p.dialogs && p.steps == 2 && gFadeOutDoneCallback == DoneFadeOutForSaveLoadScreen &&
++          gfStartedFadingOut && gfExitAfterMessageBox && gbSelectedSaveLocation == row + 1 &&
++          gbSaveGameArray[slot + 1] && VAL_SLOT_START == 19, "header recovery next valid slot");
++#ifdef P710_RUST_SAVE
++    if (routeCall.count != 1) throw std::runtime_error("header recovery next call count");
++    routeCall.substitute = saved;
++#endif
++    p.active = false;
++}
++
++void headerRouteMatrix(bool dispatch = false) {
++    constexpr int texts[] = {SLG_SAVED_GAME_VERSION_DIF, SLG_GAME_VERSION_DIF,
++        SLG_BOTH_GAME_AND_SAVED_GAME_DIF, SLG_LOAD_GAME_ERROR, SLG_DELETE_ALL_SAVE_GAMES};
++    wchar_t labels[5][2] = {L"S", L"G", L"B", L"E", L"D"};
++    STR16 table[SLG_BOTH_GAME_AND_SAVED_GAME_DIF+1]{};
++    for (unsigned i = 0; i < 5; ++i) table[texts[i]] = labels[i];
++    struct RestoreLabels {
++        STR16* previous;
++        ~RestoreLabels() { zSaveLoadText = previous; }
++    } restore{zSaveLoadText};
++    zSaveLoadText = table;
++    gfSaveGame = FALSE;
++    NUM_SLOT = 19;
++    for (int start : {0, 19, int(NUM_SAVE_GAMES)-19})
++    for (int row : {-1, 0, 18, int(NUM_SAVE_GAMES)})
++    for (int screen : {int(GAME_SCREEN), int(MAP_SCREEN)})
++    for (int reply : {-1, 17})
++    for (int answer : {0, MSG_BOX_RETURN_YES, MSG_BOX_RETURN_NO, 255})
++    for (unsigned kind : {5u, 4u, 3u, 2u, 1u, 0u}) {
++        if (dispatch && (start != 19 || row != 18 || reply != 17)) continue;
++        VAL_SLOT_START = static_cast<UINT16>(start);
++        const bool valid = row >= 0 && row < NUM_SAVE_GAMES;
++        const auto slot = start + (valid ? row : 0);
++        auto h = validHeader();
++        if (kind & 1) h.uiSavedGameVersion ^= 1;
++        if (kind & 2) h.zGameVersionNumber[0] ^= 1;
++        if (kind == 5) FileDelete(const_cast<char*>(filename(slot).c_str()));
++        else writeFixture(slot, &h, sizeof h - (kind == 4));
++        gbSaveGameArray[slot] = TRUE;
++        gbSelectedSaveLocation = row;
++        guiPreviousOptionScreen = static_cast<UINT32>(screen);
++        gfStartedFadingOut = gfExitAfterMessageBox = FALSE;
++        gFadeOutDoneCallback = nullptr;
++        giSaveLoadMessageBox = -9;
++        auto& p = headerRoute;
++        p = {};
++        p.active = true;
++        p.reply = reply;
++#ifdef P710_RUST_SAVE
++        routeCall.header = static_cast<UINT8>(kind < 4 ? kind : 4);
++        routeCall.answer = static_cast<UINT8>(answer);
++        routeCall.count = 0;
++#endif
++        SaveLoadGameNumber(row);
++        const bool warning = valid && kind && kind < 4;
++        const bool error = valid && kind >= 4;
++        const bool dialog = warning || error;
++        const unsigned yesNo = MSG_BOX_FLAG_YESNO | MSG_BOX_FLAG_USE_CENTERING_RECT;
++        const unsigned ok = MSG_BOX_FLAG_OK | MSG_BOX_FLAG_USE_CENTERING_RECT;
++        check(gbSaveGameArray[slot] == !error && gbSelectedSaveLocation == row && VAL_SLOT_START == start,
++              "header selection and slot");
++        check(p.dialogs == unsigned(dialog) && p.text == (warning ? kind : error ? 4u : 0u) &&
++              p.callback == (warning ? 1u : error ? 2u : 0u) && p.flags == (warning ? yesNo : error ? ok : 0u) &&
++              giSaveLoadMessageBox == (dialog ? reply : -9), "header first dialog");
++        record32(start); record32(row); record32(screen); record32(reply); record32(answer); record32(kind);
++        record32(p.text); record32(p.callback); record32(p.flags); record32(giSaveLoadMessageBox);
++        if (warning && reply != -1) {
++            if (dispatch) guiPreviousOptionScreen = screen == GAME_SCREEN ? MAP_SCREEN : GAME_SCREEN;
++            p.answer(static_cast<UINT8>(answer));
++        }
++#ifdef P710_RUST_SAVE
++        if (routeCall.count != unsigned(valid) + unsigned(warning && reply != -1))
++            throw std::runtime_error("header route count");
++#endif
++        p.active = false;
++        const bool confirm = warning && reply != -1 && answer == MSG_BOX_RETURN_YES;
++        const bool cancel = warning && reply != -1 && !confirm;
++        const bool fade = (valid && !kind) || confirm;
++        check(p.dialogs == unsigned(dialog) + unsigned(cancel) &&
++              (!cancel || (p.text == 5 && p.callback == 3 && p.flags == yesNo)), "header warning follow-up");
++        check(p.steps == (!fade ? 0u : guiPreviousOptionScreen == GAME_SCREEN ? 12u : 2u) &&
++              gfStartedFadingOut == fade && gfExitAfterMessageBox == fade &&
++              gFadeOutDoneCallback == (fade ? DoneFadeOutForSaveLoadScreen : nullptr), "header fade sequence");
++        record32(p.dialogs); record32(p.text); record32(p.callback); record32(p.steps);
++    }
++    headerRouteRecovery(false);
++    headerRouteRecovery(true);
++}
++
+ struct QuickCalls {
+     bool active, replaceSound;
+     unsigned actions;
+@@ -404,6 +607,12 @@
+ }
+ extern "C" void __real__Z9PauseTimeh(BOOLEAN);
+ extern "C" void __wrap__Z9PauseTimeh(BOOLEAN paused) {
++    if (headerRoute.active) {
++        check(!paused && !gFadeOutDoneCallback && !gfStartedFadingOut && !gfExitAfterMessageBox,
++              "header tactical timer before callback");
++        headerRoute.steps = headerRoute.steps * 10 + 1;
++        return;
++    }
+     if (!quick.active) return __real__Z9PauseTimeh(paused);
+     check(!paused, "quick clears tactical timer pause");
+     quickStep(1);
+@@ -418,6 +627,12 @@
+ }
+ extern "C" void __real__Z16FadeOutNextFramev();
+ extern "C" void __wrap__Z16FadeOutNextFramev() {
++    if (headerRoute.active) {
++        check(gFadeOutDoneCallback == DoneFadeOutForSaveLoadScreen && !gfStartedFadingOut && !gfExitAfterMessageBox,
++              "header queue before flags");
++        headerRoute.steps = headerRoute.steps * 10 + 2;
++        return;
++    }
+     if (!quick.active) return __real__Z16FadeOutNextFramev();
+     quickStep(3);
+ }
+@@ -2806,6 +3021,27 @@
+                 return std::cout ? 0 : 1;
+             }
+ #endif
++#ifdef P710_RUST_SAVE
++            if (argc == 2 && !std::strcmp(argv[1], "--header-route-dispatch")) {
++                for (UINT32 step : {0u, 1u, 2u, 3u, 4u, 5u, 6u, UINT32_MAX}) {
++                    routeCall.replacement = step;
++                    for (bool inject : {true, false}) {
++                        routeCall.substitute = inject;
++                        headerRouteMatrix(true);
++                    }
++                }
++                cleanup();
++                std::cout << "PASS: header route substitutions and clean follow-ups\n";
++                return std::cout ? 0 : 1;
++            }
++#endif
++            recording = argc == 2 && !std::strcmp(argv[1], "--header-route-record");
++            if (recording || (argc == 2 && !std::strcmp(argv[1], "--header-route"))) {
++                headerRouteMatrix();
++                cleanup();
++                if (!recording) std::cout << "PASS: " << checks << " header route checks\n";
++                return std::cout ? 0 : 1;
++            }
+             recording = argc == 2 && !std::strcmp(argv[1], "--quick-load-record");
+             if (recording || (argc == 2 && !std::strcmp(argv[1], "--quick-load"))) {
+                 quickMatrix();
+diff --git a/tests/native-core/check_save_load_preflight_guards.py b/tests/native-core/check_save_load_preflight_guards.py
+--- a/tests/native-core/check_save_load_preflight_guards.py
++++ b/tests/native-core/check_save_load_preflight_guards.py
+@@ -54,6 +54,9 @@
+         "void DoneFadeInForSaveLoadScreen",
+     )
+ 
++    header_route = function_body(source, "LoadStep NextLoadStep(", "void QueueLoadFade(")
++    apply = function_body(source, "void ApplyLoadStep(", "void SaveLoadGameNumber(")
++    header_error = apply.partition("case LoadStep::ReadError:")[2].partition("break;")[0]
+     checks = [
+         (
+             "paged save listing passes the page-relative slot to the header loader",
+@@ -62,13 +65,13 @@
+         ),
+         (
+             "header preflight failure uses the non-destructive callback",
+-            bool(
+-                re.search(
+-                    r"ubRetVal\s*==\s*SLS_HEADER_LOAD_FAILED[\s\S]{0,260}"
+-                    r"SaveHeaderLoadFailedCallBack",
+-                    source,
+-                )
+-            ),
++            "if (value == SLS_HEADER_LOAD_FAILED) return LoadStep::ReadError;" in header_route
++            and "if (!warning && value == SLS_HEADER_LOAD_FAILED) return step;" in header_route
++            and bool(re.fullmatch(
++                r"\s*DoSaveLoadMessageBox\(MSG_BOX_BASIC_STYLE, zSaveLoadText\[SLG_LOAD_GAME_ERROR\],"
++                r"\s*SAVE_LOAD_SCREEN,\s*MSG_BOX_FLAG_OK, SaveHeaderLoadFailedCallBack\);\s*",
++                header_error,
++            )),
+         ),
+         (
+             "preflight callback invalidates only the selected absolute slot",

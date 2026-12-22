@@ -1,0 +1,380 @@
+diff --git a/Ja2/SaveLoadScreen.cpp b/Ja2/SaveLoadScreen.cpp
+--- a/Ja2/SaveLoadScreen.cpp
++++ b/Ja2/SaveLoadScreen.cpp
+@@ -1061,8 +1061,35 @@
+ 	}
+ }
+ 
++#if defined(P710_RUST_SAVE) && !defined(_WIN32)
++static void ApplySavePageTurn(bool forward)
++{
++	static_assert(MAX_PAGE_SLOT == 12 && NUM_SAVE_GAMES_NEW == 19);
++	static_assert(sizeof(Ja2SaveTurn) == 8 && alignof(Ja2SaveTurn) == 2);
++	const auto turn = ja2_save_turn(PAGE_SLOT, forward);
++	if (turn.page == UINT16_MAX) return;
++	PAGE_SLOT = turn.page;
++	VAL_SLOT_START = turn.start;
++	auto apply = [](INT32 id, uint16_t action) {
++		if (action == 1) EnableButton(id);
++		if (action == 2) DisableButton(id);
++	};
++	apply(guiPrevButton, turn.previous);
++	apply(guiNextButton, turn.next);
++	DestroySaveLoadTextInputBoxes();
++	NewEnterSaveLoadScreen();
++}
++#endif
++
+ static void SaveScreenPreviousPage()
+ {
++#if defined(P710_RUST_SAVE) && !defined(_WIN32)
++	if (PAGE_SLOT <= MAX_PAGE_SLOT)
++	{
++		ApplySavePageTurn(false);
++		return;
++	}
++#endif
+ 	if ( PAGE_SLOT > 0 )
+ 	{
+ 		PAGE_SLOT = PAGE_SLOT - 1;
+@@ -1091,6 +1118,13 @@
+ 
+ static void SaveScreenNextPage()
+ {
++#if defined(P710_RUST_SAVE) && !defined(_WIN32)
++	if (PAGE_SLOT <= MAX_PAGE_SLOT)
++	{
++		ApplySavePageTurn(true);
++		return;
++	}
++#endif
+ 	if ( PAGE_SLOT < MAX_PAGE_SLOT )
+ 	{
+ 		PAGE_SLOT = PAGE_SLOT + 1;
+@@ -2048,27 +2082,35 @@
+ 	{
+ 		btn->uiFlags &= (~BUTTON_CLICKED_ON );
+ 
+-		PAGE_SLOT = PAGE_SLOT - 1;
+-		
+-		if ( PAGE_SLOT == 0 || PAGE_SLOT < 0 )
+-			VAL_SLOT_START = 0; 
+-		else if ( PAGE_SLOT >= 1 )
+-			VAL_SLOT_START = (PAGE_SLOT * 19);
+-			
+-		if (PAGE_SLOT == 0 || PAGE_SLOT < 0 )
+-		{
+-			DisableButton( guiPrevButton );
+-			EnableButton( guiNextButton );
+-			PAGE_SLOT = 0;
+-		}
+-		else if (PAGE_SLOT < MAX_PAGE_SLOT)
+-		{
+-			EnableButton( guiNextButton );
+-		}
+-		
+-		DestroySaveLoadTextInputBoxes();
+-
+-		NewEnterSaveLoadScreen();
++#if defined(P710_RUST_SAVE) && !defined(_WIN32)
++		// Disabled buttons normally never invoke the callback. Keep its original edge behavior.
++		if (PAGE_SLOT > 0 && PAGE_SLOT <= MAX_PAGE_SLOT)
++			ApplySavePageTurn(false);
++		else
++#endif
++		{
++			PAGE_SLOT = PAGE_SLOT - 1;
++
++			if ( PAGE_SLOT == 0 || PAGE_SLOT < 0 )
++				VAL_SLOT_START = 0;
++			else if ( PAGE_SLOT >= 1 )
++				VAL_SLOT_START = (PAGE_SLOT * 19);
++
++			if (PAGE_SLOT == 0 || PAGE_SLOT < 0 )
++			{
++				DisableButton( guiPrevButton );
++				EnableButton( guiNextButton );
++				PAGE_SLOT = 0;
++			}
++			else if (PAGE_SLOT < MAX_PAGE_SLOT)
++			{
++				EnableButton( guiNextButton );
++			}
++
++			DestroySaveLoadTextInputBoxes();
++
++			NewEnterSaveLoadScreen();
++		}
+ 
+ 		InvalidateRegion(btn->Area.RegionTopLeftX, btn->Area.RegionTopLeftY, btn->Area.RegionBottomRightX, btn->Area.RegionBottomRightY);
+ 	}
+@@ -2090,25 +2132,33 @@
+ 	{
+ 		btn->uiFlags &= (~BUTTON_CLICKED_ON );
+ 		
+-		PAGE_SLOT = PAGE_SLOT + 1;
+-		
+-		if ( PAGE_SLOT >= 1 )
+-			VAL_SLOT_START = (PAGE_SLOT * 19);
+-		else if ( PAGE_SLOT >= MAX_PAGE_SLOT )
+-		{
+-			VAL_SLOT_START = (MAX_PAGE_SLOT * 19);
+-			PAGE_SLOT = MAX_PAGE_SLOT;
+-		}
+-
+-		if (PAGE_SLOT > 0 )
+-			EnableButton( guiPrevButton );
+-
+-		if (PAGE_SLOT > MAX_PAGE_SLOT || PAGE_SLOT == MAX_PAGE_SLOT )
+-			DisableButton( guiNextButton );
+-		
+-		DestroySaveLoadTextInputBoxes();
+-
+-		NewEnterSaveLoadScreen();
++#if defined(P710_RUST_SAVE) && !defined(_WIN32)
++		// Disabled buttons normally never invoke the callback. Keep its original edge behavior.
++		if (PAGE_SLOT < MAX_PAGE_SLOT)
++			ApplySavePageTurn(true);
++		else
++#endif
++		{
++			PAGE_SLOT = PAGE_SLOT + 1;
++
++			if ( PAGE_SLOT >= 1 )
++				VAL_SLOT_START = (PAGE_SLOT * 19);
++			else if ( PAGE_SLOT >= MAX_PAGE_SLOT )
++			{
++				VAL_SLOT_START = (MAX_PAGE_SLOT * 19);
++				PAGE_SLOT = MAX_PAGE_SLOT;
++			}
++
++			if (PAGE_SLOT > 0 )
++				EnableButton( guiPrevButton );
++
++			if (PAGE_SLOT > MAX_PAGE_SLOT || PAGE_SLOT == MAX_PAGE_SLOT )
++				DisableButton( guiNextButton );
++
++			DestroySaveLoadTextInputBoxes();
++
++			NewEnterSaveLoadScreen();
++		}
+ 				
+ 		InvalidateRegion(btn->Area.RegionTopLeftX, btn->Area.RegionTopLeftY, btn->Area.RegionBottomRightX, btn->Area.RegionBottomRightY);
+ 	}
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -726,6 +726,10 @@
+ add_test(NAME save.navigation_matrix COMMAND p710_native_save_header_tests --navigation)
+ target_link_options(p710_native_save_header_tests PRIVATE "LINKER:--wrap=DequeueSpecificEvent")
+ add_test(NAME save.shortcut_matrix COMMAND p710_native_save_header_tests --shortcut)
++target_link_options(p710_native_save_header_tests PRIVATE
++  "LINKER:--wrap=_Z12EnableButtoni" "LINKER:--wrap=_Z13DisableButtoni"
++  "LINKER:--wrap=_Z22AddStandardVideoObjectP12VOBJECT_DESCPj")
++add_test(NAME save.turn_matrix COMMAND p710_native_save_header_tests --turn)
+ add_test(NAME save.header_matrix COMMAND p710_native_save_header_tests --headers)
+ add_test(NAME save.buffer_matrix COMMAND p710_native_save_header_tests --buffers)
+ add_test(NAME save.ledger_matrix COMMAND p710_native_save_header_tests --ledger)
+@@ -736,7 +740,7 @@
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_save_header_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_save_header_tests PRIVATE P710_RUST_SAVE)
+-  foreach(symbol IN ITEMS slot hint navigate shortcut filename header version field read elements
++  foreach(symbol IN ITEMS slot hint navigate shortcut turn filename header version field read elements
+       history_encode history_decode finance_encode finance_decode
+       history_page finance_page ledger_count ledger_last
+       finance_scan finance_sum finance_debits posting cash_pack cash_unpack
+@@ -746,6 +750,7 @@
+   add_test(NAME save.hint_dispatch COMMAND p710_native_save_header_tests --hints-dispatch)
+   add_test(NAME save.navigation_dispatch COMMAND p710_native_save_header_tests --navigation-dispatch)
+   add_test(NAME save.shortcut_dispatch COMMAND p710_native_save_header_tests --shortcut-dispatch)
++  add_test(NAME save.turn_dispatch COMMAND p710_native_save_header_tests --turn-dispatch)
+   add_test(NAME save.header_dispatch COMMAND p710_native_save_header_tests --headers-dispatch)
+   add_test(NAME save.buffer_dispatch COMMAND p710_native_save_header_tests --buffers-dispatch)
+   add_test(NAME save.ledger_dispatch COMMAND p710_native_save_header_tests --ledger-dispatch)
+diff --git a/tests/native-core/native_save_header_tests.cpp b/tests/native-core/native_save_header_tests.cpp
+--- a/tests/native-core/native_save_header_tests.cpp
++++ b/tests/native-core/native_save_header_tests.cpp
+@@ -106,6 +106,13 @@
+ #include "screenids.h"
+ extern void InitSaveLoadScreenTextInputBoxes();
+ extern void DestroySaveLoadTextInputBoxes();
++#include "Button System.h"
++#include "english.h"
++extern BOOLEAN gfUserInTextInputMode;
++extern INT32 guiPrevButton, guiNextButton;
++extern UINT32 guiBackGroundAddOns_New;
++extern void BtnNewPrevButtonCallback(GUI_BUTTON*,INT32);
++extern void BtnNewNextButtonCallback(GUI_BUTTON*,INT32);
+ extern UINT16 PAGE_SLOT;
+ extern void LoadSaveGameOldOrNew();
+ extern void InitMSysButtons(BOOLEAN);
+@@ -684,6 +691,145 @@
+ }
+ 
+ 
++// Exercise page input through the first attempted redraw. No assets in this fixture.
++bool pageProbe=false;
++#ifdef P710_RUST_SAVE
++unsigned turnCalls=0;
++#endif
++unsigned pageTrace=0;
++extern "C" BOOLEAN __real__Z12EnableButtoni(INT32);
++extern "C" BOOLEAN __wrap__Z12EnableButtoni(INT32 id) {
++    if (!pageProbe) return __real__Z12EnableButtoni(id);
++    check(id==guiPrevButton || id==guiNextButton,"enabled page button");
++    pageTrace=10*pageTrace+(id==guiPrevButton ? 1 : 2);
++    return TRUE;
++}
++extern "C" BOOLEAN __real__Z13DisableButtoni(INT32);
++extern "C" BOOLEAN __wrap__Z13DisableButtoni(INT32 id) {
++    if (!pageProbe) return __real__Z13DisableButtoni(id);
++    check(id==guiPrevButton || id==guiNextButton,"disabled page button");
++    pageTrace=10*pageTrace+(id==guiPrevButton ? 3 : 4);
++    return TRUE;
++}
++extern "C" BOOLEAN __real__Z22AddStandardVideoObjectP12VOBJECT_DESCPj(VOBJECT_DESC*,UINT32*);
++extern "C" BOOLEAN __wrap__Z22AddStandardVideoObjectP12VOBJECT_DESCPj(VOBJECT_DESC* desc,UINT32* dest) {
++    if (!pageProbe) return __real__Z22AddStandardVideoObjectP12VOBJECT_DESCPj(desc,dest);
++    check(dest==&guiBackGroundAddOns_New,"reenter save screen");
++    check(!gfUserInTextInputMode && !TextInputMode() && GetActiveFieldID()==-1,
++          "description closed before reentry");
++    pageTrace=10*pageTrace+5;
++    return FALSE;
++}
++void pageInput(unsigned action) {
++    if (action<4) {
++        pendingShortcut.usEvent=KEY_UP;
++        pendingShortcut.usParam=action==0 ? PGUP : action==1 ? PGDN : action==2 ? LEFTARROW : RIGHTARROW;
++        GetSaveLoadScreenUserInput();
++        check(!pendingShortcut.usEvent,"page input consumed");
++    } else {
++        GUI_BUTTON button{};
++        const auto callback=action==4 ? BtnNewPrevButtonCallback : BtnNewNextButtonCallback;
++        callback(&button,MSYS_CALLBACK_REASON_LBUTTON_DWN);
++        check((button.uiFlags&BUTTON_CLICKED_ON) && !pageTrace,"page button pressed");
++        callback(&button,MSYS_CALLBACK_REASON_LBUTTON_UP);
++        check(!(button.uiFlags&BUTTON_CLICKED_ON),"page button released");
++    }
++}
++void pageTurnMatrix() {
++    pageProbe=true;
++    guiBackGroundAddOns_New=UINT32_MAX;
++    guiPrevButton=41;
++    guiNextButton=42;
++    for (unsigned width : {11u,19u}) {
++        gGameExternalOptions.fSaveGameSlot=width==19;
++        LoadSaveGameOldOrNew();
++        check(NUM_SLOT==width,"page width");
++        for (unsigned page=0;page<=13;++page) {
++            for (unsigned action=0;action<6;++action) {
++                const bool next=action%2;
++                if (action>=4 && (next ? page>=12 : page==0)) continue;
++                for (unsigned saving=0;saving<2;++saving) {
++                    gfSaveGame=saving;
++                    for (unsigned stride : {11u,19u}) {
++                        PAGE_SLOT=page;
++                        VAL_SLOT_START=page*stride;
++                        pageTrace=0;
++                        const bool move=!(saving && (action==2 || action==3)) && (next ? page<12 : page!=0);
++                        const unsigned target=move ? (next ? page+1 : page-1) : page;
++                        const unsigned trace=!move ? 0 : next ? (target==12 ? 145 : 15) :
++                            target==0 ? 325 : target<12 ? 25 : 5;
++                        if (saving && move && page==1) {
++                            gfSaveLoadScreenExit=FALSE;
++                            guiSaveLoadExitScreen=SAVE_LOAD_SCREEN;
++                            gbSelectedSaveLocation=8;
++                            gbSaveGameArray[VAL_SLOT_START+8]=FALSE;
++                            InitSaveLoadScreenTextInputBoxes();
++                            check(gfUserInTextInputMode && TextInputMode() && GetActiveFieldID()==1,
++                                  "active description before page change");
++                        }
++#ifdef P710_RUST_SAVE
++                        const auto before=turnCalls;
++#endif
++                        pageInput(action);
++#ifdef P710_RUST_SAVE
++                        if (page>12 && turnCalls!=before)
++                            throw std::runtime_error("unexpected Rust turn above last page");
++#endif
++                        check(PAGE_SLOT==target,"page number");
++                        check(VAL_SLOT_START==target*(move ? 19 : stride),"page start");
++                        check(pageTrace==trace,"page button order and reentry");
++                        for (unsigned v : {width,page,stride,action,saving,unsigned(PAGE_SLOT),unsigned(VAL_SLOT_START),pageTrace}) record32(v);
++                    }
++                }
++            }
++        }
++    }
++    pageProbe=false;
++}
++
++
++#ifdef P710_RUST_SAVE
++unsigned editTurn=0;
++extern "C" Ja2SaveTurn __real_ja2_save_turn(uint16_t,uint8_t);
++extern "C" Ja2SaveTurn __wrap_ja2_save_turn(uint16_t page,uint8_t forward) {
++    auto t=__real_ja2_save_turn(page,forward);
++    ++turnCalls;
++    switch (editTurn) {
++        case 1: t.page=4; break;
++        case 2: t.start=115; break;
++        case 3: t.previous=2; break;
++        case 4: t.next=2; break;
++        case 5: t.page=UINT16_MAX; break;
++    }
++    return t;
++}
++void turnDispatch() {
++    pageProbe=true;
++    guiBackGroundAddOns_New=UINT32_MAX;
++    guiPrevButton=41;
++    guiNextButton=42;
++    gfSaveGame=FALSE;
++    for (unsigned action=0;action<6;++action) {
++        for (editTurn=0;editTurn<=5;++editTurn) {
++            PAGE_SLOT=6;
++            VAL_SLOT_START=66;
++            const unsigned target=(action%2) ? 7 : 5;
++            const auto before=turnCalls;
++            pageTrace=0;
++            pageInput(action);
++            check(turnCalls==before+1,"one page decision");
++            check(PAGE_SLOT==(editTurn==1 ? 4 : editTurn==5 ? 6 : target),"page applied");
++            const unsigned start=target*19;
++            check(VAL_SLOT_START==(editTurn==2 ? 115 : editTurn==5 ? 66 : start),"start applied");
++            const unsigned expected=(action%2) ? (editTurn==3 ? 35 : editTurn==4 ? 145 : 15) :
++                (editTurn==3 ? 325 : editTurn==4 ? 45 : 25);
++            check(pageTrace==(editTurn==5 ? 0 : expected),"page actions applied");
++        }
++    }
++    pageProbe=false;
++}
++#endif
++
+ void headerMatrix() {
+     struct Restore {
+         UINT16 start = VAL_SLOT_START;
+@@ -2281,6 +2427,22 @@
+                     std::cout << "PASS: " << checks << " shortcut checks digest=0x" << std::hex << digest << "\n";
+                 return std::cout ? 0 : 1;
+             }
++#ifdef P710_RUST_SAVE
++            if (argc == 2 && !std::strcmp(argv[1], "--turn-dispatch")) {
++                turnDispatch();
++                cleanup();
++                std::cout << "PASS: " << checks << " turn dispatch checks\n";
++                return std::cout ? 0 : 1;
++            }
++#endif
++            recording = argc == 2 && !std::strcmp(argv[1], "--turn-record");
++            if (recording || (argc == 2 && !std::strcmp(argv[1], "--turn"))) {
++                pageTurnMatrix();
++                cleanup();
++                if (!recording)
++                    std::cout << "PASS: " << checks << " turn checks digest=0x" << std::hex << digest << "\n";
++                return std::cout ? 0 : 1;
++            }
+             recording = argc == 2 && !std::strcmp(argv[1], "--ledger-record");
+             if (recording || (argc == 2 && !std::strcmp(argv[1], "--ledger"))) {
+                 ledgerMatrix();
