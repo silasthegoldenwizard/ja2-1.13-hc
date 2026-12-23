@@ -1,0 +1,24 @@
+name: Rust workspace tests
+
+on:
+  pull_request:
+    branches: [main]
+    paths: ['rust/**']
+  push:
+    branches: [main]
+    paths: ['rust/**']
+
+permissions:
+  contents: read
+
+jobs:
+  rust-tests:
+    name: Rust workspace
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Run locked Cargo workspace tests
+        run: cargo test --manifest-path rust/Cargo.toml --locked --workspace
