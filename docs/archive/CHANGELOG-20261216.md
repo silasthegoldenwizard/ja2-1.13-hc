@@ -176,7 +176,7 @@ These results predate export. Exact source reconstruction and source checks rema
 The latest development suites passed 161 native tests and 163 strict sanitizer tests.
 Both game targets link. The 19 stream and 10 word-wrap checks failed before repair and pass afterward.
 These development results predate export. Exact reconstructed-source checks remain separate.
-See the [stream and text record](../STREAM-TEXT-OWNERSHIP-20261117.md) for scope and limits.
+See the [stream and text record](https://github.com/silasthegoldenwizard/ja2-1.13-hc/blob/v0.1.0-alpha.5/docs/STREAM-TEXT-OWNERSHIP-20261117.md) for scope and limits.
 
 ## November 17 schedule, mini-event, and facility checkpoint
 
@@ -190,7 +190,7 @@ UndefinedBehaviorSanitizer, and LeakSanitizer tests. Both game targets link, and
 fresh Clang 19 analysis finds no memory-safety or uninitialized-value issue in
 the changed paths. These results belong to the development source; exact
 exported-source checks are separate.
-See the [runtime-boundary record](../RUNTIME-BOUNDARIES-20261117.md) for scope and limits.
+See the [runtime-boundary record](https://github.com/silasthegoldenwizard/ja2-1.13-hc/blob/v0.1.0-alpha.5/docs/RUNTIME-BOUNDARIES-20261117.md) for scope and limits.
 
 ## November 17 runtime-boundary checkpoint
 
@@ -204,7 +204,7 @@ Development evidence: 148 native tests and 150 strict AddressSanitizer,
 UndefinedBehaviorSanitizer, and LeakSanitizer tests. Fresh Clang 19 analysis of
 the changed Strategic units reports no bug. These results belong to the
 development source; exact exported-source checks are separate.
-See the [runtime-boundary record](../RUNTIME-BOUNDARIES-20261117.md) for scope and limits.
+See the [runtime-boundary record](https://github.com/silasthegoldenwizard/ja2-1.13-hc/blob/v0.1.0-alpha.5/docs/RUNTIME-BOUNDARIES-20261117.md) for scope and limits.
 
 ## November 17 crash-hardening checkpoint
 
@@ -219,7 +219,7 @@ Development evidence: 143 native tests and 145 strict sanitizer tests.
 The preceding crash-hardening checkpoint supplied 13,122,503 accepted fuzz inputs.
 Two refreshed correction campaigns supplied another 2,000,000 inputs.
 These results do not establish a full build or gameplay result from this exact export.
-See the [crash-hardening record](../CRASH-HARDENING-20261117.md) for scope and remaining limits.
+See the [crash-hardening record](https://github.com/silasthegoldenwizard/ja2-1.13-hc/blob/v0.1.0-alpha.5/docs/CRASH-HARDENING-20261117.md) for scope and remaining limits.
 
 ## v0.1.0-alpha.1 source packaging
 
