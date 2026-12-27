@@ -1,0 +1,487 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -8886,56 +8886,7 @@
+ 	gfDisplaySaveGamesNowInvalidatedMsg = FALSE;
+ #endif
+ 
+-	bool profileAvailable = true;
+-	if (LoadedGameOptions.ubInventorySystem == INVENTORY_NEW)
+-		profileAvailable = IsNIVModeValid(false) != FALSE;
+-	gLastLoadAttempt.uiPreflightResult = ValidateSavedGamePreflight(LoadedGameOptions,
+-		SaveGameHeader.uiSavedGameVersion, iResolution, profileAvailable,
+-		CHEATER_CHEAT_LEVEL());
+-	if (gLastLoadAttempt.uiPreflightResult != LOAD_PREFLIGHT_ACCEPTED)
+-	{
+-#ifdef JA2BETAVERSION
+-		if (gLastLoadAttempt.uiPreflightResult == LOAD_PREFLIGHT_VERSION)
+-			gfDisplaySaveGamesNowInvalidatedMsg = TRUE;
+-#endif
+-		saveInput.FreeBuffer();
+-		return(FALSE);
+-	}
+-	const INT32 fixedSpan = SaveFixedSpan(SaveGameHeader.uiSavedGameVersion);
+-	if (!fixedSpan || !ValidateDataInBuffer(validatedBuffer, gpLoadBufferStart,
+-		giLoadBufferSize, fixedSpan))
+-	{
+-		DebugMsg(TOPIC_JA2, DBG_LEVEL_3,
+-			String("Loading tactical status and game clock would exceed the save buffer"));
+-		saveInput.FreeBuffer();
+-		return(FALSE);
+-	}
+-
+-	TacticalStatusType tacticalCandidate{};
+-	CHAR8* tacticalCandidateBuffer = validatedBuffer;
+-	UINT32 tacticalCandidateBytes = 0;
+-	tacticalCandidateBytes = ReadFieldByFieldFromBuffer(&tacticalCandidateBuffer,
+-		&tacticalCandidate.uiFlags, sizeof(tacticalCandidate.uiFlags), sizeof(UINT32),
+-		tacticalCandidateBytes);
+-	tacticalCandidateBytes = ReadFieldByFieldFromBuffer(&tacticalCandidateBuffer,
+-		&tacticalCandidate.Team, sizeof(tacticalCandidate.Team), sizeof(UINT8),
+-		tacticalCandidateBytes);
+-	if (gfBufferLoadFailed || tacticalCandidateBytes !=
+-		static_cast<UINT32>(offsetof(TacticalStatusType, ubCurrentTeam)))
+-	{
+-		DebugMsg(TOPIC_JA2, DBG_LEVEL_3,
+-			String("Loading tactical team candidate failed"));
+-		saveInput.FreeBuffer();
+-		return(FALSE);
+-	}
+-	const TacticalTeamPlan tacticalTeamPlan = PlanTacticalTeams(tacticalCandidate);
+-	if (tacticalTeamPlan.status != LOAD_PREFLIGHT_ACCEPTED)
+-	{
+-		gLastLoadAttempt.uiPreflightResult = tacticalTeamPlan.status > savedTacticalTeamCount
+-			? UINT32_MAX : LOAD_PREFLIGHT_TACTICAL_TEAM + tacticalTeamPlan.status - 1;
+-		saveInput.FreeBuffer();
+-		return(FALSE);
+-	}
++#include "SavePreflightGate.inc"
+ 
+ 	// The fixed-span preflight above already bounds the cursor through the clock.
+ 	// Inspect the event block without advancing the real load cursor or allocating.
+diff --git a/Ja2/SavePreflightGate.inc b/Ja2/SavePreflightGate.inc
+new file mode 100644
+--- /dev/null
++++ b/Ja2/SavePreflightGate.inc
+@@ -0,0 +1,125 @@
++#ifdef P710_RUST_SAVE
++	INT32 fixedSpan = 0;
++	{
++		static_assert(INVENTORY_NEW == 1 && LOAD_PREFLIGHT_ACCEPTED == 0 &&
++			LOAD_PREFLIGHT_VERSION == 4 && LOAD_PREFLIGHT_TACTICAL_TEAM == 5 && savedTacticalTeamCount == 5);
++		enum : UINT32 { WithProfile = 10, WithoutProfile, BoundSpan, ReadFields, PlanTeams, ContinueLoad, VersionError };
++		TacticalStatusType tacticalCandidate{};
++		UINT32 previous = 0;
++		UINT32 value = LoadedGameOptions.ubInventorySystem;
++		for (;;)
++		{
++			UINT32 action = 0;
++			for (unsigned attempt = 0; attempt < 2; ++attempt)
++			{
++				const auto candidate = ja2_save_gate_step(previous, value);
++				if (ja2_save_gate_step_confirm(previous, value, candidate) == 1)
++				{
++					action = candidate;
++					break;
++				}
++			}
++			if (action == ContinueLoad) break;
++			switch (action)
++			{
++			case WithProfile:
++			case WithoutProfile:
++			{
++				const bool profileAvailable = action == WithoutProfile || IsNIVModeValid(false) != FALSE;
++				gLastLoadAttempt.uiPreflightResult = ValidateSavedGamePreflight(LoadedGameOptions,
++					SaveGameHeader.uiSavedGameVersion, iResolution, profileAvailable, CHEATER_CHEAT_LEVEL());
++				value = gLastLoadAttempt.uiPreflightResult;
++				break;
++			}
++			case BoundSpan:
++				fixedSpan = SaveFixedSpan(SaveGameHeader.uiSavedGameVersion);
++				value = fixedSpan && ValidateDataInBuffer(validatedBuffer, gpLoadBufferStart,
++					giLoadBufferSize, fixedSpan);
++				if (!value)
++				{
++					DebugMsg(TOPIC_JA2, DBG_LEVEL_3,
++						String("Loading tactical status and game clock would exceed the save buffer"));
++				}
++				break;
++			case ReadFields:
++			{
++				CHAR8* cursor = validatedBuffer;
++				UINT32 bytes = ReadFieldByFieldFromBuffer(&cursor, &tacticalCandidate.uiFlags,
++					sizeof(tacticalCandidate.uiFlags), sizeof(UINT32), 0);
++				bytes = ReadFieldByFieldFromBuffer(&cursor, &tacticalCandidate.Team,
++					sizeof(tacticalCandidate.Team), sizeof(UINT8), bytes);
++				value = !gfBufferLoadFailed && bytes == offsetof(TacticalStatusType, ubCurrentTeam);
++				if (!value)
++				{
++					DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Loading tactical team candidate failed"));
++				}
++				break;
++			}
++			case PlanTeams:
++				value = PlanTacticalTeams(tacticalCandidate).status;
++				break;
++			default:
++#ifdef JA2BETAVERSION
++				if (action == VersionError) gfDisplaySaveGamesNowInvalidatedMsg = TRUE;
++#endif
++				if (action == UINT32_MAX || (action >= 5 && action <= 9))
++					gLastLoadAttempt.uiPreflightResult = action;
++				saveInput.FreeBuffer();
++				return FALSE;
++			}
++			previous = action;
++		}
++	}
++#else
++	bool profileAvailable = true;
++	if (LoadedGameOptions.ubInventorySystem == INVENTORY_NEW)
++		profileAvailable = IsNIVModeValid(false) != FALSE;
++	gLastLoadAttempt.uiPreflightResult = ValidateSavedGamePreflight(LoadedGameOptions,
++		SaveGameHeader.uiSavedGameVersion, iResolution, profileAvailable,
++		CHEATER_CHEAT_LEVEL());
++	if (gLastLoadAttempt.uiPreflightResult != LOAD_PREFLIGHT_ACCEPTED)
++	{
++#ifdef JA2BETAVERSION
++		if (gLastLoadAttempt.uiPreflightResult == LOAD_PREFLIGHT_VERSION)
++			gfDisplaySaveGamesNowInvalidatedMsg = TRUE;
++#endif
++		saveInput.FreeBuffer();
++		return(FALSE);
++	}
++	const INT32 fixedSpan = SaveFixedSpan(SaveGameHeader.uiSavedGameVersion);
++	if (!fixedSpan || !ValidateDataInBuffer(validatedBuffer, gpLoadBufferStart,
++		giLoadBufferSize, fixedSpan))
++	{
++		DebugMsg(TOPIC_JA2, DBG_LEVEL_3,
++			String("Loading tactical status and game clock would exceed the save buffer"));
++		saveInput.FreeBuffer();
++		return(FALSE);
++	}
++
++	TacticalStatusType tacticalCandidate{};
++	CHAR8* tacticalCandidateBuffer = validatedBuffer;
++	UINT32 tacticalCandidateBytes = 0;
++	tacticalCandidateBytes = ReadFieldByFieldFromBuffer(&tacticalCandidateBuffer,
++		&tacticalCandidate.uiFlags, sizeof(tacticalCandidate.uiFlags), sizeof(UINT32),
++		tacticalCandidateBytes);
++	tacticalCandidateBytes = ReadFieldByFieldFromBuffer(&tacticalCandidateBuffer,
++		&tacticalCandidate.Team, sizeof(tacticalCandidate.Team), sizeof(UINT8),
++		tacticalCandidateBytes);
++	if (gfBufferLoadFailed || tacticalCandidateBytes !=
++		static_cast<UINT32>(offsetof(TacticalStatusType, ubCurrentTeam)))
++	{
++		DebugMsg(TOPIC_JA2, DBG_LEVEL_3,
++			String("Loading tactical team candidate failed"));
++		saveInput.FreeBuffer();
++		return(FALSE);
++	}
++	const TacticalTeamPlan tacticalTeamPlan = PlanTacticalTeams(tacticalCandidate);
++	if (tacticalTeamPlan.status != LOAD_PREFLIGHT_ACCEPTED)
++	{
++		gLastLoadAttempt.uiPreflightResult = tacticalTeamPlan.status > savedTacticalTeamCount
++			? UINT32_MAX : LOAD_PREFLIGHT_TACTICAL_TEAM + tacticalTeamPlan.status - 1;
++		saveInput.FreeBuffer();
++		return(FALSE);
++	}
++
++#endif
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1268,6 +1268,7 @@
+ endif()
+ add_executable(p710_native_save_input_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_save_input_tests.cpp"
++  "${P710_ENGINE_ROOT}/tests/native-core/native_save_gate_tests.cpp"
+   "${P710_ENGINE_ROOT}/tests/native-core/native_save_prefix_tests.cpp"
+   "${P710_ENGINE_ROOT}/tests/native-core/native_save_chain_tests.cpp")
+ target_link_libraries(p710_native_save_input_tests PRIVATE
+@@ -1309,8 +1310,10 @@
+   "LINKER:--wrap=_ZN7fileman11OpenBackendERKNS_11OpenRequestE"
+   "LINKER:--wrap=free"
+   "LINKER:--wrap=malloc")
++add_test(NAME save.gate_matrix COMMAND p710_native_save_input_tests --gate)
+ add_test(NAME save.prefix_matrix COMMAND p710_native_save_input_tests --prefix)
+ add_test(NAME save.chain_matrix COMMAND p710_native_save_input_tests --chain)
++add_test(NAME save.gate_caller COMMAND p710_native_save_input_tests --gate-caller)
+ add_test(NAME save.prefix_caller COMMAND p710_native_save_input_tests --prefix-caller)
+ add_test(NAME save.chain_caller COMMAND p710_native_save_input_tests --chain-caller)
+ add_test(NAME save.input_matrix COMMAND p710_native_save_input_tests)
+@@ -1338,11 +1341,14 @@
+ add_test(NAME save.input_slot COMMAND p710_native_save_input_tests --invalid-slot)
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_save_input_tests p710_rust_save_header)
++  add_test(NAME save.gate_dispatch COMMAND p710_native_save_input_tests --gate-dispatch)
+   add_test(NAME save.prefix_dispatch COMMAND p710_native_save_input_tests --prefix-dispatch)
+   add_test(NAME save.chain_dispatch COMMAND p710_native_save_input_tests --chain-dispatch)
++  add_test(NAME save.gate_effects COMMAND p710_native_save_input_tests --gate-effects)
+   add_test(NAME save.prefix_effects COMMAND p710_native_save_input_tests --prefix-effects)
+   add_test(NAME save.chain_effects COMMAND p710_native_save_input_tests --chain-effects)
+   target_link_options(p710_native_save_input_tests PRIVATE
++    "LINKER:--wrap=ja2_save_gate_step" "LINKER:--wrap=ja2_save_gate_step_confirm"
+     "LINKER:--wrap=ja2_save_prefix_step" "LINKER:--wrap=ja2_save_prefix_step_confirm"
+     "LINKER:--wrap=ja2_save_chain_step" "LINKER:--wrap=ja2_save_chain_step_confirm")
+   target_compile_definitions(p710_native_save_input_tests PRIVATE P710_RUST_SAVE)
+diff --git a/tests/native-core/native_save_gate_tests.cpp b/tests/native-core/native_save_gate_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_save_gate_tests.cpp
+@@ -0,0 +1,150 @@
++#include <cstddef>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <string>
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++#endif
++namespace {
++using UINT8 = uint8_t;
++using UINT32 = uint32_t;
++using INT32 = int32_t;
++using CHAR8 = char;
++constexpr bool FALSE = false, TRUE = true;
++constexpr unsigned INVENTORY_NEW = 1, LOAD_PREFLIGHT_ACCEPTED = 0, LOAD_PREFLIGHT_VERSION = 4,
++    LOAD_PREFLIGHT_TACTICAL_TEAM = 5, savedTacticalTeamCount = 5;
++struct TacticalStatusType { UINT32 uiFlags; UINT8 Team[20], ubCurrentTeam; };
++struct TacticalTeamPlan { UINT32 status; };
++struct Options { UINT8 ubInventorySystem; } LoadedGameOptions;
++struct { UINT32 uiSavedGameVersion; } SaveGameHeader{187};
++struct { UINT32 uiPreflightResult; } gLastLoadAttempt;
++std::string trace;
++struct { void FreeBuffer() { trace += 'X'; } } saveInput;
++bool gfDisplaySaveGamesNowInvalidatedMsg, gfBufferLoadFailed;
++unsigned result, team, fault;
++char storage[48];
++char *gpLoadBufferStart = storage, *validatedBuffer = storage + 8;
++int giLoadBufferSize, iResolution = 1;
++void ensure(bool ok) { if (!ok) std::abort(); }
++bool IsNIVModeValid(bool arg) { ensure(!arg); trace += 'N'; return fault != 6; }
++bool CHEATER_CHEAT_LEVEL() { trace += 'C'; return true; }
++unsigned ValidateSavedGamePreflight(Options, unsigned v, int resolution, bool profile, bool cheat) {
++    ensure(v == 187 && resolution == 1 && cheat && profile == (LoadedGameOptions.ubInventorySystem != 1 || fault != 6));
++    trace += 'V'; return result;
++}
++int SaveFixedSpan(unsigned v) { ensure(v == 187); trace += 'S'; return fault == 1 ? 0 : 40; }
++bool ValidateDataInBuffer(char* cursor, char* base, int size, int span) {
++    ensure(cursor == storage + 8 && base == storage && span == 40); trace += 'B'; return size >= 48;
++}
++unsigned ReadFieldByFieldFromBuffer(char** cursor, void*, size_t size, size_t width, unsigned offset) {
++    ensure(*cursor == storage + 8 + offset && ((!offset && size == 4 && width == 4) || (offset == 4 && size == 20 && width == 1)));
++    trace += offset ? 'T' : 'F'; *cursor += size;
++    if (fault == (offset ? 4u : 3u)) gfBufferLoadFailed = true;
++    return offset + size - (offset && fault == 5);
++}
++TacticalTeamPlan PlanTacticalTeams(const TacticalStatusType&) { trace += 'P'; return {team}; }
++#define DebugMsg(...) trace += 'D'
++#undef JA2BETAVERSION
++bool normal() {
++#include "../../Ja2/SavePreflightGate.inc"
++    ensure(validatedBuffer + fixedSpan == storage + 48); trace += 'E'; return true;
++}
++#define JA2BETAVERSION
++bool beta() {
++#include "../../Ja2/SavePreflightGate.inc"
++    ensure(validatedBuffer + fixedSpan == storage + 48); trace += 'E'; return true;
++}
++#undef JA2BETAVERSION
++#undef DebugMsg
++bool run(bool isBeta) {
++    trace.clear(); gfDisplaySaveGamesNowInvalidatedMsg = gfBufferLoadFailed = false;
++    gLastLoadAttempt.uiPreflightResult = 99; giLoadBufferSize = fault == 2 ? 47 : 48;
++    return isBeta ? beta() : normal();
++}
++}
++
++#ifdef P710_RUST_SAVE
++namespace {
++unsigned damage, target, plans, confirms, hits;
++uint32_t lastPrevious, lastValue, lastCandidate;
++}
++void gateCallerStart(unsigned mode, unsigned step) {
++    damage = mode; target = step; plans = confirms = hits = 0;
++}
++unsigned gateCallerCount() { ensure(plans == confirms); return plans; }
++extern "C" decltype(ja2_save_gate_step) __real_ja2_save_gate_step;
++extern "C" decltype(ja2_save_gate_step_confirm) __real_ja2_save_gate_step_confirm;
++extern "C" uint32_t __wrap_ja2_save_gate_step(uint32_t previous, uint32_t value) {
++    ensure(plans == confirms);
++    if (hits && previous == target) ensure(previous == lastPrevious && value == lastValue);
++    ++plans;
++    lastPrevious = previous; lastValue = value;
++    auto action = __real_ja2_save_gate_step(previous, value);
++    if (previous == target && (damage == 2 || (damage == 1 && !hits))) {
++        ++hits; action = action == 15 ? 10 : 15;
++    }
++    return lastCandidate = action;
++}
++extern "C" uint8_t __wrap_ja2_save_gate_step_confirm(uint32_t previous, uint32_t value, uint32_t candidate) {
++    ensure(++confirms == plans && previous == lastPrevious && value == lastValue && candidate == lastCandidate);
++    const auto ok = __real_ja2_save_gate_step_confirm(previous, value, candidate);
++    if (previous == target && (damage == 4 || (damage == 3 && !hits))) {
++        ++hits; return 2;
++    }
++    return ok;
++}
++#endif
++
++int gateMatrix(bool dispatch) {
++#ifdef P710_RUST_SAVE
++    if (dispatch) {
++        for (unsigned inv : {0u, 1u}) {
++            LoadedGameOptions.ubInventorySystem = inv;
++            const std::string start = inv ? "NCV" : "CV";
++            const std::string steps[] = {"", start, start + "SB", start + "SBFT", start + "SBFTP"};
++            const unsigned stages[] = {0, inv ? 10u : 11u, 12, 13, 14};
++            for (unsigned i = 0; i < 5; ++i) for (unsigned mode = 1; mode <= 4; ++mode) {
++                gateCallerStart(mode, stages[i]);
++                const bool pass = mode % 2;
++                ensure(run(true) == pass && hits == (pass ? 1u : 2u));
++                ensure(gateCallerCount() == (pass ? 6u : i + 2));
++                ensure(trace == (pass ? steps[4] + "E" : steps[i] + "X"));
++                ensure(gLastLoadAttempt.uiPreflightResult == (!pass && !i ? 99u : 0u));
++                gateCallerStart(0, 0);
++                ensure(run(false) && trace == steps[4] + "E" && gateCallerCount() == 5);
++            }
++        }
++        // A false continue must never bypass a rejected status or a failed bound.
++        for (unsigned i = 0; i < 4; ++i) for (unsigned mode : {1u, 2u}) {
++            result = i == 0 ? 4 : 0; fault = i == 1 ? 2 : i == 2 ? 3 : 0; team = i == 3 ? 5 : 0;
++            constexpr unsigned stages[] = {10, 12, 13, 14};
++            gateCallerStart(mode, stages[i]);
++            ensure(!run(true) && hits == mode && gateCallerCount() == i + 3);
++            const char* expected[] = {"NCVX", "NCVSBDX", "NCVSBFTDX", "NCVSBFTPX"};
++            ensure(trace == expected[i] && gfDisplaySaveGamesNowInvalidatedMsg == (!i && mode == 1));
++            ensure(gLastLoadAttempt.uiPreflightResult == (i == 3 && mode == 1 ? 9 : result));
++        }
++        std::puts("PASS: bounded gate decisions and clean followups");
++        return 0;
++    }
++#else
++    ensure(!dispatch);
++#endif
++    for (bool b : {false, true}) for (unsigned inv : {0u, 1u, 2u, 255u})
++    for (unsigned r : {0u, 1u, 2u, 3u, 4u, 5u, 6u, UINT32_MAX})
++    for (unsigned t : {0u, 1u, 2u, 3u, 4u, 5u, 6u, UINT32_MAX}) for (fault = 0; fault <= 6; ++fault) {
++        LoadedGameOptions.ubInventorySystem = inv; result = r; team = t;
++        const bool planned = !r && (!fault || fault == 6);
++        const bool pass = planned && !t;
++        ensure(run(b) == pass);
++        std::string expected = inv == 1 ? "NCV" : "CV";
++        if (planned) expected += "SBFTP";
++        else if (!r) expected += fault == 1 ? "SD" : fault == 2 ? "SBD" : "SBFTD";
++        ensure(trace == expected + (pass ? 'E' : 'X'));
++        ensure(gfDisplaySaveGamesNowInvalidatedMsg == (b && r == 4));
++        ensure(gLastLoadAttempt.uiPreflightResult == (planned && t ? (t > 5 ? UINT32_MAX : t + 4) : r));
++    }
++    std::puts("PASS: gate order, flags, bounds and team results");
++    return 0;
++}
+diff --git a/tests/native-core/native_save_input_tests.cpp b/tests/native-core/native_save_input_tests.cpp
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -350,7 +350,7 @@
+ LaptopFault laptopFault;
+ unsigned laptopRetries, laptopProfiles;
+ constexpr unsigned fixtureProfiles = 255;
+-bool chainCurrent, chainAbort;
++bool chainCurrent, chainAbort, gateCaller;
+ UINT32 fixtureVersion() { return chainCurrent ? 187 : MOVED_GENERAL_INFO; }
+ unsigned entryPhase;
+ #ifdef P710_RUST_SAVE
+@@ -1114,6 +1114,11 @@
+     auto answer = __real_ja2_save_event_span_checked(available, count, width);
+     const auto span = answer.value;
+     if (p.active) check(answer.copy == span && answer.complement == ~span);
++    if (gateCaller) {
++        ++eventSpanCalls;
++        check(p.active && !p.world && tacticalCalls == 1 && count == 0 && span == 4);
++        check(available == p.logical - eventOffset);
++    }
+     if (fixedEffect) {
+         ++eventSpanCalls;
+         check(p.active && !swapFixed && !p.world && tacticalCalls == 1 && count == 0 && span == 4);
+@@ -2021,6 +2026,11 @@
+ }
+ #endif
+ 
++int gateMatrix(bool dispatch);
++#ifdef P710_RUST_SAVE
++void gateCallerStart(unsigned mode, unsigned step);
++unsigned gateCallerCount();
++#endif
+ int prefixMatrix(bool dispatch);
+ void prefixCallerStart(unsigned damage);
+ unsigned prefixCallerCount();
+@@ -2030,15 +2040,20 @@
+ int main(int argc, char** argv) {
+     if (argc == 2 && !std::strcmp(argv[1], "--chain")) return chainMatrix(false);
+     if (argc == 2 && !std::strcmp(argv[1], "--prefix")) return prefixMatrix(false);
++    if (argc == 2 && !std::strcmp(argv[1], "--gate")) return gateMatrix(false);
++    bool gateEffects = false;
+     bool prefixEffects = false;
+     bool chainFaults = false;
+ #ifdef P710_RUST_SAVE
+     if (argc == 2 && !std::strcmp(argv[1], "--chain-dispatch")) return chainMatrix(true);
+     if (argc == 2 && !std::strcmp(argv[1], "--prefix-dispatch")) return prefixMatrix(true);
++    if (argc == 2 && !std::strcmp(argv[1], "--gate-dispatch")) return gateMatrix(true);
++    gateEffects = argc == 2 && !std::strcmp(argv[1], "--gate-effects");
+     prefixEffects = argc == 2 && !std::strcmp(argv[1], "--prefix-effects");
+     chainFaults = argc == 2 && !std::strcmp(argv[1], "--chain-effects");
+ #endif
+-    const bool prefixCaller = prefixEffects || (argc == 2 && !std::strcmp(argv[1], "--prefix-caller"));
++    gateCaller = gateEffects || (argc == 2 && !std::strcmp(argv[1], "--gate-caller"));
++    const bool prefixCaller = gateCaller || prefixEffects || (argc == 2 && !std::strcmp(argv[1], "--prefix-caller"));
+     const bool chain = prefixCaller || chainFaults || (argc == 2 && !std::strcmp(argv[1], "--chain-caller"));
+ #ifdef P710_RUST_SAVE
+     if (argc == 2 && !std::strcmp(argv[1], "--route-effects")) {
+@@ -2165,7 +2180,7 @@
+     };
+     constexpr TeamFault teamCases[] = {TeamFault::EarlyOnce, TeamFault::EarlyPersistent, TeamFault::Follow,
+         TeamFault::LateOnce, TeamFault::LatePersistent, TeamFault::LateStatus, TeamFault::Clean};
+-    const unsigned runs = chain ? (chainFaults || prefixEffects ? 6u : 2u) : teamEffects ? sizeof teamCases / sizeof *teamCases : sourceEffect ? prefixRuns : semanticEffects ? 4 * prefixRuns :
++    const unsigned runs = chain ? (chainFaults || prefixEffects || gateEffects ? 6u : 2u) : teamEffects ? sizeof teamCases / sizeof *teamCases : sourceEffect ? prefixRuns : semanticEffects ? 4 * prefixRuns :
+         optionCommit ? 5u : fixedEffect ? 2 * prefixRuns : semantic
+         ? sizeof semanticScenarios / sizeof *semanticScenarios
+         : (eventCases ? (laptopEffect ? sizeof laptopFaults / sizeof *laptopFaults : laptopCases ? laptopAbsentCase + 1u : eventEffects ? 4 * prefixRuns : 3u) : tacticalShort || clockShort ? 2u :
+@@ -2184,8 +2199,11 @@
+         if (chain) {
+             // Real LoadSavedGame: short 187, damaged decisions, then a clean legacy commit.
+             chainCurrent = iCase == 0;
+-            chainAbort = chainCurrent || ((chainFaults || prefixEffects) && (iCase == 1 || iCase == 3));
++            chainAbort = chainCurrent || ((chainFaults || prefixEffects || gateEffects) && (iCase == 1 || iCase == 3));
+             constexpr unsigned prefixDamage[] = {0, 2, 1, 4, 3, 0};
++#ifdef P710_RUST_SAVE
++            if (gateCaller) gateCallerStart(gateEffects ? prefixDamage[iCase] : 0, 14);
++#endif
+             if (prefixCaller) prefixCallerStart(prefixEffects ? prefixDamage[iCase] : 0);
+             constexpr unsigned faults[] = {0, 4, 3, 6, 5, 0};
+             chainCallerStart(chainFaults ? faults[iCase] : 0, chainCurrent);
+@@ -2336,7 +2354,12 @@
+             check(!p.buffer && p.frees == 1 && !p.backendOwned && p.world == unsigned(!chainAbort));
+             if (prefixCaller) check(bool(LastLoadAttemptPreservedCurrentState()) == chainAbort);
+ #ifdef P710_RUST_SAVE
+-            if (prefixCaller) {
++            if (gateCaller) {
++                check(gateCallerCount() == (gateEffects && iCase > 0 && iCase < 5 ? 6u : 5u));
++                check(prefixCallerCount() == (chainCurrent ? 6u : chainAbort ? 0u : 5u));
++                check(chainCallerCount() == (chainCurrent ? 2u : chainAbort ? 0u : 1u));
++                check(eventSpanCalls == unsigned(chainCurrent || !chainAbort));
++            } else if (prefixCaller) {
+                 check(prefixCallerCount() == (chainCurrent || (prefixEffects && !chainAbort && iCase < 5) ? 6u : 5u));
+                 check(chainCallerCount() == (chainCurrent ? 2u : chainAbort ? 0u : 1u));
+             } else check(chainCallerCount() == (chainCurrent || (chainFaults && iCase < 5) ? 2u : 1u));
+@@ -2415,7 +2438,8 @@
+     }
+     if (!allOK) return 1;
+     if (record) return 0;
+-    if (prefixCaller) std::puts("PASS: prefix caller preserves state, frees once and reaches chain");
++    if (gateCaller) std::puts("PASS: gate caller preserves state, frees once and reaches prefix");
++    else if (prefixCaller) std::puts("PASS: prefix caller preserves state, frees once and reaches chain");
+     else if (chain) std::puts("PASS: chain caller frees once, preserves state and reaches next commit");
+     else if (dispatch)
+         std::printf("input: %u capacity and %u length calls\n", totalCapacity, totalLength);

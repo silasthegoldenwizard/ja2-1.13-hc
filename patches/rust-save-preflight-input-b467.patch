@@ -1,0 +1,293 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -8819,6 +8819,9 @@
+ 	#endif
+ 
+ 	const UINT32 fileSize = FileGetSize(hFile);
++#ifdef P710_RUST_SAVE
++#include "SavePreflightInput.inc"
++#else
+ 	const UINT32 capacity = SaveInputCapacity(fileSize);
+ 	CHAR8* fileBuffer = capacity ? saveInput.Allocate(capacity) : nullptr;
+ 	if (!fileBuffer)
+@@ -8845,6 +8848,7 @@
+ 	gpLoadBufferStart = saveInput.Buffer();
+ 	giLoadBufferSize = length;
+ 	gfBufferLoadFailed = FALSE;
++#endif
+ 
+ 
+ #ifdef P710_RUST_SAVE
+diff --git a/Ja2/SavePreflightInput.inc b/Ja2/SavePreflightInput.inc
+new file mode 100644
+--- /dev/null
++++ b/Ja2/SavePreflightInput.inc
+@@ -0,0 +1,56 @@
++	// Included in LoadSavedGame. Retry only the pure decision, never an effect.
++	const auto inputStep = [](UINT32 previous, UINT32 value) -> UINT32 {
++		for (int attempt = 0; attempt < 2; ++attempt)
++		{
++			const UINT32 action = ja2_save_input_flow(previous, value);
++			if (ja2_save_input_flow_confirm(previous, value, action) == 1)
++				return action;
++		}
++		return 0;
++	};
++	CHAR8* fileBuffer = nullptr;
++	UINT32 capacity = 0;
++	INT32 length = -1;
++	UINT32 inputAction = inputStep(0, 0);
++	while (inputAction != 4)
++	{
++		switch (inputAction)
++		{
++			case 1:
++				capacity = SaveInputCapacity(fileSize);
++				inputAction = inputStep(1, capacity);
++				break;
++			case 2:
++				fileBuffer = saveInput.Allocate(capacity);
++				inputAction = inputStep(2, UINT32(fileBuffer != nullptr));
++				break;
++			case 3:
++			{
++				if (!fileBuffer || capacity <= fileSize)
++				{
++					inputAction = 0;
++					break;
++				}
++				UINT32 actual = 0;
++				const bool ok = FileRead(hFile, fileBuffer, fileSize, &actual) != FALSE;
++				length = SaveInputLength(fileSize, actual, ok);
++				inputAction = inputStep(3, UINT32(length));
++				break;
++			}
++			default:
++				saveInput.FreeBuffer();
++				saveInput.Close();
++				return FALSE;
++		}
++	}
++	if (UINT32(length) >= capacity || !fileBuffer)
++	{
++		saveInput.FreeBuffer();
++		saveInput.Close();
++		return FALSE;
++	}
++	fileBuffer[length] = 0;
++	saveInput.Close();
++	gpLoadBufferStart = saveInput.Buffer();
++	giLoadBufferSize = length;
++	gfBufferLoadFailed = FALSE;
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1310,6 +1310,7 @@
+   "LINKER:--wrap=_ZN7fileman11OpenBackendERKNS_11OpenRequestE"
+   "LINKER:--wrap=free"
+   "LINKER:--wrap=malloc")
++add_test(NAME save.input_flow_matrix COMMAND p710_native_save_input_tests --input-flow)
+ add_test(NAME save.header_flow_matrix COMMAND p710_native_save_input_tests --header-flow)
+ add_test(NAME save.gate_matrix COMMAND p710_native_save_input_tests --gate)
+ add_test(NAME save.prefix_matrix COMMAND p710_native_save_input_tests --prefix)
+@@ -1342,6 +1343,7 @@
+ add_test(NAME save.input_slot COMMAND p710_native_save_input_tests --invalid-slot)
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_save_input_tests p710_rust_save_header)
++  add_test(NAME save.input_flow_dispatch COMMAND p710_native_save_input_tests --input-flow-dispatch)
+   add_test(NAME save.header_flow_dispatch COMMAND p710_native_save_input_tests --header-flow-dispatch)
+   add_test(NAME save.gate_dispatch COMMAND p710_native_save_input_tests --gate-dispatch)
+   add_test(NAME save.prefix_dispatch COMMAND p710_native_save_input_tests --prefix-dispatch)
+@@ -1350,6 +1352,7 @@
+   add_test(NAME save.prefix_effects COMMAND p710_native_save_input_tests --prefix-effects)
+   add_test(NAME save.chain_effects COMMAND p710_native_save_input_tests --chain-effects)
+   target_link_options(p710_native_save_input_tests PRIVATE
++    "LINKER:--wrap=ja2_save_input_flow" "LINKER:--wrap=ja2_save_input_flow_confirm"
+     "LINKER:--wrap=ja2_save_header_flow" "LINKER:--wrap=ja2_save_header_flow_confirm"
+     "LINKER:--wrap=ja2_save_gate_step" "LINKER:--wrap=ja2_save_gate_step_confirm"
+     "LINKER:--wrap=ja2_save_prefix_step" "LINKER:--wrap=ja2_save_prefix_step_confirm"
+diff --git a/tests/native-core/native_save_input_tests.cpp b/tests/native-core/native_save_input_tests.cpp
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -318,15 +318,16 @@
+ } loadProbe{};
+ unsigned sourceCalls;
+ bool optionCommit, shortOptions, optionRetry, headerDispatch;
++bool inputMatrix, inputDispatch, inputRetry;
+ UINT32 optionVersion;
+ unsigned optionReads, optionConsumers;
+ GAME_OPTIONS expectedOptions{}, frontOptions{};
+ bool legacyOptions() { return optionCommit && optionVersion < 120; }
+ #ifdef P710_RUST_SAVE
+ void check(bool good) noexcept;
+-struct HeaderProbe {
++struct FlowProbe {
+     unsigned target, fault, calls, confirms, hits, previous, value, candidate;
+-} flow;
++} flow, input;
+ extern "C" uint32_t __real_ja2_save_header_flow(uint32_t, uint32_t);
+ extern "C" uint8_t __real_ja2_save_header_flow_confirm(uint32_t, uint32_t, uint32_t);
+ extern "C" uint32_t __wrap_ja2_save_header_flow(uint32_t previous, uint32_t value) {
+@@ -504,6 +505,40 @@
+     return gpLoadBufferStart == &sentinel && giLoadBufferSize == -217
+         && gfBufferLoadFailed == TRUE;
+ }
++#ifdef P710_RUST_SAVE
++extern "C" uint32_t __real_ja2_save_input_flow(uint32_t, uint32_t);
++extern "C" uint8_t __real_ja2_save_input_flow_confirm(uint32_t, uint32_t, uint32_t);
++extern "C" uint32_t __wrap_ja2_save_input_flow(uint32_t previous, uint32_t value) {
++    const auto action = __real_ja2_save_input_flow(previous, value);
++    if (!inputMatrix && !inputDispatch) return action;
++    check(p.active && p.sizeOK && p.backendOwned && untouched() && !p.world &&
++          input.calls == input.confirms && previous == input.calls - unsigned(input.hits != 0));
++    check(p.capacityCalls == unsigned(previous >= 1) && p.allocationSeen == (previous >= 2) &&
++          p.lengthCalls == unsigned(previous == 3) && p.readSeen == (previous == 3));
++    const unsigned expected = previous == 0 ? 0u : previous == 1 ? (p.logical <= INT32_MAX ? p.logical + 1 : 0u)
++        : previous == 2 ? unsigned(p.buffer != nullptr) : p.readOK && p.published == p.logical ? p.logical : UINT32_MAX;
++    check(value == expected && previous <= 3);
++    check(action == ((previous == 0 || (previous == 3 ? value != UINT32_MAX : value != 0)) ? previous + 1 : 0));
++    ++input.calls;
++    input.previous = previous;
++    input.value = value;
++    input.candidate = action;
++    if (previous == input.target && input.fault) {
++        ++input.hits;
++        if (input.fault == 2 || (input.fault == 1 && input.hits == 1))
++            input.candidate = action == 4 ? 1 : 4;
++    }
++    return input.candidate;
++}
++extern "C" uint8_t __wrap_ja2_save_input_flow_confirm(uint32_t previous, uint32_t value, uint32_t candidate) {
++    const auto ok = __real_ja2_save_input_flow_confirm(previous, value, candidate);
++    if (!inputMatrix && !inputDispatch) return ok;
++    check(p.active && p.backendOwned && untouched() && ++input.confirms == input.calls &&
++          previous == input.previous && value == input.value && candidate == input.candidate);
++    if (previous == input.target && (input.fault == 4 || (input.fault == 3 && input.hits == 1))) return 2;
++    return ok;
++}
++#endif
+ unsigned terminator() noexcept;
+ bool published() noexcept {
+     return gpLoadBufferStart == reinterpret_cast<char*>(p.buffer)
+@@ -2134,10 +2169,12 @@
+     const bool tacticalTeamReject = argc == 2 && !std::strcmp(argv[1], "--tactical-team-reject");
+     const bool tacticalShort = argc == 2 && !std::strcmp(argv[1], "--tactical-short");
+     const bool headerMatrix = argc == 2 && !std::strcmp(argv[1], "--header-flow");
+-#ifdef P710_RUST_SAVE
++    inputMatrix = argc == 2 && !std::strcmp(argv[1], "--input-flow");
++#ifdef P710_RUST_SAVE
++    inputDispatch = argc == 2 && !std::strcmp(argv[1], "--input-flow-dispatch");
+     headerDispatch = argc == 2 && !std::strcmp(argv[1], "--header-flow-dispatch");
+ #endif
+-    optionCommit = headerMatrix || headerDispatch || (argc == 2 && !std::strcmp(argv[1], "--option-commit"));
++    optionCommit = inputDispatch || headerMatrix || headerDispatch || (argc == 2 && !std::strcmp(argv[1], "--option-commit"));
+     const bool tacticalEntry = optionCommit || (argc == 2 && !std::strcmp(argv[1], "--tactical-entry"));
+     const bool clockShort = argc == 2 && !std::strcmp(argv[1], "--clock-short");
+ #ifdef P710_RUST_SAVE
+@@ -2157,7 +2194,7 @@
+         clockEntry;
+     semanticMutation = semanticEffects;
+     if (argc != 1 && !record && !dispatch && !effects && !preflight
+-        && !commit && !semantic && !semanticEffects && !tacticalSpan && !tacticalReject && !tacticalTeamReject &&
++        && !inputMatrix && !commit && !semantic && !semanticEffects && !tacticalSpan && !tacticalReject && !tacticalTeamReject &&
+         !tacticalShort && !tacticalEntry && !clockShort && !clockEntry &&
+         !invalidSlot && !slotMatrix && !headerReturns) return 2;
+ #ifndef P710_RUST_SAVE
+@@ -2222,6 +2259,7 @@
+     constexpr TeamFault teamCases[] = {TeamFault::EarlyOnce, TeamFault::EarlyPersistent, TeamFault::Follow,
+         TeamFault::LateOnce, TeamFault::LatePersistent, TeamFault::LateStatus, TeamFault::Clean};
+     const unsigned runs = chain ? (chainFaults || prefixEffects || gateEffects ? 6u : 2u) : teamEffects ? sizeof teamCases / sizeof *teamCases : sourceEffect ? prefixRuns : semanticEffects ? 4 * prefixRuns :
++        inputMatrix ? 2 * (sizeof cases / sizeof *cases) : inputDispatch ? 24u :
+         headerDispatch ? 30u : headerMatrix ? 6u : optionCommit ? 5u : fixedEffect ? 2 * prefixRuns : semantic
+         ? sizeof semanticScenarios / sizeof *semanticScenarios
+         : (eventCases ? (laptopEffect ? sizeof laptopFaults / sizeof *laptopFaults : laptopCases ? laptopAbsentCase + 1u : eventEffects ? 4 * prefixRuns : 3u) : tacticalShort || clockShort ? 2u :
+@@ -2229,6 +2267,9 @@
+             ? 1u
+             : (effects ? sizeof targets / sizeof *targets : sizeof cases / sizeof *cases)));
+     for (unsigned iCase = 0; iCase < runs; ++iCase) {
++#ifdef P710_RUST_SAVE
++        input = {};
++#endif
+         scenario = semantic || semanticEffects ? semanticScenarios[semanticEffects ? iCase / prefixRuns : iCase] :
+             (tacticalShort ? (iCase ? Scenario::TacticalShort110 : Scenario::TacticalShort109) :
+                 (clockShort ? (iCase ? Scenario::ClockShort110 : Scenario::ClockShort109) :
+@@ -2266,12 +2307,17 @@
+         }
+         if (optionCommit) {
+             constexpr UINT32 versions[] = {101, 102, 119, 120, 120, 101};
+-            optionVersion = headerDispatch ? (iCase >= 24 ? 119 : 120) : versions[iCase];
+-            optionRetry = headerDispatch ? iCase % 6 == 2 || iCase % 6 == 5 : iCase == 4;
+-            shortOptions = !headerDispatch && iCase == 3;
++            optionVersion = inputDispatch ? 120 : headerDispatch ? (iCase >= 24 ? 119 : 120) : versions[iCase];
++            optionRetry = headerDispatch ? iCase % 6 == 2 || iCase % 6 == 5 : !inputDispatch && iCase == 4;
++            shortOptions = !inputDispatch && !headerDispatch && iCase == 3;
+ #ifdef P710_RUST_SAVE
+             constexpr unsigned faults[] = {1, 2, 0, 3, 4, 0};
+             flow = {};
++            if (inputDispatch) {
++                input.target = iCase / 6;
++                input.fault = faults[iCase % 6];
++                inputRetry = !input.fault;
++            }
+             if (headerDispatch) {
+                 flow.target = iCase >= 24 ? 2 : iCase / 6;
+                 flow.fault = faults[iCase % 6];
+@@ -2299,7 +2345,7 @@
+         optionsPasses = scenario != Scenario::InvalidOptions;
+         const unsigned id = preflight || commit || semantic || semanticEffects || tacticalReject || tacticalTeamReject ||
+             tacticalShort || tacticalEntry || clockShort || clockEntry
+-                ? 7u : (headerReturns ? 2u : (effects ? targets[iCase] : iCase));
++                ? 7u : inputMatrix ? (iCase % 2 ? 7u : iCase / 2) : (headerReturns ? 2u : (effects ? targets[iCase] : iCase));
+         mutation = effects ? iCase + 1 : 0;
+         preflightCalls = 0;
+         messageCalls = 0;
+@@ -2339,6 +2385,10 @@
+                   && previous.uiSavedGameVersion == (sourceEffect ? 120u : 64u)
+                   && previous.fOptionsAvailable == !sourceEffect
+                   && (sourceEffect || previous.uiPreflightResult == UINT32_MAX));
++        } else if (inputRetry) {
++            const auto previous = LastLoadAttemptState();
++            check(gameStatePreserved() && untouched() && !is_networked && gbSaveGameArray[0] &&
++                  previous.fPreservedCurrentState && !previous.fHeaderAvailable && !previous.fOptionsAvailable);
+         } else if (optionRetry) {
+             // Do not reinitialise the engine between the failed read and its retry.
+             const auto previous = LastLoadAttemptState();
+@@ -2397,6 +2447,26 @@
+         p.active = false;
+         if (!shortOptions) is_networked = false;
+ #ifdef P710_RUST_SAVE
++        if (inputMatrix) {
++            check(input.calls == input.confirms && input.calls ==
++                  2 * unsigned(p.sizeOK) + unsigned(p.allocationSeen) + unsigned(p.countSeen));
++        }
++        if (inputDispatch) {
++            const bool stop = input.fault == 2 || input.fault == 4;
++            check(input.calls == input.confirms && input.calls ==
++                  (stop ? input.target + 2 : 4u + unsigned(input.fault != 0)));
++            if (stop) {
++                const auto attempt = LastLoadAttemptState();
++                check(!outcome && !result && !p.world && !flow.calls && !p.headerReached && !sourceCalls &&
++                      !p.buffer && !p.backendOwned && !p.depth && p.backendCloses == 1 && p.closeOK &&
++                      p.capacityCalls == unsigned(input.target >= 1) && p.allocations == unsigned(input.target >= 2) &&
++                      p.frees == p.allocations && p.readSeen == (input.target == 3) &&
++                      p.lengthCalls == unsigned(input.target == 3) && untouched() && gameStatePreserved() &&
++                      attempt.fPreservedCurrentState && !attempt.fHeaderAvailable && !attempt.fOptionsAvailable);
++                if (!p.ok) return 1;
++                continue;
++            }
++        }
+         if (optionCommit) {
+             const bool stop = flow.fault == 2 || flow.fault == 4;
+             check(flow.calls == flow.confirms && flow.calls ==
+@@ -2522,6 +2592,10 @@
+         std::printf("input: %u capacity and %u length calls\n", totalCapacity, totalLength);
+     else if (effects)
+         std::printf("input: %u rejected substitutions\n", runs);
++    else if (inputMatrix)
++        std::puts("PASS: input flow boundaries, exceptions and followups");
++    else if (inputDispatch)
++        std::puts("PASS: input flow retries, stops and clean followups");
+     else if (headerMatrix)
+         std::puts("PASS: header flow boundaries, short options and both commit modes");
+     else if (headerDispatch)

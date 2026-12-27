@@ -16,9 +16,9 @@ EXPECTED_BASE_FILE_COUNT = 1891
 EXPECTED_BASE_TREE_SHA256 = (
     "4988c3649d4fe9df692d875ed39ce16ae0386d527e18d792ae4239401b56e705"
 )
-EXPECTED_FILE_COUNT = 2046
+EXPECTED_FILE_COUNT = 2061
 EXPECTED_TREE_SHA256 = (
-    "014088facea89f8442cfbbf35ec4b5731b0dfcaa14eb6ef74b8a9fb72c738bb9"
+    "ea5d625689d3648cfe115d5368f4ac9bc22581c0192748f35aa20a44a2b6afa1"
 )
 SOURCE_PATHS = (
     "Editor",
@@ -1468,6 +1468,18 @@ PATCHES = (
     (ROOT / "patches/rust-save-reinforce-decisions-b467.patch", "285fac9aaae3270738eb4f9679ff97138c9130840302da80f5c871272a921548"),
     (ROOT / "patches/rust-save-world-entry-b467.patch", "eb03984d46cbf074c6ef67f0c9983ff3806e4a95c23bee4ff5b3aa6c90772ca9"),
     (ROOT / "patches/rust-save-pool-selection-b467.patch", "ce4dadb5f83696895c65898749a25ba5c739cfc841fde9cf723f52960e9a67b5"),
+    (ROOT / "patches/rust-save-preflight-chain-b467.patch", "02ddb969bd5016051f2cb40c0d2bb7ffa70927a296f3e89403e6da1c7b9428b0"),
+    (ROOT / "patches/rust-save-preflight-prefix-b467.patch", "06a9804e9c11830ec929c907588cdee76793f9f0422ee3e159ea1c027ea15f1b"),
+    (ROOT / "patches/rust-save-preflight-gate-b467.patch", "791e52390e8068b9c5ecfbe7a305773692b9d623b66b2307edcd2b25d91bed1f"),
+    (ROOT / "patches/rust-save-preflight-header-b467.patch", "367c4ea1793f9fa8fca721e2521e378296767b1198746d4e3455695d13f9eed6"),
+    (ROOT / "patches/rust-save-preflight-input-b467.patch", "812d84ac38b4c59d2389ca710a0210b8e82126d6eb0e7c50d32b332f28c1cbce"),
+    (ROOT / "patches/rust-save-preflight-slot-b467.patch", "6c8546d34c8a106aae8c5364aa0da7b87bdfcdb742ed3f778136719fc9fcf2aa"),
+    (ROOT / "patches/rust-save-preflight-handoff-b467.patch", "836ca580356a317f7fc638456c1c5fba1768ca857328feecee145efaf8b8782e"),
+    (ROOT / "patches/rust-save-pool-route-b467.patch", "5dc3e719266c5dc42fc84b93d0e2312f058458b55ee61bccffedf77e6a5b400c"),
+    (ROOT / "patches/rust-save-world-teardown-b467.patch", "a20c2cd608acadb9318e045433a6192c1da8f3cda7fed47116ad670d0b65f76d"),
+    (ROOT / "patches/rust-save-inventory-init-b467.patch", "82afbc0737b158a7b1b5fbe4de61c2fd46e3fdf45453133e778cec77d594822f"),
+    (ROOT / "patches/rust-save-tactical-clock-b467.patch", "68d507879c93d242f57be54d331ef65cbc5c42966a5e0ab186b6b0a56efbc4f8"),
+    (ROOT / "patches/rust-save-event-prefix-b467.patch", "b4aaf1b2310f42277dea31924c643a9db3aa0dca61c1a707e49a15b4d5be8830"),
 )
 
 

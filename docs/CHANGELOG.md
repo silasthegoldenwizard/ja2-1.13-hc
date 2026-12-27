@@ -1,10 +1,24 @@
 # What’s new in Hades Core?
 
+## Patch 402
+
+**December 27, 2026** · [Build instructions](STATUS.md#build-the-game) · [Test results](RUST-PORT.md#what-the-tests-established)
+
+Since Alpha.5, 60 integration patches have moved more save checks and
+loading decisions into Rust. Before clearing the current world, the loader
+now prepares the steps for inventory panels, tactical status, the clock,
+strategic events, laptop data and mercenary profiles. C++ still reads the
+records and applies the changes.
+
+Keep backups of your saves and their `.IPQ` files. They are still written
+separately. A late load failure can still change the running game. Restart
+before loading a backup.
+
 ## Patch 390
 
 **December 27, 2026** · [Build instructions](STATUS.md#build-the-game) · [Test results](RUST-PORT.md#what-the-tests-established)
 
-The latest development snapshot contains 390 integration patches and
+This development snapshot contains 390 integration patches and
 2,046 reconstructed output files. It broadens the Rust integration while
 C++ and Rust continue to run alongside each other.
 

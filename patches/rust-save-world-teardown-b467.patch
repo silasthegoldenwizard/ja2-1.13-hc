@@ -1,0 +1,226 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -8907,6 +8907,9 @@
+ 
+ #include "SavePreflightHandoff.inc"
+ 
++#ifdef P710_RUST_SAVE
++#include "SaveWorldTeardown.inc"
++#else
+ 	gLastLoadAttempt.fPreservedCurrentState = FALSE;
+ 
+ 	TrashAllSoldiers( );
+@@ -8973,6 +8976,7 @@
+ 
+ 	// ATE; Added to empry dialogue q
+ 	EmptyDialogueQueue( );
++#endif
+ 
+ #if LOADSAVEGAME_LOGTIME
+ 	TimingLogWrite("Load ");
+diff --git a/Ja2/SaveWorldTeardown.inc b/Ja2/SaveWorldTeardown.inc
+new file mode 100644
+--- /dev/null
++++ b/Ja2/SaveWorldTeardown.inc
+@@ -0,0 +1,52 @@
++    {
++        // Confirm all sixteen nibbles before changing the preservation flag.
++        // Only scalar copies cross the ABI. No retry of native effects.
++        uint64_t plan = 0;
++        bool confirmed = false;
++        for (unsigned attempt = 0; attempt < 2 && !confirmed; ++attempt) {
++            plan = ja2_save_teardown_plan();
++            confirmed = ja2_save_teardown_plan_confirm(plan) == 1;
++        }
++        if (!confirmed) {
++            saveInput.FreeBuffer();
++            return FALSE;
++        }
++
++        gLastLoadAttempt.fPreservedCurrentState = FALSE;
++        for (unsigned i = 0; i < 16; ++i, plan >>= 4) {
++            switch (plan & 15) {
++            case 0: gpCustomizableTimerCallback = NULL; break;
++            case 1:
++                SetClockSpeedPercent(gGameExternalOptions.fClockSpeedPercent);
++#ifdef JA2BETAVERSION
++                InitShutDownMapTempFileTest(TRUE, "LoadMapTempFile", ubSavedGameID);
++#endif
++                break;
++            case 2: SetFastForwardMode(FALSE); break;
++            case 3: EmptyDialogueQueue(); break;
++            case 4:
++                EmptyDialogueQueue();
++#ifdef JA2UB
++                if (gGameUBOptions.JerryQuotes == TRUE)
++                    HandleJerryMiloQuotes(TRUE);
++#endif
++                break;
++            case 5: FreeGlobalMessageList(); break;
++            case 6: InitTacticalSave(TRUE); break;
++            case 7: gTacticalStatus.uiFlags |= LOADING_SAVED_GAME; break;
++            case 8: gfDontStartTransitionFromLaptop = TRUE; break;
++            case 9:
++                gubSaveGameLoc = ubSavedGameID;
++#ifdef JA2BETAVERSION
++                InitLoadGameFilePosition();
++#endif
++                break;
++            case 10: ShutdownNPCQuotes(); break;
++            case 11: ShutdownStrategicLayer(); break;
++            case 12: StopAnyCurrentlyTalkingSpeech(); break;
++            case 13: TrashAllSoldiers(); break;
++            case 14: TrashWorld(); break;
++            case 15: ZeroAnimSurfaceCounts(); break;
++            }
++        }
++    }
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1352,6 +1352,7 @@
+   add_test(NAME save.chain_dispatch COMMAND p710_native_save_input_tests --chain-dispatch)
+   add_test(NAME save.gate_effects COMMAND p710_native_save_input_tests --gate-effects)
+   add_test(NAME save.prefix_effects COMMAND p710_native_save_input_tests --prefix-effects)
++  add_test(NAME save.teardown_effects COMMAND p710_native_save_input_tests --teardown-effects)
+   add_test(NAME save.pool_route_effects COMMAND p710_native_save_input_tests --pool-route-effects)
+   add_test(NAME save.handoff_effects COMMAND p710_native_save_input_tests --handoff-effects)
+   add_test(NAME save.chain_effects COMMAND p710_native_save_input_tests --chain-effects)
+@@ -1360,6 +1361,7 @@
+     "LINKER:--wrap=ja2_save_header_flow" "LINKER:--wrap=ja2_save_header_flow_confirm"
+     "LINKER:--wrap=ja2_save_gate_step" "LINKER:--wrap=ja2_save_gate_step_confirm"
+     "LINKER:--wrap=ja2_save_prefix_step" "LINKER:--wrap=ja2_save_prefix_step_confirm"
++    "LINKER:--wrap=ja2_save_teardown_plan" "LINKER:--wrap=ja2_save_teardown_plan_confirm"
+     "LINKER:--wrap=ja2_save_pool_route" "LINKER:--wrap=ja2_save_pool_route_confirm"
+     "LINKER:--wrap=ja2_save_handoff_step" "LINKER:--wrap=ja2_save_handoff_step_confirm"
+     "LINKER:--wrap=ja2_save_chain_step" "LINKER:--wrap=ja2_save_chain_step_confirm")
+diff --git a/tests/native-core/native_save_input_tests.cpp b/tests/native-core/native_save_input_tests.cpp
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -576,6 +576,10 @@
+     check(tacticalCalls == 1);
+     check(++p.world == event);
+     mark(event);
++    check(!LastLoadAttemptPreservedCurrentState());
++    if (event <= 7) check(gameStatePreserved());
++    else check(gfDontStartTransitionFromLaptop == TRUE && gpCustomizableTimerCallback == nullptr &&
++               gubSaveGameLoc == 0 && gTacticalStatus.uiFlags == (tacticalSentinel | LOADING_SAVED_GAME));
+     if ((scenario == Scenario::Commit || scenario == Scenario::OldCommit ||
+          scenario == Scenario::TacticalEntry || scenario == Scenario::ClockEntry) && event == 1) {
+         check(LastLoadAttemptPreservedCurrentState() == FALSE);
+@@ -1331,6 +1335,22 @@
+ }
+ 
+ #ifdef P710_RUST_SAVE
++static unsigned planFault, plans, confirmations;
++extern "C" decltype(ja2_save_teardown_plan) __real_ja2_save_teardown_plan;
++extern "C" decltype(ja2_save_teardown_plan_confirm) __real_ja2_save_teardown_plan_confirm;
++extern "C" uint64_t __wrap_ja2_save_teardown_plan() {
++    check(p.active && !p.world && poolSteps && LastLoadAttemptPreservedCurrentState());
++    check(plans == confirmations);
++    ++plans;
++    const auto plan = __real_ja2_save_teardown_plan();
++    return planFault == 2 || (planFault == 1 && plans == 1) ? plan ^ (uint64_t{1} << 63) : plan;
++}
++extern "C" uint8_t __wrap_ja2_save_teardown_plan_confirm(uint64_t candidate) {
++    check(p.active && !p.world && LastLoadAttemptPreservedCurrentState());
++    check(plans == ++confirmations);
++    const auto status = __real_ja2_save_teardown_plan_confirm(candidate);
++    return planFault == 4 || (planFault == 3 && confirmations == 1) ? 2 : status;
++}
+ extern "C" decltype(ja2_save_pool_step) __real_ja2_save_pool_step;
+ extern "C" UINT8 __wrap_ja2_save_pool_step(UINT8 field, UINT32 value) {
+     check(p.active && !p.world && LastLoadAttemptPreservedCurrentState() && field == poolSteps);
+@@ -1351,9 +1371,10 @@
+ extern "C" void __wrap__Z18SetFastForwardModeh(BOOLEAN enabled) {
+     if (p.active) check(enabled == FALSE);
+     world(6);
++    if (p.active) gGameExternalOptions.fClockSpeedPercent = 72.25f;
+ }
+ extern "C" void __wrap__Z20SetClockSpeedPercentf(FLOAT percent) {
+-    if (p.active) check(percent == 81.5f);
++    if (p.active) check(percent == 72.25f);
+     world(7);
+ }
+ extern "C" void __wrap__Z10TrashWorldv() { world(8); }
+@@ -2144,6 +2165,7 @@
+     if (argc == 2 && !std::strcmp(argv[1], "--gate")) return gateMatrix(false);
+     bool gateEffects = false;
+     bool prefixEffects = false;
++    bool teardownEffects = false;
+     bool poolRouteEffects = false;
+     bool handoffEffects = false;
+     bool chainFaults = false;
+@@ -2153,13 +2175,14 @@
+     if (argc == 2 && !std::strcmp(argv[1], "--gate-dispatch")) return gateMatrix(true);
+     gateEffects = argc == 2 && !std::strcmp(argv[1], "--gate-effects");
+     prefixEffects = argc == 2 && !std::strcmp(argv[1], "--prefix-effects");
++    teardownEffects = argc == 2 && !std::strcmp(argv[1], "--teardown-effects");
+     poolRouteEffects = argc == 2 && !std::strcmp(argv[1], "--pool-route-effects");
+     handoffEffects = argc == 2 && !std::strcmp(argv[1], "--handoff-effects");
+     chainFaults = argc == 2 && !std::strcmp(argv[1], "--chain-effects");
+ #endif
+     gateCaller = gateEffects || (argc == 2 && !std::strcmp(argv[1], "--gate-caller"));
+     const bool prefixCaller = gateCaller || prefixEffects || (argc == 2 && !std::strcmp(argv[1], "--prefix-caller"));
+-    const bool chain = poolRouteEffects || handoffEffects || prefixCaller || chainFaults || (argc == 2 && !std::strcmp(argv[1], "--chain-caller"));
++    const bool chain = teardownEffects || poolRouteEffects || handoffEffects || prefixCaller || chainFaults || (argc == 2 && !std::strcmp(argv[1], "--chain-caller"));
+ #ifdef P710_RUST_SAVE
+     if (argc == 2 && !std::strcmp(argv[1], "--route-effects")) {
+         try { return routeEffects(); }
+@@ -2291,7 +2314,7 @@
+     };
+     constexpr TeamFault teamCases[] = {TeamFault::EarlyOnce, TeamFault::EarlyPersistent, TeamFault::Follow,
+         TeamFault::LateOnce, TeamFault::LatePersistent, TeamFault::LateStatus, TeamFault::Clean};
+-    const unsigned runs = chain ? (handoffEffects ? 14u : poolRouteEffects || chainFaults || prefixEffects || gateEffects ? 6u : 2u) : teamEffects ? sizeof teamCases / sizeof *teamCases : sourceEffect ? prefixRuns : semanticEffects ? 4 * prefixRuns :
++    const unsigned runs = chain ? (handoffEffects ? 14u : teardownEffects || poolRouteEffects || chainFaults || prefixEffects || gateEffects ? 6u : 2u) : teamEffects ? sizeof teamCases / sizeof *teamCases : sourceEffect ? prefixRuns : semanticEffects ? 4 * prefixRuns :
+         inputMatrix ? 2 * (sizeof cases / sizeof *cases) : inputDispatch ? 24u :
+         headerDispatch ? 30u : headerMatrix ? 6u : optionCommit ? 5u : fixedEffect ? 2 * prefixRuns : semantic
+         ? sizeof semanticScenarios / sizeof *semanticScenarios
+@@ -2326,8 +2349,10 @@
+             }
+             constexpr unsigned prefixDamage[] = {0, 2, 1, 4, 3, 0};
+ #ifdef P710_RUST_SAVE
+-            if (poolRouteEffects) {
+-                routeCallerStart(prefixDamage[iCase]);
++            if (poolRouteEffects || teardownEffects) {
++                plans = confirmations = 0;
++                planFault = teardownEffects ? prefixDamage[iCase] : 0;
++                routeCallerStart(poolRouteEffects ? prefixDamage[iCase] : 0);
+                 handoffCallerStart(0, 0);
+                 chainAbort = chainCurrent || iCase == 1 || iCase == 3;
+             }
+@@ -2546,10 +2571,12 @@
+         }
+         if (chain) {
+             check(!p.buffer && p.frees == 1 && !p.backendOwned && p.world == unsigned(!chainAbort));
+-            if (prefixCaller || handoffEffects || poolRouteEffects) check(bool(LastLoadAttemptPreservedCurrentState()) == chainAbort);
+-#ifdef P710_RUST_SAVE
+-            if (poolRouteEffects) {
+-                check(routeCallerCount() == (chainCurrent ? 0u : iCase == 5 ? 1u : 2u));
++            if (prefixCaller || handoffEffects || teardownEffects || poolRouteEffects) check(bool(LastLoadAttemptPreservedCurrentState()) == chainAbort);
++#ifdef P710_RUST_SAVE
++            if (poolRouteEffects || teardownEffects) {
++                check(routeCallerCount() == (chainCurrent ? 0u : !poolRouteEffects || iCase == 5 ? 1u : 2u));
++                check(plans == confirmations);
++                check(plans == (teardownEffects && planFault ? 2u : unsigned(!chainAbort)));
+                 check(handoffCallerCount() == (chainCurrent ? 2u : 3u));
+                 check(chainCallerCount() == (chainCurrent ? 2u : 1u));
+                 check(poolSteps == unsigned(!chainCurrent));
+@@ -2566,7 +2593,7 @@
+                 check(prefixCallerCount() == (chainCurrent || (prefixEffects && !chainAbort && iCase < 5) ? 6u : 5u));
+                 check(chainCallerCount() == (chainCurrent ? 2u : chainAbort ? 0u : 1u));
+             } else check(chainCallerCount() == (chainCurrent || (chainFaults && iCase < 5) ? 2u : 1u));
+-            if (!poolRouteEffects && !handoffEffects) check((poolSteps == 0) == chainAbort);
++            if (!teardownEffects && !poolRouteEffects && !handoffEffects) check((poolSteps == 0) == chainAbort);
+ #endif
+         }
+         check(entryPhase == (eventRead ? 2u : 0u));
+@@ -2643,6 +2670,7 @@
+     if (record) return 0;
+     if (gateCaller) std::puts("PASS: gate caller preserves state, frees once and reaches prefix");
+     else if (prefixCaller) std::puts("PASS: prefix caller preserves state, frees once and reaches chain");
++    else if (teardownEffects) std::puts("PASS: teardown confirmed before first effect, bounded retry and clean followup");
+     else if (poolRouteEffects) std::puts("PASS: pool route confirmed before teardown, single selection and clean followup");
+     else if (handoffEffects) std::puts("PASS: handoff caller preserves state, frees once and reaches teardown");
+     else if (chain) std::puts("PASS: chain caller frees once, preserves state and reaches next commit");

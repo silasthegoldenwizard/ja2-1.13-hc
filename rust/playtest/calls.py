@@ -26,6 +26,8 @@ XML_FIELDS = {XML_TABLE: ("absender", "verlauf", "abgelehnt"),
               XML_RECORD: ("ereignisse", "hinweise", "archiv", "stimmen", "ereignisse_geloescht",
                            "hinweise_geloescht", "ereignis_zu_lang", "hinweis_zu_lang", "unerwartet")}
 ACTION_FIELDS = {
+    "ja2_save_pool_route": ("ungueltig", "datei", "snapshot"),
+    "ja2_save_handoff_step": ("abbruch", "kette", "ipq", "freigabe"),
     "ja2_save_scan": ("liste", "existenz"),
     "ja2_audio_slots": ("platz", "grenze", "ein", "aus"),
     "ja2_audio_emitter": ("anlage", "pause", "kachel", "start", "pruefung", "mischen"),
@@ -1790,6 +1792,62 @@ def status_test(name):
         return ("[&] { int n = 0; for (const auto& row : offers.rows) "
                 "n += row[0] && (row[1] == 1 || row[2] == 1); "
                 "return savedTables == 256 || observed != (day < 30 ? 255 : n ? n-1 : 0); }()")
+    if name == "ja2_save_input_flow":
+        return ("inputFlowInvalid || (previous == 0 ? (value || observed != 1) : "
+                "previous == 1 ? (!value || value > 0x80000000u || observed != 2) : "
+                "previous == 2 ? (value != 1 || observed != 3) : "
+                "previous != 3 || value != inputFlowCapacity - 1 || observed != 4)")
+    if name == "ja2_save_input_flow_confirm":
+        return "inputFlowInvalid || observed != 1"
+    if name == "ja2_save_header_flow":
+        return ("headerFlowInvalid || (previous == 0 ? (value || observed != 1) : "
+                "previous == 1 ? (value != 1 || observed != 2) : "
+                "previous == 2 ? (value != 2 || observed != 3) : "
+                "previous != 3 || value != 1 || observed != 5)")
+    if name == "ja2_save_header_flow_confirm":
+        return "headerFlowInvalid || observed != 1"
+    if name == "ja2_save_gate_step":
+        return ("gateInvalid || (previous == 0 ? (value > 255 || observed != (value == 1 ? 10u : 11u)) : "
+                "previous == 10 || previous == 11 ? (value || observed != 12) : "
+                "previous == 12 || previous == 13 ? (value != 1 || observed != previous + 1) : "
+                "previous != 14 || value || observed != 15)")
+    if name == "ja2_save_gate_step_confirm":
+        return "gateInvalid || observed != 1"
+    if name == "ja2_save_prefix_step":
+        return "prefixInvalid || version != 187 || accepted != 1 || previous > 5 || observed != previous + 1"
+    if name == "ja2_save_prefix_step_confirm":
+        return "prefixInvalid || version != 187 || accepted != 1 || candidate != previous + 1 || observed != 1"
+    if name == "ja2_save_chain_step":
+        return "chainInvalid || version != 187 || accepted != 1 || previous > 20 || observed != previous + 1"
+    if name == "ja2_save_chain_step_confirm":
+        return "chainInvalid || version != 187 || accepted != 1 || candidate != previous + 1 || observed != 1"
+    if name == "ja2_save_handoff_step":
+        return ("handoffInvalid || initial > total || previous > 2 || accepted > 1 || "
+                "(!accepted && previous != 2) || observed != (accepted ? previous + 1 : 0)")
+    if name == "ja2_save_handoff_step_confirm":
+        return "handoffInvalid || observed != 1"
+    if name == "ja2_save_event_prefix_plan":
+        return ("eventPlanInvalid || [&]{ constexpr uint8_t expected[] = {"
+                "4,14,21,2,3,7,22,1,9,5,11,13,22,15,10,19,18,22,0,20,16,8,6,12,17}; "
+                "return std::memcmp(observed.next, expected, sizeof expected); }()")
+    if name == "ja2_save_event_prefix_plan_confirm":
+        return "eventPlanInvalid || observed != 1"
+    if name == "ja2_save_tactical_clock_plan":
+        return "clockPlanInvalid || observed != 0xd3a6cdb98105d427ULL"
+    if name == "ja2_save_tactical_clock_plan_confirm":
+        return "clockPlanInvalid || observed != 1"
+    if name == "ja2_save_inventory_init_plan":
+        return "initInvalid || observed != 0x37514862u"
+    if name == "ja2_save_inventory_init_plan_confirm":
+        return "initInvalid || observed != 1"
+    if name == "ja2_save_teardown_plan":
+        return "teardownInvalid || observed != 0x365be790812afc4dULL"
+    if name == "ja2_save_teardown_plan_confirm":
+        return "teardownInvalid || observed != 1"
+    if name == "ja2_save_pool_route":
+        return "routeInvalid || selected > 1 || observed != selected + 1"
+    if name == "ja2_save_pool_route_confirm":
+        return "routeInvalid || observed != 1"
     if name == "ja2_save_pool_step":
         return ("poolInvalid || field > 3 || observed != "
                 "(field == 0 ? value == 187 : field == 1 ? value == 0 : value != 0)")
@@ -2208,6 +2266,9 @@ def status_test(name):
     if name == "ja2_save_completion":
         return ("observed.highlight != (id == 248 ? (last ? 7 : 6) : id < 0 || id == 247 ? -1 : id) || "
                 "observed.message != (id == 248 ? 0u : !id ? 1u : 2u)")
+    if name == "ja2_save_load_slot_confirm":
+        return ("observed != uint8_t(candidate == uint32_t(id) && "
+                "(id == 248 || (id >= 0 && id < 248 && occupied)))")
     if name == "ja2_save_load_slot":
         return ("observed != (id == 248 || (id >= 0 && id < 248 && occupied) "
                 "? uint32_t(id) : UINT32_MAX)")
@@ -2730,6 +2791,38 @@ def source(headers, names, *, subset=False, imp_page=False, test_version=False):
         lines.append("static std::atomic<unsigned long long> wrapModes[3]{};")
     if "ja2_audio_button" in names:
         lines.append('#include "button_audio_calls.h"')
+    if {"ja2_save_input_flow", "ja2_save_input_flow_confirm"} & names:
+        lines += ["thread_local unsigned inputFlowPrevious{}, inputFlowCapacity{}, inputFlowValue{}, inputFlowCandidate{};",
+                  "thread_local bool inputFlowPending{}, inputFlowInvalid{};"]
+    if {"ja2_save_header_flow", "ja2_save_header_flow_confirm"} & names:
+        lines += ["thread_local unsigned headerFlowPrevious{}, headerFlowValue{}, headerFlowCandidate{};",
+                  "thread_local bool headerFlowPending{}, headerFlowInvalid{};"]
+    if "ja2_save_gate_step" in names or "ja2_save_gate_step_confirm" in names:
+        lines += ["thread_local unsigned gatePrevious{}, gateValue{}, gateCandidate{};",
+                  "thread_local bool gatePending{}, gateInvalid{};"]
+    if "ja2_save_prefix_step" in names or "ja2_save_prefix_step_confirm" in names:
+        lines += ["thread_local unsigned prefixPrevious{};", "thread_local bool prefixPending{}, prefixInvalid{};"]
+    if "ja2_save_chain_step" in names or "ja2_save_chain_step_confirm" in names:
+        lines += ["thread_local unsigned chainPrevious{};", "thread_local bool chainPending{}, chainInvalid{};"]
+    if "ja2_save_handoff_step" in names or "ja2_save_handoff_step_confirm" in names:
+        lines += ["thread_local uint64_t handoffTotal{}, handoffInitial{};",
+                  "thread_local unsigned handoffPrevious{}, handoffAccepted{}, handoffCandidate{};",
+                  "thread_local bool handoffPending{}, handoffInvalid{};"]
+    if {"ja2_save_event_prefix_plan", "ja2_save_event_prefix_plan_confirm"} & names:
+        lines += ["thread_local Ja2EventPrefixPlan eventCandidate{};",
+                  "thread_local bool eventPlanPending{}, eventPlanInvalid{}, eventPlanConfirmed{};"]
+    if {"ja2_save_tactical_clock_plan", "ja2_save_tactical_clock_plan_confirm"} & names:
+        lines += ["thread_local uint64_t clockCandidate{};",
+                  "thread_local bool clockPending{}, clockPlanInvalid{}, clockConfirmed{};"]
+    if {"ja2_save_inventory_init_plan", "ja2_save_inventory_init_plan_confirm"} & names:
+        lines += ["thread_local uint32_t initCandidate{};",
+                  "thread_local bool initPending{}, initInvalid{}, initConfirmed{};"]
+    if {"ja2_save_teardown_plan", "ja2_save_teardown_plan_confirm"} & names:
+        lines += ["thread_local uint64_t teardownCandidate{};",
+                  "thread_local bool teardownPending{}, teardownInvalid{}, teardownReady{};"]
+    if "ja2_save_pool_route" in names or "ja2_save_pool_route_confirm" in names:
+        lines += ["thread_local unsigned routeSelected{}, routeCandidate{}, routeBound{};",
+                  "thread_local bool routePending{}, routeInvalid{};"]
     if "ja2_save_pool_step" in names or "ja2_save_pool_step_confirm" in names:
         lines += ["thread_local unsigned poolField{}, poolValue{}, poolCandidate{};",
                   "thread_local bool poolPending{}, poolInvalid{};",
@@ -2914,6 +3007,107 @@ def source(headers, names, *, subset=False, imp_page=False, test_version=False):
               if name == "ja2_save_final_action_confirm" else []),
             *postload_steps(name),
             *resume_steps(name, test_version),
+            *(["    if (inputFlowPending || previous != inputFlowPrevious) inputFlowInvalid = true;",
+               "    if (previous == 1) inputFlowCapacity = value;",
+               "    inputFlowPending = true; inputFlowValue = value; inputFlowCandidate = observed;"]
+              if name == "ja2_save_input_flow" else []),
+            *(["    if (!inputFlowPending || previous != inputFlowPrevious || value != inputFlowValue || candidate != inputFlowCandidate) inputFlowInvalid = true;",
+               "    inputFlowPending = false;",
+               "    inputFlowPrevious = observed == 1 && candidate >= 1 && candidate <= 3 ? candidate : 0;"]
+              if name == "ja2_save_input_flow_confirm" else []),
+            *(["    if (headerFlowPending || previous != headerFlowPrevious) headerFlowInvalid = true;",
+               "    headerFlowPending = true; headerFlowValue = value; headerFlowCandidate = observed;"]
+              if name == "ja2_save_header_flow" else []),
+            *(["    if (!headerFlowPending || previous != headerFlowPrevious || value != headerFlowValue || candidate != headerFlowCandidate) headerFlowInvalid = true;",
+               "    headerFlowPending = false;",
+               "    headerFlowPrevious = observed == 1 && candidate >= 1 && candidate <= 3 ? candidate : 0;"]
+              if name == "ja2_save_header_flow_confirm" else []),
+            *(["    if (gatePending || previous != gatePrevious) gateInvalid = true;",
+               "    gatePending = true; gateValue = value; gateCandidate = observed;"]
+              if name == "ja2_save_gate_step" else []),
+            *(["    if (!gatePending || previous != gatePrevious || value != gateValue || candidate != gateCandidate) gateInvalid = true;",
+               "    gatePending = false;",
+               "    gatePrevious = observed == 1 && candidate >= 10 && candidate <= 14 ? candidate : 0;"]
+              if name == "ja2_save_gate_step_confirm" else []),
+            *(["    if (prefixPending || previous != prefixPrevious) prefixInvalid = true;",
+               "    prefixPending = true;"] if name == "ja2_save_prefix_step" else []),
+            *(["    if (!prefixPending || previous != prefixPrevious) prefixInvalid = true;",
+               "    prefixPending = false; prefixPrevious = previous == 5 ? 0 : previous + 1;"]
+              if name == "ja2_save_prefix_step_confirm" else []),
+            *(["    if (chainPending || previous != chainPrevious) chainInvalid = true;",
+               "    chainPending = true;"] if name == "ja2_save_chain_step" else []),
+            *(["    if (!chainPending || previous != chainPrevious) chainInvalid = true;",
+               "    chainPending = false; chainPrevious = previous == 20 ? 0 : previous + 1;"]
+              if name == "ja2_save_chain_step_confirm" else []),
+            *(["    if (!previous) { handoffTotal = total; handoffInitial = initial; }",
+               "    if (handoffPending || previous != handoffPrevious || total != handoffTotal || initial != handoffInitial) handoffInvalid = true;",
+               "    handoffPending = true; handoffAccepted = accepted; handoffCandidate = observed;"]
+              if name == "ja2_save_handoff_step" else []),
+            *(["    if (!handoffPending || previous != handoffPrevious || total != handoffTotal || initial != handoffInitial ||",
+               "        accepted != handoffAccepted || candidate != handoffCandidate) handoffInvalid = true;",
+               "    handoffPending = false;",
+               "    handoffPrevious = observed == 1 && (candidate == 1 || candidate == 2) ? candidate : 0;"]
+              if name == "ja2_save_handoff_step_confirm" else []),
+            *(["    if (teardownReady || teardownPending) teardownInvalid = true;",
+               "    teardownReady = observed == 1 && candidate == 3;"]
+              if name == "ja2_save_handoff_step_confirm" and "ja2_save_teardown_plan" in names else []),
+            *(["    if (!teardownReady) initInvalid = true;"]
+              if name == "ja2_save_inventory_init_plan" and
+              {"ja2_save_teardown_plan", "ja2_save_handoff_step_confirm"} <= names else []),
+            *(["    if (initPending || initConfirmed) initInvalid = true;",
+               "    initPending = true; initCandidate = observed;"]
+              if name == "ja2_save_inventory_init_plan" else []),
+            *(["    if (!initPending || candidate != initCandidate) initInvalid = true;",
+               "    initPending = false; initConfirmed = observed == 1;"]
+              if name == "ja2_save_inventory_init_plan_confirm" else []),
+            *(["    if (!initConfirmed || initPending) clockPlanInvalid = true;"]
+              if name == "ja2_save_tactical_clock_plan" and "ja2_save_inventory_init_plan" in names else []),
+            *(["    if (clockPending || clockConfirmed) clockPlanInvalid = true;",
+               "    clockPending = true; clockCandidate = observed;"]
+              if name == "ja2_save_tactical_clock_plan" else []),
+            *(["    if (!clockPending || candidate != clockCandidate) clockPlanInvalid = true;",
+               "    clockPending = false; clockConfirmed = observed == 1;"]
+              if name == "ja2_save_tactical_clock_plan_confirm" else []),
+            *(["    if (!clockConfirmed || clockPending) eventPlanInvalid = true;"]
+              if name == "ja2_save_event_prefix_plan" and "ja2_save_tactical_clock_plan" in names else []),
+            *(["    if (eventPlanPending || eventPlanConfirmed) eventPlanInvalid = true;",
+               "    eventPlanPending = true; eventCandidate = observed;"]
+              if name == "ja2_save_event_prefix_plan" else []),
+            *(["    if (!eventPlanPending || std::memcmp(candidate.next, eventCandidate.next, 25)) eventPlanInvalid = true;",
+               "    eventPlanPending = false; eventPlanConfirmed = observed == 1;"]
+              if name == "ja2_save_event_prefix_plan_confirm" else []),
+            *(["    if (!eventPlanConfirmed || eventPlanPending) teardownInvalid = true;",
+               "    eventPlanConfirmed = false;"]
+              if name == "ja2_save_teardown_plan" and "ja2_save_event_prefix_plan" in names else []),
+            *(["    if (!clockConfirmed || clockPending) teardownInvalid = true;",
+               "    clockConfirmed = false;"]
+              if name == "ja2_save_teardown_plan" and "ja2_save_tactical_clock_plan" in names else []),
+            *(["    if (!initConfirmed || initPending) teardownInvalid = true;",
+               "    initConfirmed = false;"]
+              if name == "ja2_save_teardown_plan" and "ja2_save_inventory_init_plan" in names else []),
+            *(["    if (!teardownReady) teardownInvalid = true;", "    teardownReady = false;"]
+              if name == "ja2_save_teardown_plan" and "ja2_save_handoff_step_confirm" in names else []),
+            *(["    if (teardownPending) teardownInvalid = true;",
+               "    teardownPending = true; teardownCandidate = observed;"]
+              if name == "ja2_save_teardown_plan" else []),
+            *(["    if (!teardownPending || candidate != teardownCandidate) teardownInvalid = true;",
+               "    teardownPending = false;"]
+              if name == "ja2_save_teardown_plan_confirm" else []),
+            *(["    if (!previous) routeBound = 0;",
+               "    if (previous == 2 && (routePending || bool(accepted) != bool(routeBound))) handoffInvalid = true;"]
+              if name == "ja2_save_handoff_step" and "ja2_save_pool_route" in names else []),
+            *(["    if (handoffPending || handoffPrevious != 2 || routeBound) routeInvalid = true;"]
+              if name == "ja2_save_pool_route" and "ja2_save_handoff_step" in names else []),
+            *(["    if (routePending) routeInvalid = true;",
+               "    routePending = true; routeSelected = selected; routeCandidate = observed;"]
+              if name == "ja2_save_pool_route" else []),
+            *(["    if (!routePending || selected != routeSelected || candidate != routeCandidate) routeInvalid = true;",
+               "    routePending = false; routeBound = observed == 1 ? candidate : 0;"]
+              if name == "ja2_save_pool_route_confirm" else []),
+            *(["    if (routeBound != 1) ++other_ja2_save_late_pool;",
+               "    routeBound = 0;"] if late_pool and "ja2_save_pool_route" in names else []),
+            *(["    if (routeBound != 2) ++other_ja2_save_held_pool;",
+               "    routeBound = 0;"] if holding_pool and "ja2_save_pool_route" in names else []),
             *(["    if (poolPending || field != poolField) poolInvalid = true;",
                "    poolPending = true; poolValue = value; poolCandidate = observed;",
                "    if (field == 0) ++poolStarts;"] if name == "ja2_save_pool_step" else []),
@@ -2974,7 +3168,8 @@ def source(headers, names, *, subset=False, imp_page=False, test_version=False):
             f"    {position}calls_{name}.fetch_add(1, std::memory_order_relaxed);",
         ]
         if name in ACTION_FIELDS:
-            index = {"ja2_save_scan": "mode", "ja2_platform_step": "previous",
+            index = {"ja2_save_pool_route": "observed", "ja2_save_handoff_step": "observed",
+                     "ja2_save_scan": "mode", "ja2_platform_step": "previous",
                      "ja2_audio_slots": "operation",
                      "ja2_audio_emitter": "operation",
                      "ja2_audio_gain": "operation",
@@ -3253,6 +3448,18 @@ def source(headers, names, *, subset=False, imp_page=False, test_version=False):
                   "}"]
     if {"ja2_save_soldier_checked_prefix_187", "ja2_save_soldier_target_187_checked", keys_call} <= names:
         rows.insert(0, "    if (pendingSoldierTargets.load() || pendingSoldierBodies.load()) ++other_ja2_save_soldier_checked_prefix_187;")
+    if "ja2_save_event_prefix_plan" in names:
+        rows.insert(0, "    if (eventPlanPending || eventPlanConfirmed) ++other_ja2_save_event_prefix_plan;")
+    if "ja2_save_tactical_clock_plan" in names:
+        rows.insert(0, "    if (clockPending || clockConfirmed) ++other_ja2_save_tactical_clock_plan;")
+    if "ja2_save_inventory_init_plan" in names:
+        rows.insert(0, "    if (initPending || initConfirmed) ++other_ja2_save_inventory_init_plan;")
+    if "ja2_save_teardown_plan" in names:
+        rows.insert(0, "    if (teardownPending || teardownReady) ++other_ja2_save_teardown_plan;")
+    if "ja2_save_pool_route" in names:
+        rows.insert(0, "    if (routePending) ++other_ja2_save_pool_route;")
+    if "ja2_save_handoff_step" in names:
+        rows.insert(0, "    if (!handoffInvalid && (handoffPending || handoffPrevious)) ++other_ja2_save_handoff_step;")
     if "ja2_save_pool_step" in names:
         rows.insert(0, "    if (!poolInvalid && (poolPending || poolField)) ++other_ja2_save_pool_step;")
     if "ja2_save_entry_alternate" in names:
@@ -4038,6 +4245,106 @@ def field_cycles(data, *, save, cold, sector_save=False, empty_messages=False, r
     expected = ["load"] * (1 + rejected_ipq) if cold else ["save", "load"] * pairs
     require([action for action, _, _ in cycles] == expected, "Abweichende UTF-16LE-Spielstandzyklen")
     return cycles
+
+
+def check_load_slot(counts, attempts):
+    names = {"ja2_save_load_slot", "ja2_save_load_slot_confirm"}
+    require(names <= counts.keys(), "Fehlende Zähler für Platzwahl oder Bestätigung")
+    for name in names:
+        require(counts[name]["aufrufe"] == attempts and counts[name]["status_abweichend"] == 0,
+                f"Pro Ladeversuch genau ein korrekter Aufruf erwartet: {name}")
+    return names
+
+
+def check_input_flow(counts, attempts):
+    names = {"ja2_save_input_flow", "ja2_save_input_flow_confirm"}
+    require(names <= counts.keys(), "Fehlende Zähler für Dateieingabe")
+    for name in names:
+        require(counts[name]["aufrufe"] == 4 * attempts and counts[name]["status_abweichend"] == 0,
+                f"Unvollständige oder abweichende Dateieingabe: {name}")
+    return names
+
+
+def check_header_flow(counts, attempts):
+    names = {"ja2_save_header_flow", "ja2_save_header_flow_confirm"}
+    require(names <= counts.keys(), "Fehlende Zähler für Kopf und Optionen")
+    for name in names:
+        require(counts[name]["aufrufe"] == 4 * attempts and counts[name]["status_abweichend"] == 0,
+                f"Unvollständige oder abweichende Kopf- und Optionsfolge: {name}")
+    return names
+
+
+def check_gate_steps(counts, attempts):
+    names = {"ja2_save_gate_step", "ja2_save_gate_step_confirm"}
+    require(names <= counts.keys(), "Fehlende Zähler vor der Blockprüfung")
+    for name in names:
+        require(counts[name]["aufrufe"] == 5 * attempts and counts[name]["status_abweichend"] == 0,
+                f"Unvollständige oder abweichende Ladefreigabe: {name}")
+    return names
+
+
+def check_prefix_steps(counts, attempts):
+    names = {"ja2_save_prefix_step", "ja2_save_prefix_step_confirm"}
+    require(names <= counts.keys(), "Fehlende Vorprüfungszähler")
+    for name in names:
+        require(counts[name]["aufrufe"] == 6 * attempts and counts[name]["status_abweichend"] == 0,
+                f"Unvollständige oder abweichende Vorprüfung: {name}")
+    return names
+
+
+def check_chain_steps(counts, attempts):
+    names = {"ja2_save_chain_step", "ja2_save_chain_step_confirm"}
+    require(names <= counts.keys(), "Fehlende Blockkettenzähler")
+    for name in names:
+        require(counts[name]["aufrufe"] == 21 * attempts and counts[name]["status_abweichend"] == 0,
+                f"Unvollständige oder abweichende Blockkette: {name}")
+    return names
+
+
+def check_handoff_steps(counts, loads, rejected_ipq):
+    name = "ja2_save_handoff_step"
+    confirm = name + "_confirm"
+    attempts = loads + rejected_ipq
+    require(counts.get(name) == dict(aufrufe=3 * attempts, status_abweichend=0,
+                                     abbruch=rejected_ipq, kette=attempts, ipq=attempts, freigabe=loads)
+            and counts.get(confirm) == dict(aufrufe=3 * attempts, status_abweichend=0),
+            "Unvollständige oder abweichende Freigabe vor dem Weltabbau")
+    return {name, confirm}
+
+
+def check_teardown(counts, loads, rejected_ipq):
+    names = {"ja2_save_teardown_plan", "ja2_save_teardown_plan_confirm",
+             "ja2_save_inventory_init_plan", "ja2_save_inventory_init_plan_confirm",
+             "ja2_save_tactical_clock_plan", "ja2_save_tactical_clock_plan_confirm",
+             "ja2_save_event_prefix_plan", "ja2_save_event_prefix_plan_confirm"}
+    require(all(counts.get(n) == dict(aufrufe=loads + rejected_ipq, status_abweichend=0)
+                for n in names), "Fehlender oder abweichender Plan vor Weltabbau")
+    return names
+
+
+def check_pool_routes(counts, loads, rejected_ipq):
+    name = "ja2_save_pool_route"
+    confirm = name + "_confirm"
+    attempts = loads + rejected_ipq
+    consumers = {"ja2_save_held_pool", "ja2_save_late_pool"}
+    require({name, confirm, "ja2_save_pool_capture", "ja2_save_inventory_load"} | consumers <= counts.keys(),
+            "Fehlende IPQ-Leserwahl oder Verbraucher")
+    row = counts[name]
+    held = row.get("snapshot", -1)
+    require(counts["ja2_save_pool_capture"]["status_abweichend"] == 0
+            and counts["ja2_save_inventory_load"]["status_abweichend"] == 0
+            and 0 <= held <= min(attempts, counts["ja2_save_pool_capture"]["aufrufe"])
+            and row == dict(aufrufe=attempts, status_abweichend=0, ungueltig=0,
+                            datei=attempts - held, snapshot=held)
+            and counts[confirm] == dict(aufrufe=attempts, status_abweichend=0),
+            "Abweichende IPQ-Leserwahl vor Weltabbau")
+    require(counts["ja2_save_held_pool"]["aufrufe"] <= held
+            and counts["ja2_save_late_pool"]["aufrufe"] <= attempts - held
+            and all(counts[n]["status_abweichend"] == 0 for n in consumers)
+            and sum(counts[n]["aufrufe"] for n in consumers)
+            == counts["ja2_save_inventory_load"]["aufrufe"] - attempts,
+            "IPQ-Leser passt nicht zur Freigabe und späten Aktivierung")
+    return {name, confirm} | {n for n in consumers if counts[n]["aufrufe"]}
 
 
 def check_pool_steps(counts, attempts):

@@ -1,0 +1,415 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -8941,45 +8941,7 @@
+ 	// Inspect the event block without advancing the real load cursor or allocating.
+ 	const CHAR8* eventBuffer = validatedBuffer + fixedSpan;
+ 	const auto eventBytes = static_cast<std::size_t>(giLoadBufferSize - (eventBuffer - gpLoadBufferStart));
+-	UINT32 eventCount = 0;
+-	if (eventBytes < sizeof(eventCount))
+-	{
+-		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Missing strategic event count before teardown"));
+-		saveInput.FreeBuffer();
+-		return(FALSE);
+-	}
+-	memcpy(&eventCount, eventBuffer, sizeof(eventCount));
+-	const auto eventSpan = SaveEventSpan(eventBytes, eventCount);
+-	if (!eventSpan)
+-	{
+-		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Strategic event queue exceeds save buffer before teardown"));
+-		saveInput.FreeBuffer();
+-		return(FALSE);
+-	}
+-
+-	if (SaveGameHeader.uiSavedGameVersion == 187 && !RebelEvents187(eventBuffer, eventSpan))
+-	{
+-		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Invalid Rebel Command mission in saved event queue"));
+-		saveInput.FreeBuffer();
+-		return FALSE;
+-	}
+-
+-	auto remaining = eventBytes - eventSpan;
+-	if (!LaptopBlockFits(eventBuffer + eventSpan, remaining))
+-	{
+-		DebugMsg(TOPIC_JA2, DBG_LEVEL_3,
+-			String("Laptop block exceeds save buffer before teardown"));
+-		saveInput.FreeBuffer();
+-		return(FALSE);
+-	}
+-
+-	const auto* profiles = gpLoadBufferStart + (static_cast<size_t>(giLoadBufferSize) - remaining);
+-	if (!ProfilesFit(profiles, remaining, SaveGameHeader.uiSavedGameVersion, true))
+-	{
+-		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Invalid mercenary profiles before teardown"));
+-		saveInput.FreeBuffer();
+-		return FALSE;
+-	}
++#include "SavePreflightPrefix.inc"
+ 
+ 	const auto total = static_cast<size_t>(giLoadBufferSize);
+ 	if (remaining > total || !PreflightChain(SaveGameHeader.uiSavedGameVersion,
+diff --git a/Ja2/SavePreflightPrefix.inc b/Ja2/SavePreflightPrefix.inc
+new file mode 100644
+--- /dev/null
++++ b/Ja2/SavePreflightPrefix.inc
+@@ -0,0 +1,108 @@
++#ifdef P710_RUST_SAVE
++	// Borrow the fixed-span tail. Only confirmed actions may invoke a reader.
++	auto remaining = eventBytes;
++	{
++		enum : uint8_t { Reject, Count, Events, Missions, Laptop, Profiles, Done };
++		const auto version = SaveGameHeader.uiSavedGameVersion;
++		UINT32 eventCount = 0;
++		std::size_t eventSpan = 0;
++		uint8_t previous = 0;
++		bool accepted = true;
++		for (;;)
++		{
++			uint8_t action = Reject;
++			for (unsigned attempt = 0; attempt < 2; ++attempt)
++			{
++				const auto candidate = ja2_save_prefix_step(version, previous, accepted);
++				if (ja2_save_prefix_step_confirm(version, previous, accepted, candidate) == 1)
++				{
++					action = candidate;
++					break;
++				}
++			}
++			if (action == Done) break;
++			switch (action)
++			{
++			case Count:
++				accepted = eventBytes >= sizeof(eventCount);
++				if (accepted) memcpy(&eventCount, eventBuffer, sizeof(eventCount));
++				break;
++			case Events:
++				eventSpan = SaveEventSpan(eventBytes, eventCount);
++				accepted = eventSpan != 0 && eventSpan <= eventBytes;
++				if (accepted) remaining -= eventSpan;
++				break;
++			case Missions:
++				accepted = RebelEvents187(eventBuffer, eventSpan);
++				break;
++			case Laptop:
++				accepted = LaptopBlockFits(eventBuffer + eventSpan, remaining);
++				accepted = accepted && remaining <= eventBytes - eventSpan;
++				break;
++			case Profiles:
++			{
++				const auto before = remaining;
++				accepted = ProfilesFit(eventBuffer + (eventBytes - before), remaining, version, true);
++				accepted = accepted && remaining <= before;
++				break;
++			}
++			default:
++				if (accepted)
++				{
++					DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Unconfirmed save prefix before teardown"));
++				}
++				else switch (previous)
++				{
++				case Count: DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Missing strategic event count before teardown")); break;
++				case Events: DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Strategic event queue exceeds save buffer before teardown")); break;
++				case Missions: DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Invalid Rebel Command mission in saved event queue")); break;
++				case Laptop: DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Laptop block exceeds save buffer before teardown")); break;
++				case Profiles: DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Invalid mercenary profiles before teardown")); break;
++				}
++				saveInput.FreeBuffer();
++				return FALSE;
++			}
++			previous = action;
++		}
++	}
++#else
++	UINT32 eventCount = 0;
++	if (eventBytes < sizeof(eventCount))
++	{
++		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Missing strategic event count before teardown"));
++		saveInput.FreeBuffer();
++		return(FALSE);
++	}
++	memcpy(&eventCount, eventBuffer, sizeof(eventCount));
++	const auto eventSpan = SaveEventSpan(eventBytes, eventCount);
++	if (!eventSpan)
++	{
++		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Strategic event queue exceeds save buffer before teardown"));
++		saveInput.FreeBuffer();
++		return(FALSE);
++	}
++
++	if (SaveGameHeader.uiSavedGameVersion == 187 && !RebelEvents187(eventBuffer, eventSpan))
++	{
++		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Invalid Rebel Command mission in saved event queue"));
++		saveInput.FreeBuffer();
++		return FALSE;
++	}
++
++	auto remaining = eventBytes - eventSpan;
++	if (!LaptopBlockFits(eventBuffer + eventSpan, remaining))
++	{
++		DebugMsg(TOPIC_JA2, DBG_LEVEL_3,
++			String("Laptop block exceeds save buffer before teardown"));
++		saveInput.FreeBuffer();
++		return(FALSE);
++	}
++
++	const auto* profiles = gpLoadBufferStart + (static_cast<size_t>(giLoadBufferSize) - remaining);
++	if (!ProfilesFit(profiles, remaining, SaveGameHeader.uiSavedGameVersion, true))
++	{
++		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Invalid mercenary profiles before teardown"));
++		saveInput.FreeBuffer();
++		return FALSE;
++	}
++#endif
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1268,6 +1268,7 @@
+ endif()
+ add_executable(p710_native_save_input_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_save_input_tests.cpp"
++  "${P710_ENGINE_ROOT}/tests/native-core/native_save_prefix_tests.cpp"
+   "${P710_ENGINE_ROOT}/tests/native-core/native_save_chain_tests.cpp")
+ target_link_libraries(p710_native_save_input_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+@@ -1308,7 +1309,9 @@
+   "LINKER:--wrap=_ZN7fileman11OpenBackendERKNS_11OpenRequestE"
+   "LINKER:--wrap=free"
+   "LINKER:--wrap=malloc")
++add_test(NAME save.prefix_matrix COMMAND p710_native_save_input_tests --prefix)
+ add_test(NAME save.chain_matrix COMMAND p710_native_save_input_tests --chain)
++add_test(NAME save.prefix_caller COMMAND p710_native_save_input_tests --prefix-caller)
+ add_test(NAME save.chain_caller COMMAND p710_native_save_input_tests --chain-caller)
+ add_test(NAME save.input_matrix COMMAND p710_native_save_input_tests)
+ add_test(NAME save.input_return COMMAND p710_native_save_input_tests --header-return)
+@@ -1335,9 +1338,12 @@
+ add_test(NAME save.input_slot COMMAND p710_native_save_input_tests --invalid-slot)
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_save_input_tests p710_rust_save_header)
++  add_test(NAME save.prefix_dispatch COMMAND p710_native_save_input_tests --prefix-dispatch)
+   add_test(NAME save.chain_dispatch COMMAND p710_native_save_input_tests --chain-dispatch)
++  add_test(NAME save.prefix_effects COMMAND p710_native_save_input_tests --prefix-effects)
+   add_test(NAME save.chain_effects COMMAND p710_native_save_input_tests --chain-effects)
+   target_link_options(p710_native_save_input_tests PRIVATE
++    "LINKER:--wrap=ja2_save_prefix_step" "LINKER:--wrap=ja2_save_prefix_step_confirm"
+     "LINKER:--wrap=ja2_save_chain_step" "LINKER:--wrap=ja2_save_chain_step_confirm")
+   target_compile_definitions(p710_native_save_input_tests PRIVATE P710_RUST_SAVE)
+   target_link_options(p710_native_save_input_tests PRIVATE
+diff --git a/tests/native-core/native_save_input_tests.cpp b/tests/native-core/native_save_input_tests.cpp
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -2021,17 +2021,25 @@
+ }
+ #endif
+ 
++int prefixMatrix(bool dispatch);
++void prefixCallerStart(unsigned damage);
++unsigned prefixCallerCount();
+ int chainMatrix(bool dispatch);
+ void chainCallerStart(unsigned fault, bool current);
+ unsigned chainCallerCount();
+ int main(int argc, char** argv) {
+     if (argc == 2 && !std::strcmp(argv[1], "--chain")) return chainMatrix(false);
++    if (argc == 2 && !std::strcmp(argv[1], "--prefix")) return prefixMatrix(false);
++    bool prefixEffects = false;
+     bool chainFaults = false;
+ #ifdef P710_RUST_SAVE
+     if (argc == 2 && !std::strcmp(argv[1], "--chain-dispatch")) return chainMatrix(true);
++    if (argc == 2 && !std::strcmp(argv[1], "--prefix-dispatch")) return prefixMatrix(true);
++    prefixEffects = argc == 2 && !std::strcmp(argv[1], "--prefix-effects");
+     chainFaults = argc == 2 && !std::strcmp(argv[1], "--chain-effects");
+ #endif
+-    const bool chain = chainFaults || (argc == 2 && !std::strcmp(argv[1], "--chain-caller"));
++    const bool prefixCaller = prefixEffects || (argc == 2 && !std::strcmp(argv[1], "--prefix-caller"));
++    const bool chain = prefixCaller || chainFaults || (argc == 2 && !std::strcmp(argv[1], "--chain-caller"));
+ #ifdef P710_RUST_SAVE
+     if (argc == 2 && !std::strcmp(argv[1], "--route-effects")) {
+         try { return routeEffects(); }
+@@ -2157,7 +2165,7 @@
+     };
+     constexpr TeamFault teamCases[] = {TeamFault::EarlyOnce, TeamFault::EarlyPersistent, TeamFault::Follow,
+         TeamFault::LateOnce, TeamFault::LatePersistent, TeamFault::LateStatus, TeamFault::Clean};
+-    const unsigned runs = chain ? (chainFaults ? 6u : 2u) : teamEffects ? sizeof teamCases / sizeof *teamCases : sourceEffect ? prefixRuns : semanticEffects ? 4 * prefixRuns :
++    const unsigned runs = chain ? (chainFaults || prefixEffects ? 6u : 2u) : teamEffects ? sizeof teamCases / sizeof *teamCases : sourceEffect ? prefixRuns : semanticEffects ? 4 * prefixRuns :
+         optionCommit ? 5u : fixedEffect ? 2 * prefixRuns : semantic
+         ? sizeof semanticScenarios / sizeof *semanticScenarios
+         : (eventCases ? (laptopEffect ? sizeof laptopFaults / sizeof *laptopFaults : laptopCases ? laptopAbsentCase + 1u : eventEffects ? 4 * prefixRuns : 3u) : tacticalShort || clockShort ? 2u :
+@@ -2176,7 +2184,9 @@
+         if (chain) {
+             // Real LoadSavedGame: short 187, damaged decisions, then a clean legacy commit.
+             chainCurrent = iCase == 0;
+-            chainAbort = chainCurrent || (chainFaults && (iCase == 1 || iCase == 3));
++            chainAbort = chainCurrent || ((chainFaults || prefixEffects) && (iCase == 1 || iCase == 3));
++            constexpr unsigned prefixDamage[] = {0, 2, 1, 4, 3, 0};
++            if (prefixCaller) prefixCallerStart(prefixEffects ? prefixDamage[iCase] : 0);
+             constexpr unsigned faults[] = {0, 4, 3, 6, 5, 0};
+             chainCallerStart(chainFaults ? faults[iCase] : 0, chainCurrent);
+         }
+@@ -2324,8 +2334,12 @@
+         verifyCase(id, outcome, result);
+         if (chain) {
+             check(!p.buffer && p.frees == 1 && !p.backendOwned && p.world == unsigned(!chainAbort));
+-#ifdef P710_RUST_SAVE
+-            check(chainCallerCount() == (chainCurrent || (chainFaults && iCase < 5) ? 2u : 1u));
++            if (prefixCaller) check(bool(LastLoadAttemptPreservedCurrentState()) == chainAbort);
++#ifdef P710_RUST_SAVE
++            if (prefixCaller) {
++                check(prefixCallerCount() == (chainCurrent || (prefixEffects && !chainAbort && iCase < 5) ? 6u : 5u));
++                check(chainCallerCount() == (chainCurrent ? 2u : chainAbort ? 0u : 1u));
++            } else check(chainCallerCount() == (chainCurrent || (chainFaults && iCase < 5) ? 2u : 1u));
+             check((poolSteps == 0) == chainAbort);
+ #endif
+         }
+@@ -2401,7 +2415,8 @@
+     }
+     if (!allOK) return 1;
+     if (record) return 0;
+-    if (chain) std::puts("PASS: chain caller frees once, preserves state and reaches next commit");
++    if (prefixCaller) std::puts("PASS: prefix caller preserves state, frees once and reaches chain");
++    else if (chain) std::puts("PASS: chain caller frees once, preserves state and reaches next commit");
+     else if (dispatch)
+         std::printf("input: %u capacity and %u length calls\n", totalCapacity, totalLength);
+     else if (effects)
+diff --git a/tests/native-core/native_save_prefix_tests.cpp b/tests/native-core/native_save_prefix_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_save_prefix_tests.cpp
+@@ -0,0 +1,138 @@
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <initializer_list>
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++#endif
++
++namespace {
++void require(bool ok) { if (!ok) std::abort(); }
++using UINT32 = uint32_t;
++using CHAR8 = char;
++struct { UINT32 uiSavedGameVersion; } SaveGameHeader;
++char gpLoadBufferStart[32];
++size_t giLoadBufferSize;
++unsigned calls, frees, reject, decisions;
++#ifdef P710_RUST_SAVE
++unsigned fault, target, hits, confirms;
++#endif
++struct { void FreeBuffer() { ++frees; } } saveInput;
++
++size_t SaveEventSpan(size_t n, UINT32 count) {
++    require(++calls == 1 && n == giLoadBufferSize - 3 && count == 1);
++    return n >= 12 ? 12 : 0;
++}
++bool RebelEvents187(const char* p, size_t span) {
++    require(++calls == 2 && p == gpLoadBufferStart + 3 && span == 12);
++    return reject != 3;
++}
++bool LaptopBlockFits(const char* p, size_t& n) {
++    require(++calls == 2u + (SaveGameHeader.uiSavedGameVersion == 187));
++    require(p == gpLoadBufferStart + 15 && n == giLoadBufferSize - 15);
++    if (reject == 4) return false;
++    n -= 4;
++    return true;
++}
++bool ProfilesFit(const char* p, size_t& n, UINT32 version, bool verify) {
++    require(++calls == 3u + (version == 187) && SaveGameHeader.uiSavedGameVersion == version);
++    require(p == gpLoadBufferStart + 19 && n == giLoadBufferSize - 19 && verify);
++    if (reject == 5) return false;
++    n -= 7;
++    return true;
++}
++bool run(const char*& cursor, size_t& rest) {
++    const auto* eventBuffer = cursor + 2;
++    const auto eventBytes = giLoadBufferSize - 3;
++#define FALSE false
++#define DebugMsg(...) ((void)0)
++#include "../../Ja2/SavePreflightPrefix.inc"
++#undef DebugMsg
++#undef FALSE
++    rest = remaining;
++    return true;
++}
++void reset(unsigned at, unsigned damage) {
++    calls = frees = decisions = 0;
++#ifdef P710_RUST_SAVE
++    confirms = hits = 0;
++    target = at;
++    fault = damage;
++#else
++    require(at <= 5 && damage == 0);
++#endif
++}
++void sample(UINT32 version, unsigned stop, unsigned at = 0, unsigned damage = 0) {
++    reset(at, damage);
++    SaveGameHeader.uiSavedGameVersion = version;
++    reject = stop;
++    giLoadBufferSize = stop == 1 ? 6 : stop == 2 ? 14 : sizeof gpLoadBufferStart;
++    const char* cursor = gpLoadBufferStart + 1;
++    const UINT32 count = 1;
++    std::memcpy(gpLoadBufferStart + 3, &count, sizeof count);
++    size_t rest = 99;
++    const bool persistent = damage == 2 || damage == 4;
++    const unsigned last = persistent ? at : stop ? stop : 5;
++    const unsigned actions = last - (version != 187 && last >= 4);
++    const bool ok = run(cursor, rest);
++    require(ok == (!persistent && !stop) && frees == unsigned(!ok));
++    require(cursor == gpLoadBufferStart + 1 && rest == (ok ? 6u : 99u));
++    require(calls == (actions ? actions - 1 : 0));
++#ifdef P710_RUST_SAVE
++    require(decisions == actions + 1 + (damage != 0) && confirms == decisions);
++    require(!damage || hits == 2);
++#endif
++}
++}
++
++#ifdef P710_RUST_SAVE
++namespace {
++uint32_t inputVersion;
++uint8_t inputPrevious, inputAccepted, submitted;
++}
++extern "C" decltype(ja2_save_prefix_step) __real_ja2_save_prefix_step;
++extern "C" decltype(ja2_save_prefix_step_confirm) __real_ja2_save_prefix_step_confirm;
++extern "C" uint8_t __wrap_ja2_save_prefix_step(uint32_t v, uint8_t previous, uint8_t accepted) {
++    require(decisions++ == confirms);
++    if (fault && previous == target && hits)
++        require(v == inputVersion && previous == inputPrevious && accepted == inputAccepted);
++    inputVersion = v;
++    inputPrevious = previous;
++    inputAccepted = accepted;
++    submitted = __real_ja2_save_prefix_step(v, previous, accepted);
++    if (fault && previous == target) {
++        ++hits;
++        if (fault == 2 || (fault == 1 && hits == 1)) submitted = submitted == 6 ? 1 : 6;
++    }
++    return submitted;
++}
++extern "C" uint8_t __wrap_ja2_save_prefix_step_confirm(uint32_t v, uint8_t previous,
++                                                       uint8_t accepted, uint8_t candidate) {
++    require(++confirms == decisions && v == inputVersion && previous == inputPrevious);
++    require(accepted == inputAccepted && candidate == submitted);
++    const auto ok = __real_ja2_save_prefix_step_confirm(v, previous, accepted, candidate);
++    require(ok == (candidate == __real_ja2_save_prefix_step(v, previous, accepted)));
++    if (previous == target && (fault == 4 || (fault == 3 && hits == 1))) return 255;
++    return ok;
++}
++#endif
++
++void prefixCallerStart(unsigned damage) { reset(4, damage); }
++unsigned prefixCallerCount() { return decisions; }
++int prefixMatrix(bool dispatch) {
++    for (unsigned v : {0u, 186u, 187u, 188u, UINT32_MAX}) {
++        for (unsigned at = 0; at <= 5; ++at) {
++            if (at == 3 && v != 187) continue;
++            if (!dispatch) sample(v, at);
++            else for (unsigned damage = 1; damage <= 4; ++damage) {
++                sample(v, 0, at, damage);
++                if (at) sample(v, at, at, damage);
++                sample(v, 0);
++            }
++        }
++    }
++    std::puts(dispatch ? "PASS: bounded prefix decisions and clean followups"
++                       : "PASS: prefix order, verification and residual view");
++    return 0;
++}

@@ -1,15 +1,17 @@
 # Hades Core auf Linux x86-64
 
 Der [Entwicklungsstand vom 27. Dezember 2026](../docs/RUST-PORT.md)
-umfasst [390 Integrationspatches](PATCHES.sha256). Der integrierte Baum
-enthält 2.046 Dateien. Der exakte Baum-Hash steht im aktuellen Release-Manifest.
-Beim Laden prüft Rust weitere Datenblöcke und steuert den Abschluss
-eingebetteter Dateien. C++ führt die Dateioperationen weiterhin aus.
+umfasst [402 Integrationspatches](PATCHES.sha256). Der integrierte Baum
+enthält 2.061 Dateien, SHA-256
+`ea5d625689d3648cfe115d5368f4ac9bc22581c0192748f35aa20a44a2b6afa1`.
+Rust prüft vor dem Weltabbau weitere Datenblöcke und legt die Ladefolge
+für Inventar, Taktik, Uhr, Ereignisse, Laptop und Profile fest. C++ liest
+die Daten und ändert den Spielzustand.
 
 ## Geprüfter Stand
 
 Im Projektstamm führt `cargo test --manifest-path rust/Cargo.toml --locked --workspace`
-die Rust-Tests aus. Der Abgleich auf Patch 342 ergab 1.758 bestandene Tests.
+die Rust-Tests aus. Der Abgleich auf Patch 402 ergab 1.844 bestandene Tests.
 Zwei weitere Tests für SLF und STCI verwenden separat erzeugte Testdaten.
 Der [Meilensteinvergleich](PARITAET.md) und die [Spielprüfungen](playtest/README.md)
 erfordern die vollständige Entwicklungsumgebung. Die geprüften Spielwege

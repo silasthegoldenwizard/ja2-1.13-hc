@@ -13,7 +13,7 @@ from statistics import median
 
 from game_probe import DISPLAY, build_window, digest, observer_link
 from parity import PROFILES, Run, check_adapter, check_game, cmake_build
-from playtest.calls import check_pool_steps, check_entry_visits, check_reinforce_visits, check_resume_visits
+from playtest.calls import check_load_slot, check_input_flow, check_header_flow, check_gate_steps, check_prefix_steps, check_chain_steps, check_handoff_steps, check_teardown, check_pool_routes, check_pool_steps, check_entry_visits, check_reinforce_visits, check_resume_visits
 from parity_cache import CACHE, RUST, SWITCHES, directory, engine_options, locked, require, write_atomic
 from playtest import bink, intro, late_load, levels, loading, menu, player, playlist, position, progress, smkaudio, smkplay, splash, xml_post
 from playtest.backends import complete_exports, all_adapters, check_pair
@@ -642,10 +642,7 @@ def launch(run, games, side, name, extra):
                     "Pro Ladung genau eine korrekte Pausenfolge beim Einblenden erwartet")
             # A late rejection has read the complete prefix but not the team.
             attempts = loads + rejected_ipq
-            required.add("ja2_save_load_slot")
-            admitted = counts["ja2_save_load_slot"]
-            require(admitted["aufrufe"] == attempts and admitted["status_abweichend"] == 0,
-                    "Pro Ladung genau eine korrekte Platzprüfung erwartet")
+            required.update(check_load_slot(counts, attempts))
             required.update(check_option_visits(counts, attempts))
             required.update(check_team_visits(counts, loads, rejected_ipq))
             required.update(check_prefix_visits(counts, attempts))
@@ -667,6 +664,15 @@ def launch(run, games, side, name, extra):
             require(scripts["aufrufe"] % 50 == 0 and scripts["status_abweichend"] == 0,
                     "Fehlerhafte oder unvollständige NPC-Skriptkonvertierung")
             required.update(check_postload_visits(counts, attempts))
+            required.update(check_input_flow(counts, attempts))
+            required.update(check_header_flow(counts, attempts))
+            required.update(check_gate_steps(counts, attempts))
+            required.update(check_prefix_steps(counts, attempts))
+            required.update(check_chain_steps(counts, attempts))
+            # inventory_attempts counts late rejections, after teardown was released.
+            required.update(check_handoff_steps(counts, attempts, 0))
+            required.update(check_pool_routes(counts, loads, rejected_ipq))
+            required.update(check_teardown(counts, loads, rejected_ipq))
             required.update(check_pool_steps(counts, attempts))
             required.update(check_entry_visits(counts, attempts))
             required.update(check_world_visits(counts, attempts))

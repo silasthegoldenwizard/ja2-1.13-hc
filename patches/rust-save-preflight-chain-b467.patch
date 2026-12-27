@@ -1,0 +1,582 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -8743,6 +8743,7 @@
+ }
+ #endif
+ 
++#include "SavePreflightChain.inc"
+ #include "SaveFileTransfers.inc"
+ #include "SaveStrategicSections.inc"
+ #include "SaveDeliverySteps.inc"
+@@ -8980,50 +8981,13 @@
+ 		return FALSE;
+ 	}
+ 
+-	// Only the current native layout has been measured. Later failures
+-	// (including invalid checksums) still belong to the original loader.
+-	if (SaveGameHeader.uiSavedGameVersion == 187)
+-	{
+-		const auto* cursor = gpLoadBufferStart + (static_cast<size_t>(giLoadBufferSize) - remaining);
+-		auto consume = [&](size_t bytes) {
+-			if (!bytes || bytes > remaining) return false;
+-			cursor += bytes;
+-			remaining -= bytes;
+-			return true;
+-		};
+-		const CHAR8* surfaceSectors = nullptr;
+-		auto strategyAndMaps = [&] {
+-			const auto maps = StrategicSpan187(cursor, remaining);
+-			if (!maps || maps > remaining) return false;
+-			// StrategicSpan187 verified the entire map and all 256 sector records.
+-			surfaceSectors = cursor + 324 * sizeof(StrategicMapElement);
+-			const auto bytes = MapKnowledgeSpan187(cursor, remaining, maps);
+-			return consume(maps) && consume(bytes);
+-		};
+-		if (!consume(SoldierSpan187(cursor, remaining, true)) ||
+-			!consume(FileMailSpan187(cursor, remaining)) ||
+-			!strategyAndMaps() ||
+-			!consume(DialogueSpan187(cursor, remaining)) ||
+-			!consume(DealerSpan187(cursor, remaining)) ||
+-			!consume(GeneralSpan187(cursor, remaining)) ||
+-			!consume(FlightSpan187(cursor, remaining)) ||
+-			!consume(TurnSpan187(cursor, remaining)) ||
+-			!consume(ExplosionSpan187(cursor, remaining)) ||
+-			!consume(StrategicAiSpan187(cursor, remaining, surfaceSectors)) ||
+-			!consume(CursorSpan187(cursor, remaining)) ||
+-			!consume(BackupSpan187(cursor, remaining, gfSchedulesHosed)) ||
+-			!consume(DeliverySpan187(cursor, remaining, giMAXIMUM_NUMBER_OF_PLAYER_SLOTS, ContractRenewalList.size())) ||
+-			!consume(PostalSpan187(cursor, remaining)) ||
+-			!consume(CampaignSpan187(remaining)) ||
+-			!consume(HistorySpan187(cursor, remaining)) ||
+-			!consume(DivisionSpan187(cursor, remaining)) ||
+-			!consume(MilitiaSpan187(cursor, remaining)) ||
+-			!consume(RebelSpan187(cursor, remaining)))
+-		{
+-			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Invalid save block between soldiers and Rebel Command before teardown"));
+-			saveInput.FreeBuffer();
+-			return FALSE;
+-		}
++	const auto total = static_cast<size_t>(giLoadBufferSize);
++	if (remaining > total || !PreflightChain(SaveGameHeader.uiSavedGameVersion,
++		gpLoadBufferStart + (total - remaining), remaining))
++	{
++		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Invalid save block between soldiers and Rebel Command before teardown"));
++		saveInput.FreeBuffer();
++		return FALSE;
+ 	}
+ 
+ 	InventoryPoolSnapshot pool;
+diff --git a/Ja2/SavePreflightChain.inc b/Ja2/SavePreflightChain.inc
+new file mode 100644
+--- /dev/null
++++ b/Ja2/SavePreflightChain.inc
+@@ -0,0 +1,105 @@
++// The readers borrow the load buffer. No pointer crosses the step ABI.
++static bool PreflightChain(UINT32 version, const CHAR8* cursor, size_t& remaining)
++{
++#ifdef P710_RUST_SAVE
++    static_assert(std::is_same_v<decltype(&ja2_save_chain_step), UINT8 (*)(UINT32, UINT8, UINT8)>);
++    static_assert(std::is_same_v<decltype(&ja2_save_chain_step_confirm), UINT8 (*)(UINT32, UINT8, UINT8, UINT8)>);
++    const CHAR8* surfaceSectors = nullptr;
++    size_t maps = 0;
++    UINT8 previous = 0, accepted = 1;
++    for (;;) {
++        // Retry only the pure decision, never the reader or its cursor effects.
++        UINT8 action = 0;
++        for (unsigned attempt = 0; attempt < 2; ++attempt) {
++            const auto candidate = ja2_save_chain_step(version, previous, accepted);
++            if (ja2_save_chain_step_confirm(version, previous, accepted, candidate) == 1) {
++                action = candidate;
++                break;
++            }
++        }
++        size_t bytes = 0;
++        switch (action) {
++        case 21: return true;
++        case 1: bytes = SoldierSpan187(cursor, remaining, true); break;
++        case 2: bytes = FileMailSpan187(cursor, remaining); break;
++        case 3:
++            maps = StrategicSpan187(cursor, remaining);
++            // Defer both advances until MapKnowledge has seen the original view.
++            accepted = maps && maps <= remaining;
++            previous = action;
++            continue;
++        case 4:
++            if (maps > remaining || maps < 324 * sizeof(StrategicMapElement) + 256 * sizeof(SECTORINFO))
++                return false;
++            surfaceSectors = cursor + 324 * sizeof(StrategicMapElement);
++            bytes = MapKnowledgeSpan187(cursor, remaining, maps);
++            cursor += maps;
++            remaining -= maps;
++            break;
++        case 5: bytes = DialogueSpan187(cursor, remaining); break;
++        case 6: bytes = DealerSpan187(cursor, remaining); break;
++        case 7: bytes = GeneralSpan187(cursor, remaining); break;
++        case 8: bytes = FlightSpan187(cursor, remaining); break;
++        case 9: bytes = TurnSpan187(cursor, remaining); break;
++        case 10: bytes = ExplosionSpan187(cursor, remaining); break;
++        case 11: bytes = StrategicAiSpan187(cursor, remaining, surfaceSectors); break;
++        case 12: bytes = CursorSpan187(cursor, remaining); break;
++        case 13: bytes = BackupSpan187(cursor, remaining, gfSchedulesHosed); break;
++        case 14: bytes = DeliverySpan187(cursor, remaining, giMAXIMUM_NUMBER_OF_PLAYER_SLOTS, ContractRenewalList.size()); break;
++        case 15: bytes = PostalSpan187(cursor, remaining); break;
++        case 16: bytes = CampaignSpan187(remaining); break;
++        case 17: bytes = HistorySpan187(cursor, remaining); break;
++        case 18: bytes = DivisionSpan187(cursor, remaining); break;
++        case 19: bytes = MilitiaSpan187(cursor, remaining); break;
++        case 20: bytes = RebelSpan187(cursor, remaining); break;
++        default: return false;
++        }
++        accepted = bytes && bytes <= remaining;
++        if (accepted) {
++            cursor += bytes;
++            remaining -= bytes;
++        }
++        previous = action;
++    }
++#else
++    if (version == 187)
++    {
++        auto consume = [&](size_t bytes) {
++            if (!bytes || bytes > remaining) return false;
++            cursor += bytes;
++            remaining -= bytes;
++            return true;
++        };
++        const CHAR8* surfaceSectors = nullptr;
++        auto strategyAndMaps = [&] {
++            const auto maps = StrategicSpan187(cursor, remaining);
++            if (!maps || maps > remaining) return false;
++            // StrategicSpan187 verified the entire map and all 256 sector records.
++            surfaceSectors = cursor + 324 * sizeof(StrategicMapElement);
++            const auto bytes = MapKnowledgeSpan187(cursor, remaining, maps);
++            return consume(maps) && consume(bytes);
++        };
++        if (!consume(SoldierSpan187(cursor, remaining, true)) ||
++            !consume(FileMailSpan187(cursor, remaining)) ||
++            !strategyAndMaps() ||
++            !consume(DialogueSpan187(cursor, remaining)) ||
++            !consume(DealerSpan187(cursor, remaining)) ||
++            !consume(GeneralSpan187(cursor, remaining)) ||
++            !consume(FlightSpan187(cursor, remaining)) ||
++            !consume(TurnSpan187(cursor, remaining)) ||
++            !consume(ExplosionSpan187(cursor, remaining)) ||
++            !consume(StrategicAiSpan187(cursor, remaining, surfaceSectors)) ||
++            !consume(CursorSpan187(cursor, remaining)) ||
++            !consume(BackupSpan187(cursor, remaining, gfSchedulesHosed)) ||
++            !consume(DeliverySpan187(cursor, remaining, giMAXIMUM_NUMBER_OF_PLAYER_SLOTS, ContractRenewalList.size())) ||
++            !consume(PostalSpan187(cursor, remaining)) ||
++            !consume(CampaignSpan187(remaining)) ||
++            !consume(HistorySpan187(cursor, remaining)) ||
++            !consume(DivisionSpan187(cursor, remaining)) ||
++            !consume(MilitiaSpan187(cursor, remaining)) ||
++            !consume(RebelSpan187(cursor, remaining)))
++            return false;
++    }
++    return true;
++#endif
++}
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1267,7 +1267,8 @@
+   add_test(NAME save.dossier_dispatch COMMAND p710_native_save_header_tests --dossier-dispatch)
+ endif()
+ add_executable(p710_native_save_input_tests
+-  "${P710_ENGINE_ROOT}/tests/native-core/native_save_input_tests.cpp")
++  "${P710_ENGINE_ROOT}/tests/native-core/native_save_input_tests.cpp"
++  "${P710_ENGINE_ROOT}/tests/native-core/native_save_chain_tests.cpp")
+ target_link_libraries(p710_native_save_input_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ target_link_options(p710_native_save_input_tests PRIVATE
+@@ -1307,6 +1308,8 @@
+   "LINKER:--wrap=_ZN7fileman11OpenBackendERKNS_11OpenRequestE"
+   "LINKER:--wrap=free"
+   "LINKER:--wrap=malloc")
++add_test(NAME save.chain_matrix COMMAND p710_native_save_input_tests --chain)
++add_test(NAME save.chain_caller COMMAND p710_native_save_input_tests --chain-caller)
+ add_test(NAME save.input_matrix COMMAND p710_native_save_input_tests)
+ add_test(NAME save.input_return COMMAND p710_native_save_input_tests --header-return)
+ add_test(NAME save.input_preflight COMMAND p710_native_save_input_tests --preflight)
+@@ -1332,6 +1335,10 @@
+ add_test(NAME save.input_slot COMMAND p710_native_save_input_tests --invalid-slot)
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_save_input_tests p710_rust_save_header)
++  add_test(NAME save.chain_dispatch COMMAND p710_native_save_input_tests --chain-dispatch)
++  add_test(NAME save.chain_effects COMMAND p710_native_save_input_tests --chain-effects)
++  target_link_options(p710_native_save_input_tests PRIVATE
++    "LINKER:--wrap=ja2_save_chain_step" "LINKER:--wrap=ja2_save_chain_step_confirm")
+   target_compile_definitions(p710_native_save_input_tests PRIVATE P710_RUST_SAVE)
+   target_link_options(p710_native_save_input_tests PRIVATE
+     "LINKER:--wrap=ja2_save_input_capacity"
+diff --git a/tests/native-core/native_save_chain_tests.cpp b/tests/native-core/native_save_chain_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_save_chain_tests.cpp
+@@ -0,0 +1,155 @@
++#include <cstddef>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <initializer_list>
++#include <type_traits>
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++#endif
++
++namespace {
++using UINT32 = uint32_t;
++using UINT8 = uint8_t;
++using CHAR8 = char;
++struct StrategicMapElement { char bytes[48]; };
++struct SECTORINFO { char bytes[160]; };
++constexpr unsigned gfSchedulesHosed = 255, giMAXIMUM_NUMBER_OF_PLAYER_SLOTS = 37;
++struct { size_t size() const { return 12; } } ContractRenewalList;
++char storage[70000];
++unsigned readers, stop, damage, target, decisions, confirms, hits;
++size_t offset, initial;
++enum class Probe { Idle, Matrix, Current, Legacy };
++Probe probe;
++#ifdef P710_RUST_SAVE
++uint32_t originalVersion;
++uint8_t originalPrevious, originalAccepted, submitted;
++#endif
++void require(bool ok) {
++    if (!ok) {
++        std::fprintf(stderr, "chain: reader=%u stop=%u target=%u damage=%u offset=%zu decisions=%u\n",
++                     readers, stop, target, damage, offset, decisions);
++        std::abort();
++    }
++}
++size_t span(unsigned id, const char* cursor, size_t remaining) {
++    require(probe == Probe::Matrix && id == ++readers && (!stop || id <= stop));
++    require(cursor == (id == 16 ? nullptr : storage + offset) && remaining == initial - offset);
++    if (id == 4) offset += 61717; // consumed even when knowledge fails
++    if (id == stop && initial < sizeof storage && initial != 0) return id; // short by one
++    if (id == stop) return damage == 1 ? remaining + 1 : damage == 2 ? SIZE_MAX : 0;
++    if (id == 3) return 61717;
++    offset += id;
++    return id;
++}
++size_t SoldierSpan187(const char* p, size_t n, bool verify) { require(verify); return span(1,p,n); }
++size_t MapKnowledgeSpan187(const char* p, size_t n, size_t maps) { require(maps == 61717); return span(4,p,n); }
++size_t StrategicAiSpan187(const char* p, size_t n, const char* sectors) {
++    require(sectors == storage + 3 + 324 * 48);
++    return span(11,p,n);
++}
++size_t BackupSpan187(const char* p, size_t n, unsigned hosed) { require(hosed == 255); return span(13,p,n); }
++size_t DeliverySpan187(const char* p, size_t n, unsigned slots, size_t renewals) {
++    require(slots == 37 && renewals == 12);
++    return span(14,p,n);
++}
++size_t CampaignSpan187(size_t n) { return span(16,nullptr,n); }
++#define READER(name, id) size_t name##Span187(const char* p, size_t n) { return span(id,p,n); }
++READER(FileMail, 2)
++READER(Strategic, 3)
++READER(Dialogue, 5)
++READER(Dealer, 6)
++READER(General, 7)
++READER(Flight, 8)
++READER(Turn, 9)
++READER(Explosion, 10)
++READER(Cursor, 12)
++READER(Postal, 15)
++READER(History, 17)
++READER(Division, 18)
++READER(Militia, 19)
++READER(Rebel, 20)
++#undef READER
++#include "../../Ja2/SavePreflightChain.inc"
++
++void sample(unsigned version, unsigned rejection, unsigned fault, unsigned at, size_t length = sizeof storage) {
++    probe = Probe::Matrix;
++    initial = length;
++    readers = offset = hits = decisions = confirms = 0;
++    damage = fault;
++    stop = rejection;
++    target = at;
++    const bool persistent = damage == 4 || damage == 6;
++    size_t left = length;
++    const auto ok = PreflightChain(version, storage, left);
++    require(ok == (!persistent && !stop));
++    require(readers == (persistent ? at : stop ? stop : version == 187 ? 20u : 0u));
++    require(left == length - offset);
++#ifdef P710_RUST_SAVE
++    require(decisions == readers + 1 + (fault >= 3) && confirms == decisions);
++    require(hits == (fault >= 3 ? 2u : 0u));
++#endif
++}
++}
++
++#ifdef P710_RUST_SAVE
++extern "C" decltype(ja2_save_chain_step) __real_ja2_save_chain_step;
++extern "C" decltype(ja2_save_chain_step_confirm) __real_ja2_save_chain_step_confirm;
++extern "C" uint8_t __wrap_ja2_save_chain_step(uint32_t version, uint8_t previous, uint8_t accepted) {
++    const auto result = __real_ja2_save_chain_step(version, previous, accepted);
++    require(decisions++ == confirms);
++    originalVersion = version;
++    originalPrevious = previous;
++    originalAccepted = accepted;
++    submitted = result;
++    if (probe == Probe::Current) {
++        require(version == 187 && previous == decisions - 1 && accepted == (previous == 0));
++    } else if (probe == Probe::Legacy) {
++        require(version == 120 && previous == 0 && accepted == 1 && result == 21);
++    } else if (probe == Probe::Matrix) {
++        require(previous == readers && accepted == (!stop || previous != stop));
++        require(result == (!accepted ? 0 : version == 187 ? previous + 1 : 21));
++    }
++    if (damage >= 3 && previous == target) {
++        ++hits;
++        if (damage == 4 || (damage == 3 && hits == 1)) submitted = result == 21 ? 1 : 21;
++    }
++    return submitted;
++}
++extern "C" uint8_t __wrap_ja2_save_chain_step_confirm(uint32_t version, uint8_t previous, uint8_t accepted, uint8_t candidate) {
++    require(version == originalVersion && previous == originalPrevious && accepted == originalAccepted && candidate == submitted);
++    const auto ok = __real_ja2_save_chain_step_confirm(version, previous, accepted, candidate);
++    require(++confirms == decisions && ok == (candidate == __real_ja2_save_chain_step(version, previous, accepted)));
++    if (previous == target && (damage == 6 || (damage == 5 && hits == 1))) return 255;
++    return ok;
++}
++#endif
++
++void chainCallerStart(unsigned fault, bool current) {
++    probe = current ? Probe::Current : Probe::Legacy;
++    decisions = confirms = hits = target = 0;
++    damage = fault;
++}
++unsigned chainCallerCount() { return decisions; }
++int chainMatrix(bool dispatch) {
++    if (dispatch) {
++        for (unsigned at = 0; at <= 20; ++at) {
++            for (unsigned fault : {3u,4u,5u,6u}) {
++                sample(187, 0, fault, at);
++                if (at) sample(187, at, fault, at);
++                sample(187, 0, 0, 0);
++            }
++        }
++        std::puts("PASS: bounded chain decisions and clean followups");
++    } else {
++        for (unsigned v : {0u,186u,188u,UINT32_MAX}) sample(v, 0, 0, 0);
++        for (unsigned at = 1; at <= 20; ++at)
++            for (unsigned fault : {0u,1u,2u}) sample(187, at, fault, 0);
++        sample(187, 1, 0, 0, 0);
++        sample(187, 4, 0, 0, 61723); // fits original view but exceeds residual after strategy
++        sample(187, 20, 0, 0, 61923);
++        sample(187, 0, 0, 0, 61924);
++        std::puts("PASS: preflight chain order, spans and sector origin");
++    }
++    return 0;
++}
+diff --git a/tests/native-core/native_save_input_tests.cpp b/tests/native-core/native_save_input_tests.cpp
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -350,6 +350,8 @@
+ LaptopFault laptopFault;
+ unsigned laptopRetries, laptopProfiles;
+ constexpr unsigned fixtureProfiles = 255;
++bool chainCurrent, chainAbort;
++UINT32 fixtureVersion() { return chainCurrent ? 187 : MOVED_GENERAL_INFO; }
+ unsigned entryPhase;
+ #ifdef P710_RUST_SAVE
+ unsigned poolSteps;
+@@ -366,6 +368,7 @@
+ // Only complete upstream fixtures also need space for the reachable profiles.
+ // Versions 119 and 120: 740 prefix + 4 zero count + 104 statistics.
+ std::size_t profileFixtureBytes() {
++    if (chainCurrent) return fixtureProfiles * 7429u;
+     if (eventCases && !eventRead && !laptopEffect && !eventEffect) return 0;
+     if (optionCommit && optionVersion < 102) return 170 * 716;
+     if (optionCommit && optionVersion < 111) return 724;
+@@ -390,6 +393,7 @@
+     return allocationLimit + (needsLaptopFixture() ? laptopHeader + profileFixtureBytes() : 0u);
+ }
+ Case withLaptopFixture(Case spec) {
++    if (chainCurrent) return {eventOffset + sizeof(UINT32) + laptopHeader + profileFixtureBytes(), 0};
+     if (needsLaptopFixture()) spec.physical += laptopHeader + profileFixtureBytes();
+     return spec;
+ }
+@@ -434,7 +438,12 @@
+             if (laptopHeader > available) return;
+             const auto used = laptopHeader + (laptopCases ? laptopTail() : 0u);
+             if (used <= available && profileFixtureBytes() <= available - used)
++            {
+                 std::memset(head + used, 0, profileFixtureBytes());
++                // Zero inventory and attributes: checksum 6. No soldier bytes follow.
++                if (chainCurrent)
++                    for (unsigned i = 0; i < fixtureProfiles; ++i) head[used + i * 7429u + 900] = 6;
++            }
+             if (laptopCases) {
+                 // Used enables an array. It is not the count; inactive counts can be nonzero.
+                 head[offsetof(LaptopSaveInfoStruct, usNumberOfBobbyRayOrderItems)] = (laptopCase & 2u) ? 1 : 7;
+@@ -716,7 +725,7 @@
+                 scenario == Scenario::ClockShort109 || scenario == Scenario::ClockShort110 ||
+                 scenario == Scenario::ClockEntry)
+                 if (!swapFixed) emit(Tactical);
+-            if ((scenario == Scenario::Commit && !eventShort) || (scenario == Scenario::OldCommit && !swapFixed)) {
++            if ((scenario == Scenario::Commit && !eventShort && !chainAbort) || (scenario == Scenario::OldCommit && !swapFixed)) {
+                 emit(1);
+                 expectedOutcome = AtCommit;
+             } else if (scenario == Scenario::TacticalEntry) {
+@@ -738,7 +747,7 @@
+         release();
+     }();
+ 
+-    const bool committed = (scenario == Scenario::Commit && !eventShort) || (scenario == Scenario::OldCommit && !swapFixed) ||
++    const bool committed = (scenario == Scenario::Commit && !eventShort && !chainAbort) || (scenario == Scenario::OldCommit && !swapFixed) ||
+         scenario == Scenario::TacticalEntry || scenario == Scenario::ClockEntry;
+     const unsigned expectedWorld = scenario == Scenario::TacticalEntry || scenario == Scenario::ClockEntry
+         ? 12u : (committed ? 1u : 0u);
+@@ -813,7 +822,7 @@
+ #endif
+     if (headerPasses) {
+         const LOAD_SAVED_GAME_ATTEMPT attempt = LastLoadAttemptState();
+-        UINT32 expectedVersion = optionCommit ? optionVersion : MOVED_GENERAL_INFO;
++        UINT32 expectedVersion = optionCommit ? optionVersion : fixtureVersion();
+         if (scenario == Scenario::Version || scenario == Scenario::OldCommit) expectedVersion = fixedEffect ? fixedVersion : 64;
+         if (scenario == Scenario::TacticalShort109) expectedVersion = 109;
+         if (scenario == Scenario::TacticalShort110) expectedVersion = 110;
+@@ -953,11 +962,11 @@
+               && squad == expectedOptions.ubSquadSize && version == optionVersion && profile == 1 && cheat == 0);
+     else if (scenario == Scenario::Inventory)
+         check(inventory == INVENTORY_NEW && attachment == ATTACHMENT_OLD && squad == 10
+-              && version == MOVED_GENERAL_INFO && resolution == _640x480
++              && version == fixtureVersion() && resolution == _640x480
+               && profile == 0 && cheat == 0);
+     else if (scenario == Scenario::Attachment)
+         check(inventory == INVENTORY_OLD && attachment == ATTACHMENT_NEW && squad == 8
+-              && version == MOVED_GENERAL_INFO && resolution == _640x480
++              && version == fixtureVersion() && resolution == _640x480
+               && profile == 1 && cheat == 0);
+     else if (scenario == Scenario::Version || scenario == Scenario::OldCommit)
+         check(inventory == INVENTORY_OLD && attachment == ATTACHMENT_OLD && squad == 6
+@@ -975,7 +984,7 @@
+                scenario == Scenario::TacticalEntry || scenario == Scenario::ClockEntry) &&
+               inventory == INVENTORY_OLD
+               && attachment == ATTACHMENT_OLD && squad == 6
+-              && version == MOVED_GENERAL_INFO && resolution == _1024x768
++              && version == fixtureVersion() && resolution == _1024x768
+               && profile == 1 && cheat == 0);
+     ++preflightCalls;
+     if (semanticMutation && prefixFault != PrefixFault::Clean) { ++semanticInjections; ++totalSemanticInjections; }
+@@ -1035,7 +1044,7 @@
+     ++sourceCalls;
+     const UINT32 expected = optionCommit ? optionVersion : fixedEffect ? fixedVersion : scenario == Scenario::Version || scenario == Scenario::OldCommit ? 64 :
+         scenario == Scenario::TacticalShort109 || scenario == Scenario::ClockShort109 ? 109 :
+-        scenario == Scenario::TacticalShort110 || scenario == Scenario::ClockShort110 ? 110 : MOVED_GENERAL_INFO;
++        scenario == Scenario::TacticalShort110 || scenario == Scenario::ClockShort110 ? 110 : fixtureVersion();
+     const auto attempt = LastLoadAttemptState();
+     check(headerPasses && p.headerReached && gameStatePreserved() && p.world == 0 && !preflightCalls);
+     check(attempt.fHeaderAvailable && !attempt.fOptionsAvailable && attempt.uiSavedGameVersion == expected);
+@@ -1079,7 +1088,7 @@
+     ++fixedCalls;
+     const UINT32 expected = optionCommit ? optionVersion : fixedEffect ? fixedVersion : scenario == Scenario::OldCommit ? 64 :
+         scenario == Scenario::TacticalShort109 || scenario == Scenario::ClockShort109 ? 109 :
+-        scenario == Scenario::TacticalShort110 || scenario == Scenario::ClockShort110 ? 110 : MOVED_GENERAL_INFO;
++        scenario == Scenario::TacticalShort110 || scenario == Scenario::ClockShort110 ? 110 : fixtureVersion();
+     check(p.headerReached && gameStatePreserved() && p.world == 0 && !tacticalCalls);
+     check(version == expected && status == sizeof(TacticalStatusType) && sector == 5 && clock == 62);
+     check(span == (expected < 110 ? 819 : 823));
+@@ -1441,7 +1450,7 @@
+               gpLoadBufferStart == reinterpret_cast<char*>(p.buffer) &&
+               cursor == gpLoadBufferStart + offset &&
+               giLoadBufferSize == static_cast<int>(p.logical) &&
+-              guiCurrentSaveGameVersion == (optionCommit ? optionVersion : MOVED_GENERAL_INFO) &&
++              guiCurrentSaveGameVersion == (optionCommit ? optionVersion : fixtureVersion()) &&
+               gfBufferLoadFailed == FALSE);
+         if (optionCommit) {
+             check(gTacticalStatus.uiFlags == (tacticalSentinel | LOADING_SAVED_GAME));
+@@ -1485,7 +1494,7 @@
+               gpLoadBufferStart == reinterpret_cast<char*>(p.buffer) &&
+               cursor == gpLoadBufferStart + offset &&
+               giLoadBufferSize == static_cast<int>(p.logical) &&
+-              guiCurrentSaveGameVersion == MOVED_GENERAL_INFO &&
++              guiCurrentSaveGameVersion == fixtureVersion() &&
+               gfBufferLoadFailed == FALSE);
+         const BOOLEAN result = __real__Z18LoadDataFromBufferPvRPciPKc(
+             destination, cursor, length, label);
+@@ -1565,7 +1574,7 @@
+             header->uiSavedGameVersion = scenario == Scenario::Version || scenario == Scenario::OldCommit
+                 ? (fixedEffect ? fixedVersion : 64) : (scenario == Scenario::TacticalShort109 || scenario == Scenario::ClockShort109
+                     ? 109 : (scenario == Scenario::TacticalShort110 ||
+-                        scenario == Scenario::ClockShort110 ? 110 : MOVED_GENERAL_INFO));
++                        scenario == Scenario::ClockShort110 ? 110 : fixtureVersion()));
+             header->sInitialGameOptions.ubInventorySystem =
+                 fixedEffect || scenario == Scenario::TacticalShort109 || scenario == Scenario::TacticalShort110 ||
+                 scenario == Scenario::ClockShort109 || scenario == Scenario::ClockShort110
+@@ -2012,7 +2021,17 @@
+ }
+ #endif
+ 
++int chainMatrix(bool dispatch);
++void chainCallerStart(unsigned fault, bool current);
++unsigned chainCallerCount();
+ int main(int argc, char** argv) {
++    if (argc == 2 && !std::strcmp(argv[1], "--chain")) return chainMatrix(false);
++    bool chainFaults = false;
++#ifdef P710_RUST_SAVE
++    if (argc == 2 && !std::strcmp(argv[1], "--chain-dispatch")) return chainMatrix(true);
++    chainFaults = argc == 2 && !std::strcmp(argv[1], "--chain-effects");
++#endif
++    const bool chain = chainFaults || (argc == 2 && !std::strcmp(argv[1], "--chain-caller"));
+ #ifdef P710_RUST_SAVE
+     if (argc == 2 && !std::strcmp(argv[1], "--route-effects")) {
+         try { return routeEffects(); }
+@@ -2047,7 +2066,7 @@
+     laptopEffect = argc == 2 && !std::strcmp(argv[1], "--laptop-effects");
+     laptopCases = laptopEffect || (argc == 2 && !std::strcmp(argv[1], "--laptop-preflight"));
+     eventCases = eventEffects || laptopCases || (argc == 2 && !std::strcmp(argv[1], "--event-preflight"));
+-    const bool commit = fixedEffect || eventCases || (argc == 2 && !std::strcmp(argv[1], "--commit"));
++    const bool commit = chain || fixedEffect || eventCases || (argc == 2 && !std::strcmp(argv[1], "--commit"));
+     const bool semantic = argc == 2 && !std::strcmp(argv[1], "--semantic");
+     const bool semanticEffects = argc == 2 && !std::strcmp(argv[1], "--semantic-effects");
+     const bool tacticalSpan = argc == 2 && !std::strcmp(argv[1], "--tactical-span");
+@@ -2138,7 +2157,7 @@
+     };
+     constexpr TeamFault teamCases[] = {TeamFault::EarlyOnce, TeamFault::EarlyPersistent, TeamFault::Follow,
+         TeamFault::LateOnce, TeamFault::LatePersistent, TeamFault::LateStatus, TeamFault::Clean};
+-    const unsigned runs = teamEffects ? sizeof teamCases / sizeof *teamCases : sourceEffect ? prefixRuns : semanticEffects ? 4 * prefixRuns :
++    const unsigned runs = chain ? (chainFaults ? 6u : 2u) : teamEffects ? sizeof teamCases / sizeof *teamCases : sourceEffect ? prefixRuns : semanticEffects ? 4 * prefixRuns :
+         optionCommit ? 5u : fixedEffect ? 2 * prefixRuns : semantic
+         ? sizeof semanticScenarios / sizeof *semanticScenarios
+         : (eventCases ? (laptopEffect ? sizeof laptopFaults / sizeof *laptopFaults : laptopCases ? laptopAbsentCase + 1u : eventEffects ? 4 * prefixRuns : 3u) : tacticalShort || clockShort ? 2u :
+@@ -2154,6 +2173,13 @@
+                             (tacticalTeamReject ? Scenario::TacticalTeamReject :
+                             (tacticalEntry ? Scenario::TacticalEntry :
+                                 (clockEntry ? Scenario::ClockEntry : Scenario::Ordinary))))))));
++        if (chain) {
++            // Real LoadSavedGame: short 187, damaged decisions, then a clean legacy commit.
++            chainCurrent = iCase == 0;
++            chainAbort = chainCurrent || (chainFaults && (iCase == 1 || iCase == 3));
++            constexpr unsigned faults[] = {0, 4, 3, 6, 5, 0};
++            chainCallerStart(chainFaults ? faults[iCase] : 0, chainCurrent);
++        }
+         prefixFault = prefixFaults[iCase % prefixRuns];
+         decisionRetry = invalidDecision && (sourceEffect || scenario == Scenario::OldCommit);
+         invalidDecision = (sourceEffect || semanticEffects) && prefixRejected();
+@@ -2296,6 +2322,13 @@
+         if (optionCommit)
+             check(optionReads == unsigned(!legacyOptions()) && optionConsumers == unsigned(!shortOptions));
+         verifyCase(id, outcome, result);
++        if (chain) {
++            check(!p.buffer && p.frees == 1 && !p.backendOwned && p.world == unsigned(!chainAbort));
++#ifdef P710_RUST_SAVE
++            check(chainCallerCount() == (chainCurrent || (chainFaults && iCase < 5) ? 2u : 1u));
++            check((poolSteps == 0) == chainAbort);
++#endif
++        }
+         check(entryPhase == (eventRead ? 2u : 0u));
+         check(p.headerReached == (headerPasses || outcome == AtHeader || headerReturns));
+ #ifdef P710_RUST_SAVE
+@@ -2368,7 +2401,8 @@
+     }
+     if (!allOK) return 1;
+     if (record) return 0;
+-    if (dispatch)
++    if (chain) std::puts("PASS: chain caller frees once, preserves state and reaches next commit");
++    else if (dispatch)
+         std::printf("input: %u capacity and %u length calls\n", totalCapacity, totalLength);
+     else if (effects)
+         std::printf("input: %u rejected substitutions\n", runs);
