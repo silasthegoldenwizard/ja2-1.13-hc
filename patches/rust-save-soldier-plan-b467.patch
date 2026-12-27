@@ -1,0 +1,388 @@
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -9817,7 +9817,41 @@
+ namespace {
+ constexpr UINT32 ReadSoldier = 1, RecoverCost = 2, FixGermanNeutral = 4, ResetAttacker = 8;
+ 
+-UINT32 NativeSoldierSlot(UINT32 version, UINT8 active)
++#ifdef P710_RUST_SAVE
++// One damaged field leaves two independent witnesses for the legacy retry.
++// Never infer a decision from a split vote or pass the error sentinel to a reader.
++template<class Retry, class Valid>
++UINT32 SoldierDecision(Ja2SaveSoldierDecision answer, Retry retry, Valid valid)
++{
++	const UINT32 a = answer.value, b = ~answer.complement, c = answer.copy;
++	if (a == b && b == c && valid(a)) return a;
++	const UINT32 value = retry();
++	if (valid(value) && (int(value == a) + int(value == b) + int(value == c) >= 2))
++		return value;
++	return UINT32_MAX;
++}
++
++UINT32 SavedSoldierSlot(UINT32 version, UINT8 active)
++{
++	static_assert(TOTAL_SOLDIERS == 1284);
++	return SoldierDecision(ja2_save_soldier_slot_checked(version, active),
++		[=] { return ja2_save_soldier_slot(version, active); },
++		[=](UINT32 plan) {
++			return !active ? plan == 0 : plan == ReadSoldier || plan == (ReadSoldier | ResetAttacker) ||
++				plan == (ReadSoldier | ResetAttacker | FixGermanNeutral) ||
++				plan == (ReadSoldier | ResetAttacker | FixGermanNeutral | RecoverCost);
++		});
++}
++
++UINT32 SavedKeyCount(UINT32 version, UINT8 present)
++{
++	static_assert(NUM_KEYS_OLD == 64 && NUM_KEYS == 255);
++	return SoldierDecision(ja2_save_soldier_keys_checked(version, present),
++		[=] { return ja2_save_soldier_keys(version, present); },
++		[=](UINT32 count) { return !present ? count == 0 : count == NUM_KEYS_OLD || count == NUM_KEYS; });
++}
++#else
++UINT32 SavedSoldierSlot(UINT32 version, UINT8 active)
+ {
+ 	if (!active) return 0;
+ 	UINT32 plan = ReadSoldier;
+@@ -9827,29 +9861,11 @@
+ 	return plan;
+ }
+ 
+-UINT32 SavedSoldierSlot(UINT32 version, UINT8 active)
+-{
+-#ifdef P710_RUST_SAVE
+-	static_assert(TOTAL_SOLDIERS == 1284);
+-	const auto plan = ja2_save_soldier_slot(version, active);
+-	if (!active && !plan) return plan;
+-	if (active && (plan & ReadSoldier) && !(plan & ~(ReadSoldier | RecoverCost | FixGermanNeutral | ResetAttacker)) &&
+-	    bool(plan & RecoverCost) == (version < 83) && bool(plan & FixGermanNeutral) == (version < 94) &&
+-	    bool(plan & ResetAttacker) == (version < 99)) return plan;
+-#endif
+-	return NativeSoldierSlot(version, active);
+-}
+-
+ UINT32 SavedKeyCount(UINT32 version, UINT8 present)
+ {
+-	const UINT32 expected = !present ? 0 : version < MORE_LOCKS_AND_KEYS ? NUM_KEYS_OLD : NUM_KEYS;
+-#ifdef P710_RUST_SAVE
+-	static_assert(MORE_LOCKS_AND_KEYS == 153 && NUM_KEYS_OLD == 64 && NUM_KEYS == 255);
+-	const auto count = ja2_save_soldier_keys(version, present);
+-	if (count == expected) return count;
+-#endif
+-	return expected;
+-}
++	return !present ? 0 : version < MORE_LOCKS_AND_KEYS ? NUM_KEYS_OLD : NUM_KEYS;
++}
++#endif
+ }
+ 
+ BOOLEAN LoadSoldierStructure(CHAR8** ppBuffer)
+@@ -9884,6 +9900,7 @@
+ 		// only continue if the soldier is active
+ 		const auto version = guiCurrentSaveGameVersion;
+ 		const auto plan = SavedSoldierSlot(version, ubActive);
++		if (plan == UINT32_MAX) return FALSE;
+ 		if (plan & ReadSoldier)
+ 		{
+ 			//Read in the saved soldier info into a Temp structure
+@@ -9937,7 +9954,14 @@
+ 				return(FALSE);
+ 			}
+ 
+-			const auto keys = SavedKeyCount(guiCurrentSaveGameVersion, ubOne);
++			// Creation and path callbacks may have changed the version.
++			const auto current = guiCurrentSaveGameVersion;
++			const auto keys = SavedKeyCount(current, ubOne);
++#ifdef P710_RUST_SAVE
++			if (keys == UINT32_MAX || (keys && !Menptr[cnt].pKeyRing)) return FALSE;
++#endif
++			const auto repairs = version == current ? plan : SavedSoldierSlot(current, 1);
++			if (repairs == UINT32_MAX) return FALSE;
+ 			if (keys)
+ 			{
+ 				// Keys belong to the saved slot, not the ID returned by TacticalCreateSoldier.
+@@ -9949,8 +9973,6 @@
+ 				Assert(Menptr[cnt].pKeyRing == NULL);
+ 			}
+ 
+-			// Keep the original version lookup after the creation and path callbacks.
+-			const auto repairs = version == guiCurrentSaveGameVersion ? plan : NativeSoldierSlot(guiCurrentSaveGameVersion, 1);
+ 			auto& soldier = Menptr[cnt];
+ 			if ((repairs & RecoverCost) && soldier.ubProfile != NO_PROFILE)
+ 			{
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1178,7 +1178,7 @@
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_save_header_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_save_header_tests PRIVATE P710_RUST_SAVE)
+-  foreach(symbol IN ITEMS embedded_step restore_next soldier_slot soldier_keys soldier_span_187 soldier_path_count soldier_waypoint profile_items profile_item opinion_columns expand_opinion profile_prefix profile_span profile_prefix_checked profile_span_checked profile_count profile_action header_route quick_load slot hint navigate shortcut turn layout select filename header version field read elements
++  foreach(symbol IN ITEMS embedded_step restore_next soldier_slot soldier_keys soldier_slot_checked soldier_keys_checked soldier_span_187 soldier_path_count soldier_waypoint profile_items profile_item opinion_columns expand_opinion profile_prefix profile_span profile_prefix_checked profile_span_checked profile_count profile_action header_route quick_load slot hint navigate shortcut turn layout select filename header version field read elements
+       history_encode history_decode finance_encode finance_decode
+       history_page finance_page ledger_count ledger_last
+       finance_scan finance_sum finance_debits posting cash_pack cash_unpack
+--- a/tests/native-core/native_save_header_tests.cpp
++++ b/tests/native-core/native_save_header_tests.cpp
+@@ -58,6 +58,7 @@
+ extern void ClearFilesList();
+ #include "BufferMan.h"
+ #include "Strategic Pathing.h"
++#include <language.hpp>
+ #include <limits>
+ #include "SaveLoadGame.h"
+ #include "SaveLoadScreen.h"
+@@ -953,37 +954,74 @@
+     Ring ring, other;
+ };
+ SoldierProbe soldiers;
+-#ifdef P710_RUST_SAVE
++UINT32 afterCreate = SAVE_GAME_VERSION;
++#ifdef P710_RUST_SAVE
++enum class Decision { None, Slot, Keys, Repairs };
+ struct SlotCalls {
+     UINT8 active, keys;
+-    unsigned slots, rings;
+-    bool replaceSlot, replaceKeys;
++    unsigned slots, rings, repairs, retries;
++    Decision fault, pending;
++    unsigned field;
+     UINT32 substitute;
++    bool badRetry;
+ };
+ SlotCalls slotCalls;
+-extern "C" UINT32 __real_ja2_save_soldier_slot(UINT32, UINT8);
+-extern "C" UINT32 __wrap_ja2_save_soldier_slot(UINT32 version, UINT8 active) {
+-    const auto plan = __real_ja2_save_soldier_slot(version, active);
++Ja2SaveSoldierDecision inspectDecision(Decision kind, Ja2SaveSoldierDecision result, UINT32 expected) {
++    auto& c = slotCalls;
++    if (result.value != expected || result.complement != ~expected || result.copy != expected ||
++        c.pending != Decision::None) throw std::runtime_error("soldier decision or missing retry");
++    if (kind == c.fault && soldiers.rendered == savedSlot + 1) {
++        c.pending = kind;
++        if (c.field == 0) result.value = c.substitute;
++        if (c.field == 1) result.complement = ~c.substitute;
++        if (c.field == 2) result.copy = c.substitute;
++    }
++    return result;
++}
++extern "C" Ja2SaveSoldierDecision __real_ja2_save_soldier_slot_checked(UINT32, UINT8);
++extern "C" Ja2SaveSoldierDecision __wrap_ja2_save_soldier_slot_checked(UINT32 version, UINT8 active) {
++    const auto plan = __real_ja2_save_soldier_slot_checked(version, active);
+     if (!soldiers.active) return plan;
+     auto& c = slotCalls;
+     const auto expected = !active ? 0u : version <= 82 ? 15u : version <= 93 ? 13u : version <= 98 ? 9u : 1u;
+-    if (version != guiCurrentSaveGameVersion || plan != expected || c.slots + 1 != soldiers.rendered ||
+-        active != (c.slots == savedSlot ? c.active : 0)) throw std::runtime_error("soldier slot call");
+-    ++c.slots;
+-    return c.replaceSlot ? c.substitute : plan;
+-}
+-extern "C" UINT32 __real_ja2_save_soldier_keys(UINT32, UINT8);
+-extern "C" UINT32 __wrap_ja2_save_soldier_keys(UINT32 version, UINT8 present) {
+-    const auto count = __real_ja2_save_soldier_keys(version, present);
++    const bool late = c.slots == soldiers.rendered;
++    if (version != guiCurrentSaveGameVersion ||
++        (late ? (active != 1 || !c.rings || c.repairs++ || version == SAVE_GAME_VERSION) :
++         (c.slots + 1 != soldiers.rendered || active != (c.slots == savedSlot ? c.active : 0))))
++        throw std::runtime_error("soldier slot call");
++    if (!late) ++c.slots;
++    return inspectDecision(late ? Decision::Repairs : Decision::Slot, plan, expected);
++}
++extern "C" Ja2SaveSoldierDecision __real_ja2_save_soldier_keys_checked(UINT32, UINT8);
++extern "C" Ja2SaveSoldierDecision __wrap_ja2_save_soldier_keys_checked(UINT32 version, UINT8 present) {
++    const auto count = __real_ja2_save_soldier_keys_checked(version, present);
+     if (!soldiers.active) return count;
+     auto& c = slotCalls;
+     if (version != guiCurrentSaveGameVersion || c.slots != savedSlot + 1 || soldiers.created != 1 ||
+-        c.rings++ || present != c.keys || count != (!present ? 0u : version <= 152 ? 64u : 255u))
+-        throw std::runtime_error("soldier keys call");
+-    return c.replaceKeys ? c.substitute : count;
+-}
+-#endif
+-
++        c.rings++ || present != c.keys) throw std::runtime_error("soldier keys call");
++    return inspectDecision(Decision::Keys, count, !present ? 0u : version <= 152 ? 64u : 255u);
++}
++UINT32 retryDecision(Decision kind, UINT32 version, UINT8 flag, UINT32 result) {
++    auto& c = slotCalls;
++    if (version != guiCurrentSaveGameVersion || c.pending != kind || c.retries++ ||
++        flag != (kind == Decision::Slot ? c.active : kind == Decision::Keys ? c.keys : 1))
++        throw std::runtime_error("unexpected soldier retry");
++    c.pending = Decision::None;
++    return c.badRetry ? c.substitute : result;
++}
++extern "C" UINT32 __real_ja2_save_soldier_slot(UINT32, UINT8);
++extern "C" UINT32 __wrap_ja2_save_soldier_slot(UINT32 version, UINT8 active) {
++    const auto value = __real_ja2_save_soldier_slot(version, active);
++    if (!soldiers.active) return value;
++    return retryDecision(soldiers.created ? Decision::Repairs : Decision::Slot, version, active, value);
++}
++extern "C" UINT32 __real_ja2_save_soldier_keys(UINT32, UINT8);
++extern "C" UINT32 __wrap_ja2_save_soldier_keys(UINT32 version, UINT8 present) {
++    const auto value = __real_ja2_save_soldier_keys(version, present);
++    if (!soldiers.active) return value;
++    return retryDecision(Decision::Keys, version, present, value);
++}
++#endif
+ extern "C" BOOLEAN __real__Z21TacticalRemoveSoldier9SoldierID(SoldierID);
+ extern "C" BOOLEAN __wrap__Z21TacticalRemoveSoldier9SoldierID(SoldierID id) {
+     auto& p = soldiers;
+@@ -1008,6 +1046,7 @@
+         !info->pExistingSoldier || info->pExistingSoldier->pKeyRing || info->pExistingSoldier->pMercPath)
+         throw std::runtime_error("soldier creation order");
+     if (p.reject) return nullptr;
++    guiCurrentSaveGameVersion = afterCreate;
+     *id = createdSlot;
+     Menptr[savedSlot].pKeyRing = p.keys ? p.ring.data() : nullptr;
+     Menptr[createdSlot].pKeyRing = p.other.data();
+@@ -1045,18 +1084,21 @@
+     return data;
+ }
+ 
+-enum class SoldierStop { None, Active, Create, Path, Flag, Keys, After, Node, Target };
++enum class SoldierStop { None, Active, Create, Path, Flag, Keys, After, Node, Target, Plan, DecisionError };
+ void soldierCase(SoldierBytes data, UINT8 active, UINT8 keys, SoldierStop stop, unsigned completeNodes = 0) {
+     constexpr unsigned tail = TOTAL_SOLDIERS - savedSlot - 1;
+     const auto keyStart = data.size() - tail - sizeof(Ring);
+     data[savedSlot] = static_cast<CHAR8>(active);
+     data[keyStart - 1] = static_cast<CHAR8>(keys);
+     if (!active) data.assign(TOTAL_SOLDIERS, 0);
+-    else if (!keys) data.erase(data.begin() + keyStart, data.begin() + keyStart + sizeof(Ring));
+-    const auto after = keyStart + (keys ? sizeof(Ring) : 0);
++    const unsigned count = !keys ? 0 : afterCreate <= 152 ? 64 : 255;
++    const auto after = keyStart + count * sizeof(KEY_ON_RING);
++    if (active) data.erase(data.begin() + after, data.begin() + keyStart + sizeof(Ring));
+     auto consumed = data.size();
+     switch (stop) {
+         case SoldierStop::None: break;
++        case SoldierStop::Plan: consumed = savedSlot + 1; break;
++        case SoldierStop::DecisionError: consumed = keyStart; break;
+         case SoldierStop::Active: data.resize(consumed = savedSlot); break;
+         case SoldierStop::Target:
+         case SoldierStop::Create: consumed = keyStart - 5; break;
+@@ -1081,9 +1123,34 @@
+ #ifdef P710_RUST_SAVE
+     slotCalls.active = active;
+     slotCalls.keys = keys;
+-    slotCalls.slots = slotCalls.rings = 0;
+-#endif
++    slotCalls.slots = slotCalls.rings = slotCalls.repairs = slotCalls.retries = 0;
++#endif
++    auto& m = Menptr[savedSlot];
++    auto& profile = gMercProfiles[7];
++    const auto language = g_lang;
++    if (afterCreate != SAVE_GAME_VERSION) {
++        m.ubProfile = 7;
++        m.ubWhatKindOfMercAmI = 0;
++        m.iTotalContractLength = 3;
++        profile.sSalary = 11;
++        profile.uiTotalCostToDate = 5;
++        m.bTeam = OUR_TEAM;
++        m.bAssignment = 0;
++        m.aiData.bNeutral = TRUE;
++        m.ubNextToPreviousAttackerID = 10;
++        g_lang = i18n::Lang::de;
++    }
+     const bool loaded = LoadSoldierStructure(&cursor);
++    guiCurrentSaveGameVersion = SAVE_GAME_VERSION;
++    g_lang = language;
++    if (afterCreate != SAVE_GAME_VERSION) {
++        const bool applied = stop == SoldierStop::None || stop == SoldierStop::After;
++        if (profile.uiTotalCostToDate != (applied && afterCreate <= 82 ? 33u : 5u) ||
++            bool(m.aiData.bNeutral) != !(applied && afterCreate <= 93) ||
++            m.ubNextToPreviousAttackerID.i != (applied && afterCreate <= 98 ? NOBODY.i : 10))
++            throw std::runtime_error("soldier repair effects");
++        m.ubProfile = NO_PROFILE;
++    }
+     p.active = false;
+     Menptr[savedSlot].pKeyRing = Menptr[createdSlot].pKeyRing = nullptr;
+     const auto bytes = cursor - data.data();
+@@ -1094,19 +1161,23 @@
+     record32(active); record32(keys); record32(UINT32(stop)); record32(loaded);
+     record32(failed); record32(bytes); record32(p.rendered); record32(p.created);
+     const bool complete = stop == SoldierStop::None;
+-    check(loaded == complete && failed == (!complete && !p.reject && stop != SoldierStop::Target) && std::size_t(bytes) == consumed,
++    check(loaded == complete && failed == (!complete && !p.reject && stop != SoldierStop::Target &&
++          stop != SoldierStop::Plan && stop != SoldierStop::DecisionError) && std::size_t(bytes) == consumed,
+           "soldier load result or cursor");
+-    check(p.removed == TOTAL_SOLDIERS && p.created == (active && stop != SoldierStop::Active && stop != SoldierStop::Target) &&
++    check(p.removed == TOTAL_SOLDIERS && p.created == (active && stop != SoldierStop::Plan && stop != SoldierStop::Active && stop != SoldierStop::Target) &&
+           p.rendered == (complete ? TOTAL_SOLDIERS : savedSlot + (stop == SoldierStop::After ? 2 : 1)),
+           "soldier slot or continuation");
+ #ifdef P710_RUST_SAVE
+-    const bool gotKeys = active && (complete || stop == SoldierStop::Keys || stop == SoldierStop::After);
++    const bool gotKeys = active && (complete || stop == SoldierStop::DecisionError || stop == SoldierStop::Keys || stop == SoldierStop::After);
+     if (slotCalls.slots != p.rendered - (stop == SoldierStop::Active || stop == SoldierStop::After) ||
+-        slotCalls.rings != unsigned(gotKeys)) throw std::runtime_error("unexpected soldier calls");
++        slotCalls.rings != unsigned(gotKeys) || slotCalls.pending != Decision::None ||
++        slotCalls.retries != unsigned(slotCalls.fault != Decision::None) ||
++        slotCalls.repairs != unsigned(gotKeys && afterCreate != SAVE_GAME_VERSION &&
++            !(slotCalls.fault == Decision::Keys && slotCalls.badRetry))) throw std::runtime_error("unexpected soldier calls");
+ #endif
+     const bool copied = active && keys && (complete || stop == SoldierStop::After);
+     for (unsigned i = 0; i < p.ring.size(); ++i) {
+-        const auto want = copied ? keyAt(i) : KEY_ON_RING{};
++        const auto want = copied && i < count ? keyAt(i) : KEY_ON_RING{};
+         const auto got = p.ring[i];
+         check(got.ubKeyID == want.ubKeyID && got.ubNumber == want.ubNumber &&
+               !p.other[i].ubKeyID && !p.other[i].ubNumber, "soldier key recipient");
+@@ -1321,6 +1392,14 @@
+ 
+ void soldierMatrix() {
+     const auto source = saveSoldiers();
++    if (!recording) {
++        for (UINT32 version : {82u, 83u, 93u, 94u, 98u, 99u, 152u, 153u, UINT32_MAX}) {
++            afterCreate = version;
++            soldierCase(source, 255, 128, SoldierStop::Keys);
++            soldierCase(source, 255, 128, SoldierStop::None);
++        }
++        afterCreate = SAVE_GAME_VERSION;
++    }
+     soldierCase(source, 0, 0, SoldierStop::None);
+     for (auto stop : {SoldierStop::Active, SoldierStop::Create, SoldierStop::Path,
+                       SoldierStop::Flag, SoldierStop::Keys, SoldierStop::After}) {
+@@ -1335,15 +1414,38 @@
+ #ifdef P710_RUST_SAVE
+ void soldierDispatch() {
+     const auto source = saveSoldiers();
+-    for (UINT32 value : {0u, 1u, 2u, 9u, 13u, 15u, 64u, 254u, 255u, 256u, UINT32_MAX}) {
+-        for (bool slot : {true, false}) {
++    for (bool bad : {false, true}) {
++        slotCalls.fault = Decision::Slot;
++        slotCalls.substitute = 1;
++        slotCalls.badRetry = bad;
++        soldierCase(source, 0, 0, bad ? SoldierStop::Plan : SoldierStop::None);
++        slotCalls = {};
++        soldierCase(source, 1, 1, SoldierStop::None);
++    }
++    for (auto kind : {Decision::Slot, Decision::Keys, Decision::Repairs}) {
++        for (UINT32 version : {82u, 83u, 93u, 94u, 98u, 99u, 152u, 153u, 187u, UINT32_MAX}) {
++            if (kind == Decision::Repairs && version == SAVE_GAME_VERSION) continue;
+             for (UINT8 keys : {0, 255}) {
+-                slotCalls.replaceSlot = slot;
+-                slotCalls.replaceKeys = !slot;
+-                slotCalls.substitute = value;
+-                soldierCase(source, 128, keys, SoldierStop::None);
+-                slotCalls = {};
+-                soldierCase(source, 1, 1, SoldierStop::None);
++                const UINT32 expected = kind == Decision::Slot ? 1 :
++                    kind == Decision::Keys ? (!keys ? 0 : version <= 152 ? 64 : 255) :
++                    version <= 82 ? 15 : version <= 93 ? 13 : version <= 98 ? 9 : 1;
++                for (UINT32 value : {0u, 1u, 9u, 13u, 15u, 64u, 255u, UINT32_MAX}) {
++                    if (value == expected) continue;
++                    for (unsigned field : {0u, 1u, 2u}) {
++                        for (bool bad : {false, true}) {
++                            afterCreate = version;
++                            slotCalls.fault = kind;
++                            slotCalls.field = field;
++                            slotCalls.substitute = value;
++                            slotCalls.badRetry = bad;
++                            soldierCase(source, 128, keys, !bad ? SoldierStop::None :
++                                        kind == Decision::Slot ? SoldierStop::Plan : SoldierStop::DecisionError);
++                            slotCalls = {};
++                            afterCreate = SAVE_GAME_VERSION;
++                            soldierCase(source, 1, 1, SoldierStop::None);
++                        }
++                    }
++                }
+             }
+         }
+     }

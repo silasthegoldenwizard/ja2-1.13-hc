@@ -1,0 +1,327 @@
+--- a/Ja2/SavePilotRepairs.inc
++++ b/Ja2/SavePilotRepairs.inc
+@@ -1,20 +1,48 @@
++#ifdef P710_RUST_SAVE
++static_assert(std::is_same_v<decltype(&ja2_save_relocate_pilot), UINT8 (*)(UINT32, UINT8)>);
++static_assert(std::is_same_v<decltype(&ja2_save_relocate_pilot_confirm), UINT8 (*)(UINT32, UINT8, UINT8)>);
++static_assert(std::is_same_v<decltype(&ja2_save_pilot_location), UINT16 (*)(UINT32)>);
++static_assert(std::is_same_v<decltype(&ja2_save_pilot_location_confirm), UINT8 (*)(UINT32, UINT16)>);
++static_assert(std::is_same_v<decltype(&ja2_save_legacy_mercs), UINT8 (*)(UINT32, UINT8)>);
++static_assert(std::is_same_v<decltype(&ja2_save_legacy_mercs_confirm), UINT8 (*)(UINT32, UINT8, UINT8)>);
++static_assert(std::is_same_v<decltype(&ja2_save_refuel_sites), UINT8 (*)(UINT32)>);
++static_assert(std::is_same_v<decltype(&ja2_save_refuel_sites_confirm), UINT8 (*)(UINT32, UINT8)>);
++static_assert(std::is_same_v<decltype(&ja2_save_speck_payments), UINT8 (*)(UINT32)>);
++static_assert(std::is_same_v<decltype(&ja2_save_speck_payments_confirm), UINT8 (*)(UINT32, UINT8)>);
++static_assert(std::is_same_v<decltype(&ja2_save_raid_start), UINT16 (*)(UINT32)>);
++static_assert(std::is_same_v<decltype(&ja2_save_raid_start_confirm), UINT8 (*)(UINT32, UINT16)>);
++
++// Retry only the pure decision with the original inputs, including the draw.
++template<typename Result, typename Plan, typename Confirm, typename... Inputs>
++static bool ConfirmPilotRepair(Result& value, Plan plan, Confirm confirm, Inputs... inputs)
++{
++	for (unsigned attempt = 0; attempt < 2; ++attempt)
++	{
++		value = plan(inputs...);
++		if (confirm(inputs..., value) == 1) return true;
++	}
++	return false;
++}
++#endif
++
+ // Call only after a normal world restore. Engine callbacks can change the
+ // active version, so decide each subsequent repair at its consumption site.
++#ifdef P710_RUST_SAVE
++static bool ApplyPilotAndCampaignRepairs()
++{
++#else
+ static UINT8 ApplyPilotAndCampaignRepairs()
+ {
+ 	UINT8 fallbacks = 0;
+-#ifdef P710_RUST_SAVE
+-	auto select = [&](UINT8 bit, auto proposed, auto expected) {
+-		if (proposed == expected) return proposed;
+-		fallbacks |= bit;
+-		return static_cast<decltype(proposed)>(expected);
+-	};
+ #endif
+ 	const UINT32 pilotVersion = guiCurrentSaveGameVersion;
+ 	const BOOLEAN setUp = pilotVersion >= 61 && pilotVersion <= 65 ? fSkyRiderSetUp : FALSE;
++#ifdef P710_RUST_SAVE
++	UINT8 relocate;
++	if (!ConfirmPilotRepair(relocate, ja2_save_relocate_pilot, ja2_save_relocate_pilot_confirm, pilotVersion, setUp))
++		return false;
++#else
+ 	bool relocate = pilotVersion >= 61 && pilotVersion <= 65 && !setUp;
+-#ifdef P710_RUST_SAVE
+-	relocate = select(1, ja2_save_relocate_pilot(pilotVersion, setUp), relocate);
+ #endif
+ 	if (relocate)
+ 	{
+@@ -23,6 +51,11 @@
+ 
+ 		auto& profile = gMercProfiles[SKYRIDER];
+ 		const UINT32 draw = Random(4);
++#ifdef P710_RUST_SAVE
++		UINT16 location;
++		if (!ConfirmPilotRepair(location, ja2_save_pilot_location, ja2_save_pilot_location_confirm, draw))
++			return false;
++#else
+ 		UINT16 location = 0;
+ 		switch (draw)
+ 		{
+@@ -31,8 +64,6 @@
+ 		case 2: location = 12 | (MAP_ROW_D << 8); break;
+ 		case 3: location = 16 | (MAP_ROW_C << 8); break;
+ 		}
+-#ifdef P710_RUST_SAVE
+-		location = select(2, ja2_save_pilot_location(draw), location);
+ #endif
+ 		if (location)
+ 		{
+@@ -44,12 +75,15 @@
+ 
+ 	const UINT32 mercVersion = guiCurrentSaveGameVersion;
+ 	const BOOLEAN down = mercVersion < 73 ? LaptopSaveInfo.fMercSiteHasGoneDownYet : FALSE;
++#ifdef P710_RUST_SAVE
++	UINT8 repairs;
++	if (!ConfirmPilotRepair(repairs, ja2_save_legacy_mercs, ja2_save_legacy_mercs_confirm, mercVersion, down))
++		return false;
++#else
+ 	UINT8 repairs = 0;
+ 	if (mercVersion < 68) repairs |= 1;
+ 	if (down) repairs |= 2;
+ 	if (mercVersion < 77) repairs |= 4;
+-#ifdef P710_RUST_SAVE
+-	repairs = select(4, ja2_save_legacy_mercs(mercVersion, down), repairs);
+ #endif
+ 	if (repairs & 1)
+ 	{
+@@ -60,25 +94,38 @@
+ 	if (repairs & 4) UpdateMercMercContractInfo();
+ 
+ 	const UINT32 fuelVersion = guiCurrentSaveGameVersion;
++#ifdef P710_RUST_SAVE
++	UINT8 refuel;
++	if (!ConfirmPilotRepair(refuel, ja2_save_refuel_sites, ja2_save_refuel_sites_confirm, fuelVersion))
++		return false;
++#else
+ 	bool refuel = fuelVersion <= 89;
+-#ifdef P710_RUST_SAVE
+-	refuel = select(8, ja2_save_refuel_sites(fuelVersion), refuel);
+ #endif
+ 	if (refuel) UpdateRefuelSiteAvailability();
+ 	HandleHelicopterOnGroundGraphic();
+ 
+ 	const UINT32 paymentsVersion = guiCurrentSaveGameVersion;
++#ifdef P710_RUST_SAVE
++	UINT8 estimate;
++	if (!ConfirmPilotRepair(estimate, ja2_save_speck_payments, ja2_save_speck_payments_confirm, paymentsVersion))
++		return false;
++#else
+ 	bool estimate = paymentsVersion < 91;
+-#ifdef P710_RUST_SAVE
+-	estimate = select(16, ja2_save_speck_payments(paymentsVersion), estimate);
+ #endif
+ 	if (estimate) CalcAproximateAmountPaidToSpeck();
+ 
+ 	const UINT32 raidVersion = guiCurrentSaveGameVersion;
++#ifdef P710_RUST_SAVE
++	UINT16 minutes;
++	if (!ConfirmPilotRepair(minutes, ja2_save_raid_start, ja2_save_raid_start_confirm, raidVersion))
++		return false;
++#else
+ 	UINT16 minutes = raidVersion < RAID_EVENTS ? 7 * 60 : UINT16_MAX;
+-#ifdef P710_RUST_SAVE
+-	minutes = select(32, ja2_save_raid_start(raidVersion), minutes);
+ #endif
+ 	if (minutes != UINT16_MAX) AddEveryDayStrategicEvent(EVENT_DAILY_RAID_EVENTS, minutes, 0);
++#ifdef P710_RUST_SAVE
++	return true;
++#else
+ 	return fallbacks;
++#endif
+ }
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -9693,7 +9693,11 @@
+ #endif
+ 		return TRUE;
+ 
++#ifdef P710_RUST_SAVE
++	if (!ApplyPilotAndCampaignRepairs()) return FALSE;
++#else
+ 	ApplyPilotAndCampaignRepairs();
++#endif
+ 
+ 	ResumeLoadedGame();
+ 
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -800,11 +800,17 @@
+   target_compile_definitions(p710_native_pilot_save_tests PRIVATE P710_RUST_SAVE)
+   target_link_options(p710_native_pilot_save_tests PRIVATE
+     "LINKER:--wrap=ja2_save_relocate_pilot"
++    "LINKER:--wrap=ja2_save_relocate_pilot_confirm"
+     "LINKER:--wrap=ja2_save_pilot_location"
++    "LINKER:--wrap=ja2_save_pilot_location_confirm"
+     "LINKER:--wrap=ja2_save_legacy_mercs"
++    "LINKER:--wrap=ja2_save_legacy_mercs_confirm"
+     "LINKER:--wrap=ja2_save_refuel_sites"
++    "LINKER:--wrap=ja2_save_refuel_sites_confirm"
+     "LINKER:--wrap=ja2_save_speck_payments"
+-    "LINKER:--wrap=ja2_save_raid_start")
++    "LINKER:--wrap=ja2_save_speck_payments_confirm"
++    "LINKER:--wrap=ja2_save_raid_start"
++    "LINKER:--wrap=ja2_save_raid_start_confirm")
+   add_test(NAME save.pilot_dispatch COMMAND p710_native_pilot_save_tests --pilot-dispatch)
+ endif()
+ 
+--- a/tests/native-core/native_pilot_save_tests.cpp
++++ b/tests/native-core/native_pilot_save_tests.cpp
+@@ -4,6 +4,7 @@
+ #include <cstdlib>
+ #include <cstring>
+ #include <vector>
++#include <type_traits>
+ namespace {
+ using Words=std::vector<UINT32>;
+ Words actions;
+@@ -11,7 +12,9 @@
+ Words trace;
+ unsigned cases,moment,replacement;
+ constexpr unsigned MAXMERCS=1284,SKYRIDER=97,EVENT_DAILY_RAID_EVENTS=106;
++#ifndef P710_RUST_SAVE
+ constexpr INT16 MAP_ROW_B=2,MAP_ROW_C=3,MAP_ROW_D=4,MAP_ROW_E=5;
++#endif
+ struct SOLDIERTYPE{UINT16 ubID;INT8 bVehicleUnderRepairID;};
+ SOLDIERTYPE Menptr[MAXMERCS+1];
+ struct MERCPROFILESTRUCT{INT16 sSectorX,sSectorY;INT8 bSectorZ;};
+@@ -53,17 +56,61 @@
+ #ifdef P710_RUST_SAVE
+ #include "ja2_save.h"
+ namespace {
+-unsigned plans,substitute;
+-UINT8 rejected;
++unsigned plans,substitute,persistent,confirmations,decisions;
++UINT32 proposed;
++bool retry;
+ template<class T> T propose(unsigned id,T value,UINT32 expected){
+-    check(id==plans+1 || (id==3 && plans==1),"order");plans=id;
++    check(retry ? id==plans : id==plans+1 || (id==3 && plans==1),"order");
++    if(!retry)++decisions;
++    plans=id;
+     check(value==expected,"Rust decision");
+-    if(!substitute)return value;
+-    rejected|=1u<<(id-1);
+-    if(substitute==1)return value^1u;
+-    if(substitute==2)return value^T(-1);
+-    return value^(sizeof(T)==1?128u:0x8000u);
+-}
++    if(substitute && (persistent ? persistent==id : !retry)){
++        if(substitute==1)value^=1u;
++        if(substitute==2)value^=T(-1);
++        if(substitute==3)value^=sizeof(T)==1?128u:0x8000u;
++    }
++    proposed=value;
++    return value;
++}
++UINT8 confirm(unsigned id,UINT32 action,UINT8 valid){
++    check(id==plans && action==proposed,"confirmation order and value");
++    ++confirmations;
++    const bool fault=substitute && (persistent ? persistent==id : !retry);
++    check(valid==!(fault && substitute<=3),"confirmation result");
++    if(fault && substitute>=4)valid=substitute==4?0:255;
++    retry=valid!=1;
++    return valid;
++}
++}
++extern "C" UINT8 __real_ja2_save_relocate_pilot_confirm(UINT32, UINT8, UINT8);
++extern "C" UINT8 __wrap_ja2_save_relocate_pilot_confirm(UINT32 version, UINT8 set_up, UINT8 action){
++    check(version==guiCurrentSaveGameVersion && set_up==(version>=61 && version<=65?fSkyRiderSetUp:0),"relocate_pilot inputs");
++    return confirm(1,action,__real_ja2_save_relocate_pilot_confirm(version, set_up,action));
++}
++extern "C" UINT8 __real_ja2_save_pilot_location_confirm(UINT32, UINT16);
++extern "C" UINT8 __wrap_ja2_save_pilot_location_confirm(UINT32 draw, UINT16 action){
++    check(draw==number,"pilot_location inputs");
++    return confirm(2,action,__real_ja2_save_pilot_location_confirm(draw,action));
++}
++extern "C" UINT8 __real_ja2_save_legacy_mercs_confirm(UINT32, UINT8, UINT8);
++extern "C" UINT8 __wrap_ja2_save_legacy_mercs_confirm(UINT32 version, UINT8 site_went_down, UINT8 action){
++    check(version==guiCurrentSaveGameVersion && site_went_down==(version<73?LaptopSaveInfo.fMercSiteHasGoneDownYet:0),"legacy_mercs inputs");
++    return confirm(3,action,__real_ja2_save_legacy_mercs_confirm(version, site_went_down,action));
++}
++extern "C" UINT8 __real_ja2_save_refuel_sites_confirm(UINT32, UINT8);
++extern "C" UINT8 __wrap_ja2_save_refuel_sites_confirm(UINT32 version, UINT8 action){
++    check(version==guiCurrentSaveGameVersion,"refuel_sites inputs");
++    return confirm(4,action,__real_ja2_save_refuel_sites_confirm(version,action));
++}
++extern "C" UINT8 __real_ja2_save_speck_payments_confirm(UINT32, UINT8);
++extern "C" UINT8 __wrap_ja2_save_speck_payments_confirm(UINT32 version, UINT8 action){
++    check(version==guiCurrentSaveGameVersion,"speck_payments inputs");
++    return confirm(5,action,__real_ja2_save_speck_payments_confirm(version,action));
++}
++extern "C" UINT8 __real_ja2_save_raid_start_confirm(UINT32, UINT16);
++extern "C" UINT8 __wrap_ja2_save_raid_start_confirm(UINT32 version, UINT16 action){
++    check(version==guiCurrentSaveGameVersion,"raid_start inputs");
++    return confirm(6,action,__real_ja2_save_raid_start_confirm(version,action));
+ }
+ extern "C" UINT8 __real_ja2_save_relocate_pilot(UINT32,UINT8);
+ extern "C" UINT8 __wrap_ja2_save_relocate_pilot(UINT32 v,UINT8 setup){
+@@ -79,7 +126,7 @@
+ extern "C" UINT8 __real_ja2_save_legacy_mercs(UINT32,UINT8);
+ extern "C" UINT8 __wrap_ja2_save_legacy_mercs(UINT32 v,UINT8 down){
+     check(v==guiCurrentSaveGameVersion && down==(v<=72?LaptopSaveInfo.fMercSiteHasGoneDownYet:0),"site");
+-    check((plans==2)==(!actions.empty()),"conditional draw");
++    if(!retry)check((plans==2)==(!actions.empty()),"conditional draw");
+     return propose(3,__real_ja2_save_legacy_mercs(v,down),(v<=67?1:0)+(down?2:0)+(v<=76?4:0));
+ }
+ extern "C" UINT8 __real_ja2_save_refuel_sites(UINT32);
+@@ -100,13 +147,15 @@
+ #include "SavePilotRepairs.inc"
+ void isolated(){
+ #ifdef P710_RUST_SAVE
+-    plans=rejected=0;
+-#endif
++    plans=confirmations=decisions=0;retry=false;
++    check(ApplyPilotAndCampaignRepairs()==!persistent,"repair status");
++    if(persistent){
++        check(plans==persistent && confirmations==plans+1,"bounded rejection");
++        return;
++    }
++    check(plans==6 && !retry && confirmations==decisions*(substitute?2u:1u),"decision count");
++#else
+     const auto mask=ApplyPilotAndCampaignRepairs();
+-#ifdef P710_RUST_SAVE
+-    check(plans==6,"plan count");
+-    check(mask==rejected,"selected adapter branches");
+-#else
+     check(!mask,"native selection");
+ #endif
+ }
+@@ -136,11 +185,24 @@
+ #ifdef P710_RUST_SAVE
+     if(argc==2 && !std::strcmp(argv[1],"--pilot-dispatch")){
+         matrix();const auto reference=trace;
+-        for(unsigned bad=1;bad<=3;bad++){
++        for(unsigned bad=1;bad<=5;bad++){
+             substitute=bad;matrix();check(trace==reference,"substitution trace");
+             substitute=0;matrix();check(trace==reference,"follow-up trace");
+         }
+-        std::puts("PASS: pilot substitutions and clean follow-ups");
++        auto sample=[](){run(61,0,2,3,255);};
++        sample();const auto complete=actions;
++        constexpr unsigned lengths[]={0,3,3,4,6,7};
++        for(unsigned stage=1;stage<=6;++stage)for(unsigned bad=1;bad<=5;++bad){
++            persistent=stage;substitute=bad;sample();
++            check(actions==Words(complete.begin(),complete.begin()+8*lengths[stage-1]),"callback prefix");
++            auto& p=gMercProfiles[97];
++            check(p.sSectorX==(stage<=2?9:16) && p.sSectorY==(stage<=2?1:3) &&
++                  p.bSectorZ==(stage<=2?2:0),"profile boundary");
++            check(changed()==(stage<=3?0:MAXMERCS) &&
++                  LaptopSaveInfo.fFirstVisitSinceServerWentDown==(stage<=3?7:2),"MERC boundary");
++            persistent=substitute=0;sample();check(actions==complete,"clean follow-up");
++        }
++        std::puts("PASS: pilot confirmations, persistent rejection and clean follow-ups");
+         return 0;
+     }
+ #endif

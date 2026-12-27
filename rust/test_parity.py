@@ -1562,7 +1562,7 @@ class WholeGameTests(unittest.TestCase):
 
     def test_exports_cannot_replace_linked_callers(self):
         adapters = backends.all_adapters(parity.PROFILES)
-        symbols = sorted(set().union(*adapters.values()))
+        symbols = sorted(backends.complete_exports(set().union(*adapters.values())))
         build = Path("/build")
         paths = {f"/build/{name}.o": name for name in adapters}
         for source, archive in backends.MEMBERS.items():
@@ -1574,6 +1574,12 @@ class WholeGameTests(unittest.TestCase):
             backends.check_trace(data.encode(), adapters, build, paths)
         for path, source in paths.items():
             data += "".join(f"ld: {path}: reference to {symbol}\n" for symbol in sorted(adapters[source]))
+        legacy = "ja2_save_strategic_ai_span_187"
+        definition = f"ld: /build/{backends.provider(legacy)}(part.o): definition of {legacy}\n"
+        with self.assertRaises(RuntimeError):
+            backends.check_trace(data.replace(definition, "").encode(), adapters, build, paths)
+        with self.assertRaises(RuntimeError):
+            backends.check_trace((data + f"ld: {next(iter(paths))}: reference to {legacy}\n").encode(), adapters, build, paths)
         observed = backends.check_trace(data.encode(), adapters, build, paths)
         self.assertEqual(observed["NativeText.cpp"], sorted(adapters["NativeText.cpp"]))
         for value in (data.replace("NativeText.cpp", "probe.cpp", 1), data.split("\n", 1)[1],
@@ -1586,6 +1592,12 @@ class WholeGameTests(unittest.TestCase):
         counted = data.replace("reference to ja2_", "reference to __wrap_ja2_")
         counted += "".join(f"ld: {counter}: definition of __wrap_{s}\n" for s in symbols)
         self.assertEqual(backends.check_trace(counted.encode(), adapters, build, paths, counter=counter), observed)
+        missing = counted.replace(f"ld: {counter}: definition of __wrap_{legacy}\n", "")
+        with self.assertRaises(RuntimeError):
+            backends.check_trace(missing.encode(), adapters, build, paths, counter=counter)
+        with self.assertRaises(RuntimeError):
+            backends.check_trace((data + "ld: /build/libja2_save_ffi.a(part.o): definition of ja2_save_unexpected\n").encode(), adapters, build, paths)
+
         for value in (data, counted.replace("__wrap_", "", 1), counted.replace("rust-calls.o", "stub.o", 1)):
             with self.assertRaises(RuntimeError):
                 backends.check_trace(value.encode(), adapters, build, paths, counter=counter)
@@ -2201,83 +2213,106 @@ static_assert(sizeof(Fields) == 13 && sizeof(Wire) == 18);
         adapters = backends.all_adapters(parity.PROFILES)
         names = {"ja2_save_filename", "ja2_save_field", "ja2_save_read",
                  "ja2_save_delivery_action",
-                 "ja2_save_campaign_block",
-                 "ja2_save_merc_intro",
-                 "ja2_save_cancel_orders",
-                 "ja2_save_tixa_map",
-                 "ja2_save_merc_day",
-                 "ja2_save_merc_index",
-                 "ja2_save_restore_sector",
-                 "ja2_save_restore_light",
-                 "ja2_save_end_load",
-                 "ja2_save_restore_lock",
-                 "ja2_save_restore_visibility",
-                 "ja2_save_pending_teams",
-                 "ja2_save_relocate_pilot",
-                 "ja2_save_pilot_location",
-                 "ja2_save_legacy_mercs",
-                 "ja2_save_refuel_sites",
-                 "ja2_save_speck_payments",
-                 "ja2_save_raid_start",
-                 "ja2_save_resume_plan",
-                 "ja2_save_inventory_load",
-                 "ja2_save_reinforcement_bound",
-                 "ja2_save_reinforcement_turn",
-                 "ja2_save_player_control",
-                 "ja2_save_drop_disguise",
-                 "ja2_save_final_action",
-                 "ja2_save_section_action",
+                 "ja2_save_campaign_block", "ja2_save_campaign_block_confirm",
+                 "ja2_save_merc_intro", "ja2_save_merc_intro_confirm",
+                 "ja2_save_cancel_orders", "ja2_save_cancel_orders_confirm",
+                 "ja2_save_tixa_map", "ja2_save_tixa_map_confirm",
+                 "ja2_save_merc_day", "ja2_save_merc_day_confirm",
+                 "ja2_save_merc_index", "ja2_save_merc_index_confirm",
+                 "ja2_save_pool_step", "ja2_save_pool_step_confirm",
+                 "ja2_save_entry_alternate", "ja2_save_entry_alternate_confirm",
+                 "ja2_save_entry_world", "ja2_save_entry_world_confirm",
+                 "ja2_save_entry_sector", "ja2_save_entry_sector_confirm",
+                 "ja2_save_entry_heli", "ja2_save_entry_heli_confirm",
+                 "ja2_save_restore_sector", "ja2_save_restore_sector_confirm",
+                 "ja2_save_restore_light", "ja2_save_restore_light_confirm",
+                 "ja2_save_end_load", "ja2_save_end_load_confirm",
+                 "ja2_save_restore_lock", "ja2_save_restore_lock_confirm",
+                 "ja2_save_restore_visibility", "ja2_save_restore_visibility_confirm",
+                 "ja2_save_pending_teams", "ja2_save_pending_teams_confirm",
+                 "ja2_save_relocate_pilot", "ja2_save_relocate_pilot_confirm",
+                 "ja2_save_pilot_location", "ja2_save_pilot_location_confirm",
+                 "ja2_save_legacy_mercs", "ja2_save_legacy_mercs_confirm",
+                 "ja2_save_refuel_sites", "ja2_save_refuel_sites_confirm",
+                 "ja2_save_speck_payments", "ja2_save_speck_payments_confirm",
+                 "ja2_save_raid_start", "ja2_save_raid_start_confirm",
+                 "ja2_save_resume_plan", "ja2_save_resume_plan_confirm",
+                 "ja2_save_inventory_load", "ja2_save_inventory_load_confirm",
+                 "ja2_save_reinforcement_bound", "ja2_save_reinforcement_bound_confirm",
+                 "ja2_save_reinforcement_turn", "ja2_save_reinforcement_turn_confirm",
+                 "ja2_save_player_control", "ja2_save_player_control_confirm",
+                 "ja2_save_drop_disguise", "ja2_save_drop_disguise_confirm",
+                 "ja2_save_final_action", "ja2_save_final_action_confirm",
+                 "ja2_save_section_action", "ja2_save_section_action_confirm",
                  "ja2_save_general_layout", "ja2_save_general_restore",
-                 "ja2_save_knowledge_bytes", "ja2_save_dealer_status_count",
-                 "ja2_save_file_next", "ja2_save_restore_next", "ja2_save_embedded_step",
-                 "ja2_save_soldier_body_187",
-                 "ja2_save_soldier_target_187",
+                 "ja2_save_general_layout_confirm", "ja2_save_general_restore_confirm",
+                 "ja2_save_knowledge_bytes", "ja2_save_knowledge_bytes_confirm", "ja2_save_dealer_status_count",
+                 "ja2_save_file_next", "ja2_save_file_next_confirm", "ja2_save_restore_next", "ja2_save_embedded_step",
+                 "ja2_save_restore_next_checked", "ja2_save_embedded_step_checked",
+                 "ja2_save_soldier_body_187", "ja2_save_soldier_body_prefix_187",
+            "ja2_save_soldier_prefix_187", "ja2_save_soldier_checked_prefix_187",
+                 "ja2_save_soldier_target_187", "ja2_save_soldier_target_187_checked",
                  "ja2_save_soldier_span_187",
-                 "ja2_save_file_mail_span_187",
-                 "ja2_save_strategic_span_187",
-                 "ja2_save_map_knowledge_span_187",
-                 "ja2_save_dialogue_span_187",
-                 "ja2_save_dealer_item", "ja2_save_dealer_span_187",
-                 "ja2_save_general_span_187",
-                 "ja2_save_flight_span_187",
-                 "ja2_save_turn_span_187",
-                 "ja2_save_explosion_span_187",
-                 "ja2_save_garrison_links", "ja2_save_garrison_count", "ja2_save_strategic_ai_span_187",
-                 "ja2_save_cursor_span_187",
-                 "ja2_save_backup_span_187",
-                 "ja2_save_order_bytes", "ja2_save_renewal_count", "ja2_save_delivery_span_187",
-                 "ja2_save_postal_span_187",
-                 "ja2_save_campaign_span_187",
-                 "ja2_save_history_span_187",
-                 "ja2_save_division_span_187",
-                 "ja2_save_militia_span_187",
-                 "ja2_save_pool_span_187",
-                 "ja2_save_rebel_events_187",
-                 "ja2_save_rebel_span_187",
+                 "ja2_save_file_mail_span_187", "ja2_save_file_mail_prefix_checked_187",
+                 "ja2_save_strategic_span_187", "ja2_save_strategic_prefix_checked_187",
+                 "ja2_save_map_knowledge_span_187", "ja2_save_map_knowledge_prefix_checked_187",
+                 "ja2_save_dialogue_span_187", "ja2_save_dialogue_prefix_checked_187",
+                 "ja2_save_dealer_item", "ja2_save_dealer_item_confirm", "ja2_save_dealer_status_count_confirm",
+                 "ja2_save_dealer_span_187", "ja2_save_dealer_prefix_checked_187",
+                 "ja2_save_general_span_187", "ja2_save_general_prefix_checked_187",
+                 "ja2_save_flight_span_187", "ja2_save_flight_prefix_checked_187",
+                 "ja2_save_turn_span_187", "ja2_save_turn_prefix_checked_187",
+                 "ja2_save_explosion_span_187", "ja2_save_explosion_prefix_checked_187",
+                 "ja2_save_garrison_links", "ja2_save_garrison_count", "ja2_save_garrison_links_checked", "ja2_save_garrison_count_checked", "ja2_save_strategic_ai_span_187",
+           "ja2_save_strategic_ai_prefix_checked_187", "ja2_save_strategic_ai_prefix_recheck_187",
+                 "ja2_save_cursor_span_187", "ja2_save_cursor_prefix_checked_187",
+                 "ja2_save_backup_span_187", "ja2_save_backup_prefix_checked_187",
+                 "ja2_save_order_bytes", "ja2_save_renewal_count", "ja2_save_order_bytes_checked", "ja2_save_renewal_count_checked", "ja2_save_delivery_span_187", "ja2_save_delivery_prefix_checked_187",
+                 "ja2_save_postal_span_187", "ja2_save_postal_prefix_checked_187",
+                 "ja2_save_campaign_span_187", "ja2_save_campaign_prefix_checked_187",
+                 "ja2_save_history_span_187", "ja2_save_history_prefix_checked_187",
+                 "ja2_save_division_span_187", "ja2_save_division_prefix_checked_187",
+                 "ja2_save_militia_span_187", "ja2_save_militia_prefix_checked_187",
+                 "ja2_save_pool_span_187", "ja2_save_pool_prefix_checked_187",
+                 "ja2_save_rebel_events_187", "ja2_save_rebel_events_prefix_checked_187",
+                 "ja2_save_rebel_span_187", "ja2_save_rebel_prefix_checked_187",
                  "ja2_save_soldier_path_count", "ja2_save_soldier_waypoint",
                  "ja2_save_soldier_slot", "ja2_save_soldier_keys",
+                 "ja2_save_soldier_slot_checked", "ja2_save_soldier_keys_checked",
                  "ja2_save_nested_minimum", "ja2_save_profile_items", "ja2_save_profile_item",
                  "ja2_save_profile_checksum_187",
-                 "ja2_save_profile_prefix", "ja2_save_profile_span",
+                 "ja2_save_profile_prefix", "ja2_save_profile_span", "ja2_save_profile_prefix_checked", "ja2_save_profile_span_checked",
                  "ja2_save_opinion_columns", "ja2_save_expand_opinion",
                  "ja2_save_profile_count", "ja2_save_profile_action",
+                 "ja2_save_profile_count_checked", "ja2_save_profile_action_checked",
                  "ja2_save_input_capacity", "ja2_save_input_length",
                  "ja2_save_load_preflight", "ja2_save_load_failure_message",
                  "ja2_save_completion", "ja2_save_load_slot", "ja2_save_option_source",
-                 "ja2_save_tactical_teams", "ja2_save_fixed_span", "ja2_save_event_span", "ja2_save_laptop_span"}
+                 "ja2_save_tactical_teams", "ja2_save_tactical_teams_confirm", "ja2_save_fixed_span", "ja2_save_event_span",
+                 "ja2_save_option_source_checked", "ja2_save_option_source_confirm",
+                 "ja2_save_load_preflight_checked", "ja2_save_load_preflight_confirm",
+                 "ja2_save_load_failure_message_checked", "ja2_save_load_failure_message_confirm",
+                 "ja2_save_fixed_span_checked", "ja2_save_fixed_span_confirm",
+                 "ja2_save_event_span_checked", "ja2_save_event_span_confirm",
+                 "ja2_save_laptop_span", "ja2_save_laptop_span_checked"}
         names.update({"ja2_save_world_item_encode", "ja2_save_world_item_decode"})
         names.update("ja2_save_candidate_" + op for op in (
             "begin", "open", "write", "seek", "prepare_close", "sync", "close", "review", "pair", "abort"))
         names.update("ja2_save_mail_" + op for op in ("count", "subject", "decode", "body"))
         buffers = {"ja2_save_read", "ja2_save_elements"}
         headers = {"ja2_save_header_route", "ja2_save_quick_load", "ja2_save_fade_pause", "ja2_save_retry_schedules", "ja2_save_failure_route",
-                   "ja2_save_slot", "ja2_save_hint", "ja2_save_select", "ja2_save_layout", "ja2_save_turn", "ja2_save_shortcut", "ja2_save_navigate", "ja2_save_header", "ja2_save_version"}
+                   "ja2_save_read_header", "ja2_save_scan", "ja2_save_slot", "ja2_save_hint", "ja2_save_select", "ja2_save_layout", "ja2_save_turn", "ja2_save_shortcut", "ja2_save_navigate", "ja2_save_header", "ja2_save_version"}
         for table in ("Keys.cpp", "SmokeEffects.cpp", "LightEffects.cpp"):
-            self.assertEqual(adapters[table], {"ja2_save_table_layout"})
-        self.assertEqual(adapters["NPC.cpp"], {"ja2_save_npc_replacement", "ja2_save_npc_quotes", "ja2_save_expand_npc_script"})
-        self.assertEqual(adapters["Strategic Mines LUA.cpp"], {"ja2_save_mine_records"})
-        self.assertEqual(adapters["Quests.cpp"], {"ja2_save_knowledge_bytes"})
-        self.assertEqual(adapters["SaveLoadGame.cpp"], names)
+            self.assertEqual(adapters[table], {"ja2_save_table_layout", "ja2_save_table_layout_confirm"})
+        self.assertEqual(adapters["NPC.cpp"], {"ja2_save_npc_replacement", "ja2_save_npc_replacement_confirm",
+                                               "ja2_save_npc_quotes", "ja2_save_npc_quotes_confirm",
+                                               "ja2_save_expand_npc_script"})
+        self.assertEqual(adapters["Strategic Mines LUA.cpp"],
+                         {"ja2_save_mine_records", "ja2_save_mine_records_confirm"})
+        self.assertEqual(adapters["Quests.cpp"], {"ja2_save_knowledge_bytes", "ja2_save_knowledge_bytes_confirm"})
+        names.update(("ja2_save_world_io", "ja2_save_object_write", "ja2_save_object_read"))
+        self.assertEqual(adapters["SaveLoadGame.cpp"], names - {"ja2_save_strategic_ai_span_187"})
+        self.assertIn("ja2_save_strategic_ai_span_187", parity.PROFILES["save"]["symbols"])
         self.assertEqual(adapters["SaveLoadScreen.cpp"], headers)
         self.assertEqual(adapters["BufferMan.cpp"], buffers)
         cpp = cache.engine_options("SAVE", "cpp")
@@ -2313,10 +2348,12 @@ static_assert(sizeof(Fields) == 13 && sizeof(Wire) == 18);
         self.assertEqual(adapters["Vehicles.cpp"], vehicles)
         patrol = {"ja2_save_patrol_" + op for op in ("slots", "encode", "count", "group", "node")}
         self.assertEqual(adapters["MilitiaSquads.cpp"], patrol)
-        schedule = {"ja2_save_schedule_" + op for op in ("load", "publication", "count", "order", "pair", "morning", "awake", "empty")}
+        schedule = {"ja2_save_schedule_" + op for op in (
+            "load", "load_retry", "load_confirm", "publication", "publication_confirm",
+            "count", "order", "pair", "morning", "awake", "empty")}
         self.assertEqual(adapters["Scheduling.cpp"], schedule)
         sector_list = {"ja2_save_sector_" + op for op in ("encode", "decode", "search")}
-        sector_flags = {"ja2_save_sector_" + op for op in ("index", "search", "flags", "visit", "file")}
+        sector_flags = {"ja2_save_sector_" + op for op in ("index", "search", "flags", "visit", "file", "file_confirm")}
         self.assertEqual(adapters["Queen Command.cpp"], sector_list)
         self.assertEqual(adapters["Tactical Save.cpp"], sector_flags)
         cursor = {"ja2_save_cursor_source"}
@@ -2325,7 +2362,7 @@ static_assert(sizeof(Fields) == 13 && sizeof(Wire) == 18);
         self.assertEqual(adapters["physics.cpp"], physics)
         leave = {"ja2_save_leave_action"}
         self.assertEqual(parity.PROFILES["save"]["symbols_by_adapter"]["Map Screen Interface.cpp"], leave)
-        inventory = {"ja2_save_inventory_slots", "ja2_save_pool_read_plan",
+        inventory = {"ja2_save_pool_write", "ja2_save_pool_read", "ja2_save_pool_extent", "ja2_save_late_pool", "ja2_save_held_pool", "ja2_save_pool_capture", "ja2_save_inventory_slots", "ja2_save_pool_read_plan",
                      "ja2_save_pool_pages_encode", "ja2_save_pool_pages_decode",
                      "ja2_save_pool_count_encode"}
         self.assertEqual(adapters["Map Screen Interface Map Inventory.cpp"], inventory)
@@ -3780,13 +3817,17 @@ int main() {
     def test_resume_counter_skips_cheats_only_in_test_builds(self):
         with tempfile.TemporaryDirectory() as work:
             header = Path(work) / "ja2_save.h"
-            header.write_text("uint64_t ja2_save_resume_plan(uint8_t phase, uint32_t value);\n")
+            header.write_text("uint64_t ja2_save_resume_plan(uint8_t phase, uint32_t value);\n"
+                              "uint8_t ja2_save_resume_plan_confirm(uint8_t phase, uint32_t value, uint64_t candidate);\n")
+            names = {"ja2_save_resume_plan", "ja2_save_resume_plan_confirm"}
             for test_version in (False, True):
-                text = calls.source([header], {"ja2_save_resume_plan"}, subset=True, test_version=test_version)
-                self.assertIn("savedTables == 64 && phase == 1 ? 65", text)
-                self.assertIn("savedTables == 65 && phase == 2 ? 66", text)
-                self.assertEqual("savedTables == 66 && phase == 3 ? 67" in text, not test_version)
-                self.assertIn(f"savedTables == {66 if test_version else 67} && phase == 4 ? 68 : 256;", text)
+                text = calls.source([header], names, subset=True, test_version=test_version)
+                for phase in range(1, 5):
+                    before = 66 if test_version and phase == 4 else 63 + phase
+                    pending = 190 + phase
+                    for start, end in [(before, pending), (pending, 64 + phase)]:
+                        transition = f"savedTables == {start} && phase == {phase} ? {end} : "
+                        self.assertEqual(transition in text, not (test_version and phase == 3))
 
     def test_counter_subset_does_not_weaken_full_header_checks(self):
         with tempfile.TemporaryDirectory() as work:
@@ -4742,6 +4783,19 @@ class EvidenceTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Gegenprobe"):
                 game_probe.timer_state(state, state, b"FAIL unrelated\n")
 
+
+
+class SaveExportClosureTests(unittest.TestCase):
+    def test_exact_compatibility_closure(self):
+        pair = {"ja2_save_strategic_ai_prefix_checked_187", "ja2_save_strategic_ai_prefix_recheck_187"}
+        legacy = "ja2_save_strategic_ai_span_187"
+        refs = set().union(*backends.all_adapters(parity.PROFILES).values())
+        self.assertEqual(len(refs), 851)
+        self.assertNotIn(legacy, refs)
+        self.assertEqual(backends.complete_exports(refs), refs | {legacy})
+        for names in [set(), {"ja2_save_garrison_count"}, pair - {next(iter(pair))}]:
+            self.assertEqual(backends.complete_exports(names), names)
+        self.assertEqual(backends.complete_exports(pair), pair | {legacy})
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,208 @@
+--- a/Strategic/Strategic Mines LUA.cpp
++++ b/Strategic/Strategic Mines LUA.cpp
+@@ -18,6 +18,8 @@
+ #include "BufferMan.h"
+ #ifdef P710_RUST_SAVE
+ #include "ja2_save.h"
++#include <cstddef>
++#include <type_traits>
+ #endif
+ 
+ using namespace std;
+@@ -455,17 +457,31 @@
+ MineRecords SavedMineRecords(MineList list, INT32 count)
+ {
+ 	static_assert(sizeof(MINE_STATUS_TYPE) == 52 && sizeof(AssociatedMineSector) == 4 && sizeof(HEAD_MINER_TYPE) == 8);
++#ifdef P710_RUST_SAVE
++	static_assert(std::is_same_v<decltype(&ja2_save_mine_records), Ja2SaveMineRecords (*)(UINT16, INT32)>);
++	static_assert(std::is_same_v<decltype(&ja2_save_mine_records_confirm), UINT8 (*)(UINT16, INT32, UINT32, UINT16, UINT16)>);
++	static_assert(std::is_same_v<decltype(Ja2SaveMineRecords::count), UINT32> &&
++		std::is_same_v<decltype(Ja2SaveMineRecords::bytes_per_record), UINT16> &&
++		std::is_same_v<decltype(Ja2SaveMineRecords::next_table), UINT16>);
++	static_assert(sizeof(Ja2SaveMineRecords) == 8 && offsetof(Ja2SaveMineRecords, count) == 0 &&
++		offsetof(Ja2SaveMineRecords, bytes_per_record) == 4 && offsetof(Ja2SaveMineRecords, next_table) == 6);
++	const auto table = static_cast<UINT16>(list);
++	for (unsigned attempt = 0; attempt < 2; ++attempt)
++	{
++		const auto plan = ja2_save_mine_records(table, count);
++		if (ja2_save_mine_records_confirm(table, count, plan.count, plan.bytes_per_record, plan.next_table) == 1 &&
++			plan.next_table <= static_cast<UINT16>(MineList::HeadMiners))
++			return {plan.count, plan.bytes_per_record, static_cast<MineList>(plan.next_table), true};
++	}
++	return {};
++#else
+ 	// The original signed loops skip nonpositive counts, including negatives.
+ 	const UINT32 records = count > 0 ? static_cast<UINT32>(count) : 0;
+ 	const UINT16 width = list == MineList::Mines ? sizeof(MINE_STATUS_TYPE) :
+ 		list == MineList::Sectors ? sizeof(AssociatedMineSector) : sizeof(HEAD_MINER_TYPE);
+ 	const MineList next = list == MineList::Mines ? MineList::Sectors : list == MineList::Sectors ? MineList::HeadMiners : MineList::Complete;
+-#ifdef P710_RUST_SAVE
+-	const auto plan = ja2_save_mine_records(static_cast<UINT16>(list), count);
+-	if (plan.count == records && plan.bytes_per_record == width && plan.next_table == static_cast<UINT16>(next))
+-		return {plan.count, plan.bytes_per_record, static_cast<MineList>(plan.next_table), true};
++	return {records, width, next};
+ #endif
+-	return {records, width, next};
+ }
+ 
+ template<class T>
+@@ -477,6 +493,9 @@
+ 	const auto plan = SavedMineRecords(list, count);
+ #if defined(P710_NATIVE_HOST) && defined(P710_RUST_SAVE)
+ 	if (NativeTestMineSelection) NativeTestMineSelection(static_cast<UINT16>(list), plan.fromRust);
++#endif
++#ifdef P710_RUST_SAVE
++	if (!plan.fromRust) return false;
+ #endif
+ 	if (plan.width != sizeof(T)) return false;
+ 	for (UINT32 i = 0; i < plan.count; ++i)
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -930,7 +930,8 @@
+   add_dependencies(p710_native_mine_save_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_mine_save_tests PRIVATE P710_RUST_SAVE)
+   target_link_options(p710_native_mine_save_tests PRIVATE
+-    "LINKER:--wrap=ja2_save_mine_records")
++    "LINKER:--wrap=ja2_save_mine_records"
++    "LINKER:--wrap=ja2_save_mine_records_confirm")
+   add_test(NAME save.mines_dispatch COMMAND p710_native_mine_save_tests --mines-dispatch)
+ endif()
+ 
+--- a/tests/native-core/native_mine_save_tests.cpp
++++ b/tests/native-core/native_mine_save_tests.cpp
+@@ -58,26 +58,45 @@
+ #ifdef P710_RUST_SAVE
+ #include "ja2_save.h"
+ namespace {
+-unsigned plans,substitute,selected;
++unsigned attempts,substitute,selected,stopTable;
++bool pending;
++Ja2SaveMineRecords candidate;
+ int expectedCount[3];
++bool disturb(unsigned table){
++    return substitute && (stopTable ? table==stopTable : attempts==1);
++}
+ }
+ extern "C" void NativeTestMineSelection(UINT16 table,bool fromRust){
+-    check(table==plans && table==selected+1,"selection after count");
++    check(!pending && table==selected+1,"selection after confirmation");
++    check(attempts==(substitute && (!stopTable || table==stopTable)?2u:1u),"bounded retry");
++    check(fromRust==(table!=stopTable),"confirmed selection");
++    attempts=0;
+     ++selected;
+-    check(fromRust==!substitute,"selected adapter branches");
+ }
+ extern "C" Ja2SaveMineRecords __real_ja2_save_mine_records(UINT16,INT32);
+ extern "C" Ja2SaveMineRecords __wrap_ja2_save_mine_records(UINT16 table,INT32 count){
+-    check(table==plans+1 && plans<3 && expectedCount[plans]==count,"table order");
+-    check(reads.size()>=5 && reads[reads.size()-5]==2*plans && reads.back()==0,"count first");
+-    ++plans;
++    check(!pending && ++attempts<=2 && table==selected+1 && selected<3 && expectedCount[selected]==count,"table order");
++    check(reads.size()>=5 && reads[reads.size()-5]==2*selected && reads.back()==0,"count first");
++    pending=true;
+     auto plan=__real_ja2_save_mine_records(table,count);
+     check(plan.count==(count<0?0u:UINT32(count)) && plan.bytes_per_record==(table==1?52:table==2?4:8) &&
+           plan.next_table==(table==3?0:table+1),"Rust records");
+-    if(substitute==1)plan.count^=1;
+-    if(substitute==2)plan.bytes_per_record=table==1?4:1;
+-    if(substitute==3)plan.next_table=table==3?1:0;
+-    return plan;
++    if(disturb(table)){
++        if(substitute==1)plan.count^=1;
++        if(substitute==2)plan.bytes_per_record=table==1?4:1;
++        if(substitute==3)plan.next_table=table==3?1:0;
++    }
++    return candidate=plan;
++}
++extern "C" UINT8 __real_ja2_save_mine_records_confirm(UINT16,INT32,UINT32,UINT16,UINT16);
++extern "C" UINT8 __wrap_ja2_save_mine_records_confirm(UINT16 table,INT32 count,UINT32 n,UINT16 width,UINT16 next){
++    check(pending && table==selected+1 && count==expectedCount[selected],"original signed input");
++    check(n==candidate.count && width==candidate.bytes_per_record && next==candidate.next_table,"candidate");
++    pending=false;
++    auto ok=__real_ja2_save_mine_records_confirm(table,count,n,width,next);
++    check(ok==!(disturb(table) && substitute<=3),"confirmation");
++    if(disturb(table) && substitute>=4)return substitute==4?0:2;
++    return ok;
+ }
+ #endif
+ extern "C" BOOLEAN __real__Z18LoadDataFromBufferPvRPciPKc(void*,CHAR8*&,INT32,const char*);
+@@ -85,6 +104,9 @@
+     const char* labels[]={"numMines","MINE_STATUS_TYPE","AssociatedMineSector amount","AssociatedMineSector","HeadMiner amount","HEAD_MINER_TYPE"};
+     unsigned kind=0;while(kind<6 && std::strcmp(labels[kind],label))++kind;
+     check(kind<6 && actions==Words{1,2},"read");
++#ifdef P710_RUST_SAVE
++    check(!pending && !attempts && (kind+1)/2==selected && (!stopTable || selected<stopTable),"read only confirmed");
++#endif
+     UINT32 offset=p-gpLoadBufferStart;
+     auto ok=__real__Z18LoadDataFromBufferPvRPciPKc(dest,p,n,label);
+     reads.insert(reads.end(),{kind,offset,UINT32(n),ok,gfBufferLoadFailed});
+@@ -151,23 +173,41 @@
+ }
+ void run(int mines,int sectors,int miners,int cut){
+     ++cases;reads.clear();writes.clear();actions.clear();wire.clear();
+-    auto data=fixture(mines,sectors,miners);data.push_back(0);
++    bool success=cut<0;
++#ifdef P710_RUST_SAVE
++    // INT32_MAX is a wire count only. Supply one record and truncate the next.
++    const int mCount=mines==INT32_MAX?1:mines,sCount=sectors==INT32_MAX?1:sectors;
++    auto data=fixture(mCount,sCount,miners==INT32_MAX?1:miners);
++    const unsigned sectorOffset=4+52u*(mCount>0?mCount:0);
++    const unsigned offsets[]={0,sectorOffset,sectorOffset+4+4u*(sCount>0?sCount:0)};
++    const int counts[]={mines,sectors,miners};
++    for(unsigned i=0;i<3;i++)if(counts[i]==INT32_MAX){
++        std::memcpy(data.data()+offsets[i],&counts[i],4);
++        check(unsigned(cut)==offsets[i]+4+(i==0?52:i==1?4:8),"short fixture");
++    }
++    if(stopTable)success=false;
++#else
++    auto data=fixture(mines,sectors,miners);
++#endif
++    data.push_back(0);
+     gMineStatus.assign(2,{});associatedMineSectors.assign(2,{});gHeadMinerData.assign(2,{});
+     MAX_NUMBER_OF_MINES=NUM_HEAD_MINERS=2;uiExternalStaticNPCFaces={99};
+     auto* p=gpLoadBufferStart=data.data();giLoadBufferSize=cut<0?data.size():cut;gfBufferLoadFailed=FALSE;
+ #ifdef P710_RUST_SAVE
+-    plans=selected=0;expectedCount[0]=mines;expectedCount[1]=sectors;expectedCount[2]=miners;
++    selected=0;expectedCount[0]=mines;expectedCount[1]=sectors;expectedCount[2]=miners;
+ #endif
+     bool ok=LoadMineStatusFromSavedGame(&p);
+ #ifdef P710_RUST_SAVE
+     unsigned loaded=0;
+     for(unsigned i=0;i<reads.size();i+=5)if(reads[i]%2==0 && reads[i+3])++loaded;
+-    check(plans==loaded,"one plan per count");
+-    check(selected==plans,"one selection per count");
++    check(!pending && !attempts && selected==loaded,"one selection per count");
++    if(stopTable)check(selected==stopTable && p==data.data()+offsets[stopTable-1]+4,"stop after count");
++    else if(!ok)check(reads.size()>=5 && !reads[reads.size()-2] && reads.back()==1 &&
++                      p==data.data()+reads[reads.size()-4],"partial cursor");
+ #endif
+     if(!ok)check(!MAX_NUMBER_OF_MINES && !NUM_HEAD_MINERS && gMineStatus.empty() &&
+                  gHeadMinerData.empty() && associatedMineSectors.empty(),"clear on failure");
+-    check(ok==(cut<0) && gfBufferLoadFailed==!ok,"result");
++    check(ok==success && gfBufferLoadFailed==!ok,"result");
+     if(ok){
+         const unsigned m=mines>0?mines:0,s=sectors>0?sectors:0,h=miners>0?miners:0;
+         check(p==data.data()+data.size()-1 && gMineStatus.size()==m && associatedMineSectors.size()==s &&
+@@ -206,9 +246,21 @@
+ #ifdef P710_RUST_SAVE
+     if(argc==2 && !std::strcmp(argv[1],"--mines-dispatch")){
+         matrix();const auto reference=trace;
+-        for(unsigned bad=1;bad<=3;bad++){
++        for(unsigned bad=1;bad<=5;bad++){
+             substitute=bad;matrix();check(reference==trace,"substitution trace");
+             substitute=0;matrix();check(reference==trace,"follow-up trace");
++            for(unsigned table=1;table<=3;++table)for(int n:{INT32_MIN,0,2}){
++                substitute=bad;stopTable=table;
++                run(table==1?n:2,table==2?n:3,table==3?n:4,-1);
++                substitute=stopTable=0;run(2,3,4,-1);
++            }
++        }
++        for(unsigned bad=0;bad<=5;bad++){
++            substitute=bad;
++            run(INT32_MIN,INT32_MIN,INT32_MIN,-1);
++            run(INT32_MAX,0,0,56);run(2,3,4,-1);
++            run(1,INT32_MAX,0,64);run(2,3,4,-1);
++            run(1,1,INT32_MAX,76);run(2,3,4,-1);
+         }
+         std::puts("PASS: mine substitutions and clean follow-ups");
+         return 0;

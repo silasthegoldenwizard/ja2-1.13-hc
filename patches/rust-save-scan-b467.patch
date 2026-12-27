@@ -1,0 +1,237 @@
+diff --git a/Ja2/SaveLoadScreen.cpp b/Ja2/SaveLoadScreen.cpp
+index b4abbf3..e668d7d 100644
+--- a/Ja2/SaveLoadScreen.cpp
++++ b/Ja2/SaveLoadScreen.cpp
+@@ -1510,8 +1510,74 @@ BOOLEAN	DoSaveLoadMessageBox( UINT8 ubStyle, const STR16 zString, UINT32 uiExitS
+ 	return( ( giSaveLoadMessageBox != -1 ) );
+ }
+ 
++#if defined(P710_RUST_SAVE) && !defined(_WIN32)
++#include <exception>
++#include <stdexcept>
++namespace {
++struct SaveScanContext {
++    CHAR8 name[512];
++    SAVED_GAME_HEADER header;
++    std::exception_ptr failure;
++    UINT8 named_slot;
++    bool named;
++    UINT16 rows;
++};
++extern "C" {
++static uint32_t SaveScanEvent(void* opaque, uint8_t action, uint8_t index, uint8_t value) noexcept
++{
++    auto& state = *static_cast<SaveScanContext*>(opaque);
++    if (state.failure || index >= NUM_SAVE_GAMES || value > 1)
++        return JA2_SCAN_ERROR;
++    try {
++        switch (action) {
++        case JA2_SCAN_OCCUPANCY:
++            gbSaveGameArray[index] = value != 0;
++            return 0;
++        case JA2_SCAN_INVALIDATE_TIME:
++            if (value) return JA2_SCAN_ERROR;
++            gSaveGameModificationTimeValid[index] = false;
++            return 0;
++        case JA2_SCAN_EXISTS:
++            if (value) return JA2_SCAN_ERROR;
++            CreateSavedGameFileNameFromNumber(index, state.name);
++            state.named_slot = index;
++            state.named = true;
++            return FileExists(state.name) ? 1 : 0;
++        case JA2_SCAN_HEADER:
++            if (value || index >= state.rows) return JA2_SCAN_ERROR;
++            return LoadSavedGameHeader(index, &state.header) ? 1 : 0;
++        case JA2_SCAN_TIME:
++            if (value || !state.named || state.named_slot != index) return JA2_SCAN_ERROR;
++            gSaveGameModificationTimeValid[index] = GetNativeFileModificationTime(
++                state.name, gstSaveGameCreationTimeArray[index]);
++            return 0;
++        default:
++            return JA2_SCAN_ERROR;
++        }
++    } catch (...) {
++        state.failure = std::current_exception();
++        return JA2_SCAN_ERROR;
++    }
++}
++}
++static BOOLEAN RunSaveScan(uint8_t mode)
++{
++    SaveScanContext state{};
++    state.rows = NUM_SLOT;
++    const Ja2ScanHost host{&state, &SaveScanEvent};
++    const uint32_t result = ja2_save_scan(mode, VAL_SLOT_START, state.rows, host);
++    if (state.failure) std::rethrow_exception(state.failure);
++    if (result > 1) throw std::runtime_error("Spielstandsuche abgebrochen");
++    return result != 0;
++}
++}
++#endif
++
+ BOOLEAN InitSaveGameArray()
+ {
++#if defined(P710_RUST_SAVE) && !defined(_WIN32)
++    return RunSaveScan(0);
++#else
+ 	UINT8	cnt,cnt2;
+ 	UINT8	i;
+ 	CHAR8		zSaveGameName[ 512 ];
+@@ -1570,6 +1636,7 @@ BOOLEAN InitSaveGameArray()
+ 	}
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ 
+@@ -3169,6 +3236,9 @@ BOOLEAN DoQuickLoad()
+ 
+ BOOLEAN IsThereAnySavedGameFiles()
+ {
++#if defined(P710_RUST_SAVE) && !defined(_WIN32)
++    return RunSaveScan(1);
++#else
+ 	UINT8	cnt,newSlot;
+ 	CHAR8		zSaveGameName[ 512 ];
+ 
+@@ -3182,6 +3252,7 @@ BOOLEAN IsThereAnySavedGameFiles()
+ 	}
+ 
+ 	return( FALSE );
++#endif
+ }
+ 
+ void NotEnoughHardDriveSpaceForQuickSaveMessageBoxCallBack( UINT8 bExitValue )
+diff --git a/tests/native-core/native_save_header_tests.cpp b/tests/native-core/native_save_header_tests.cpp
+index a2f2e40..b9cb7c4 100644
+--- a/tests/native-core/native_save_header_tests.cpp
++++ b/tests/native-core/native_save_header_tests.cpp
+@@ -4775,6 +4775,95 @@ void run(bool dispatch) {
+ }
+ }
+ 
++
++extern BOOLEAN IsThereAnySavedGameFiles();
++namespace scan_test {
++static bool active = false;
++static bool time_failure = false;
++static unsigned time_calls = 0;
++#ifdef P710_RUST_SAVE
++static bool mutate_header = false;
++static unsigned header_edits = 0;
++static bool invalid_mutation = false;
++extern "C" uint32_t __real_ja2_save_scan(uint8_t, uint16_t, uint16_t, Ja2ScanHost);
++struct Proxy { Ja2ScanHost original; };
++extern "C" uint32_t scan_event(void* ctx, uint8_t action, uint8_t index, uint8_t value) {
++    auto& p = *static_cast<Proxy*>(ctx);
++    uint32_t answer = p.original.event(p.original.context, action, index, value);
++    if (mutate_header && action == JA2_SCAN_HEADER) {
++        if (answer != 1 || header_edits != 0) invalid_mutation = true;
++        else { answer = 0; ++header_edits; }
++    }
++    return answer;
++}
++extern "C" uint32_t __wrap_ja2_save_scan(uint8_t mode, uint16_t start, uint16_t rows, Ja2ScanHost host) {
++    if (!active) return __real_ja2_save_scan(mode, start, rows, host);
++    Proxy proxy{host};
++    return __real_ja2_save_scan(mode, start, rows, Ja2ScanHost{&proxy, &scan_event});
++}
++#endif
++extern "C" bool __real__Z29GetNativeFileModificationTimePKcR18NativeFileDateTime(const char*, NativeFileDateTime&) noexcept;
++extern "C" bool __wrap__Z29GetNativeFileModificationTimePKcR18NativeFileDateTime(const char* name, NativeFileDateTime& out) noexcept {
++    if (!active) return __real__Z29GetNativeFileModificationTimePKcR18NativeFileDateTime(name, out);
++    ++time_calls;
++    if (time_failure) return false;
++    out = NativeFileDateTime{2031, 7, 9, 11, 13, 17, 1941361997, 654321987};
++    return true;
++}
++void run(bool dispatch) {
++    active = true;
++    VAL_SLOT_START = 254; NUM_SLOT = 1;
++    const NativeFileDateTime old{1997, 3, 5, 7, 11, 13, 857546273, 123456789};
++    gstSaveGameCreationTimeArray[254] = old;
++    gbSaveGameArray[254] = TRUE;
++    check(InitSaveGameArray() && !gbSaveGameArray[254], "empty visited slot 254 clears");
++    check(!IsThereAnySavedGameFiles() && time_calls == 0, "empty existence has no time access");
++    gbSaveGameArray[254] = TRUE; NUM_SLOT = 0;
++    check(InitSaveGameArray() && gbSaveGameArray[254], "empty window preserves 254");
++    NUM_SLOT = 1;
++    const auto header = validHeader(); writeFixture(254, &header, sizeof(header));
++    time_failure = true;
++    check(InitSaveGameArray() && gbSaveGameArray[254], "relative header accepted");
++    check(time_calls == 1, "exactly one failed time query");
++    check(!gSaveGameModificationTimeValid[254] &&
++          gstSaveGameCreationTimeArray[254].year == old.year &&
++          gstSaveGameCreationTimeArray[254].month == old.month &&
++          gstSaveGameCreationTimeArray[254].day == old.day &&
++          gstSaveGameCreationTimeArray[254].hour == old.hour &&
++          gstSaveGameCreationTimeArray[254].minute == old.minute &&
++          gstSaveGameCreationTimeArray[254].second == old.second &&
++          gstSaveGameCreationTimeArray[254].epochSeconds == old.epochSeconds &&
++          gstSaveGameCreationTimeArray[254].nanosecond == old.nanosecond,
++          "time failure preserves nontrivial timestamp");
++    const unsigned before = time_calls;
++    check(IsThereAnySavedGameFiles() && time_calls == before, "existence has no time access");
++    time_failure = false;
++    check(InitSaveGameArray() && gbSaveGameArray[254] && gSaveGameModificationTimeValid[254], "healthy followup");
++    const auto& time = gstSaveGameCreationTimeArray[254];
++    check(time_calls == 2 && time.year == 2031 && time.month == 7 && time.day == 9 &&
++          time.hour == 11 && time.minute == 13 && time.second == 17 &&
++          time.epochSeconds == 1941361997 && time.nanosecond == 654321987,
++          "exact successful time and count");
++#ifdef P710_RUST_SAVE
++    if (dispatch) {
++        mutate_header = true;
++        check(InitSaveGameArray() && !gbSaveGameArray[254] && !gSaveGameModificationTimeValid[254],
++              "header reply mutation reaches occupancy consumer");
++        check(time_calls == 2 && header_edits == 1 && !invalid_mutation,
++              "one positive header mutation and no time access");
++        mutate_header = false;
++        check(InitSaveGameArray() && gbSaveGameArray[254] && gSaveGameModificationTimeValid[254], "mutation healthy followup");
++        check(time_calls == 3 && header_edits == 1 && !invalid_mutation &&
++              time.epochSeconds == 1941361997 && time.nanosecond == 654321987,
++              "healthy mutation followup count and time");
++    }
++#else
++    (void)dispatch;
++#endif
++    active = false;
++}
++}
++
+ int main(int argc, char** argv) {
+     try {
+         Temporary temporary;
+@@ -4785,6 +4874,13 @@ int main(int argc, char** argv) {
+         check(InitializeFileManager(nullptr), "original FileMan initialized");
+         VAL_SLOT_START = 0;
+         std::strcpy(gSaveDir, "saves");
++        if (argc == 2 && (!std::strcmp(argv[1], "--scan") || !std::strcmp(argv[1], "--scan-dispatch"))) {
++            scan_test::run(!std::strcmp(argv[1], "--scan-dispatch"));
++            cleanup();
++            std::cout << "PASS: indexless scan boundaries and followup\n";
++            return 0;
++        }
++
+ #ifdef P710_RUST_SAVE
+         if (argc == 2 && !std::strcmp(argv[1], "--profiles-dispatch")) {
+             profileDispatch();
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+index 787999a..091ae41 100644
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1115,6 +1115,13 @@ foreach(symbol IN ITEMS
+     _ZN7fileman11OpenBackendERKNS_11OpenRequestE)
+   target_link_options(p710_native_save_header_tests PRIVATE "LINKER:--wrap=${symbol}")
+ endforeach()
++add_test(NAME save.scan_matrix COMMAND p710_native_save_header_tests --scan)
++target_link_options(p710_native_save_header_tests PRIVATE
++  "LINKER:--wrap=_Z29GetNativeFileModificationTimePKcR18NativeFileDateTime")
++if(P710_RUST_SAVE)
++  target_link_options(p710_native_save_header_tests PRIVATE "LINKER:--wrap=ja2_save_scan")
++  add_test(NAME save.scan_dispatch COMMAND p710_native_save_header_tests --scan-dispatch)
++endif()
+ add_test(NAME save.embedded_matrix COMMAND p710_native_save_header_tests --embedded)
+ add_test(NAME save.restore_matrix COMMAND p710_native_save_header_tests --restore)
+ add_test(NAME save.soldiers_matrix COMMAND p710_native_save_header_tests --soldiers)

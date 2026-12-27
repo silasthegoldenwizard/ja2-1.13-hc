@@ -29,9 +29,48 @@ pub extern "C" fn ja2_save_laptop_span(
     .unwrap_or(0)
 }
 
+/// Protect the offset of the first profile, including a rejected block.
+#[no_mangle]
+pub extern "C" fn ja2_save_laptop_span_checked(
+    available: usize,
+    header: usize,
+    order_width: usize,
+    payout_width: usize,
+    orders_used: u8,
+    orders: u8,
+    payouts_used: u8,
+    payouts: u8,
+) -> crate::Ja2SaveProfileExtent {
+    crate::Ja2SaveProfileExtent::new(ja2_save_laptop_span(
+        available,
+        header,
+        order_width,
+        payout_width,
+        orders_used,
+        orders,
+        payouts_used,
+        payouts,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn laptop_span_checked_keeps_full_width_and_rejection() {
+        for (available, header, expected) in [
+            (23, 8, 0),
+            (24, 8, 24),
+            (usize::MAX, usize::MAX - 16, usize::MAX),
+        ] {
+            let answer = ja2_save_laptop_span_checked(available, header, 5, 2, 255, 2, 2, 3);
+            assert_eq!(
+                (answer.value, answer.complement, answer.copy),
+                (expected, !expected, expected)
+            );
+        }
+    }
 
     #[test]
     fn laptop_span_status_and_widths() {

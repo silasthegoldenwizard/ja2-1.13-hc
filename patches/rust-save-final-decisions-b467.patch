@@ -1,0 +1,212 @@
+--- a/Ja2/SaveFinalBlocks.inc
++++ b/Ja2/SaveFinalBlocks.inc
+@@ -5,17 +5,33 @@
+ {
+ 	enum class Step : UINT8 { Division = 1, Updates, Militia };
+ 	fallbacks = 0;
++#ifdef P710_RUST_SAVE
++	static_assert(std::is_same_v<decltype(&ja2_save_final_action), UINT8 (*)(UINT8, UINT32)>);
++	static_assert(std::is_same_v<decltype(&ja2_save_final_action_confirm), UINT8 (*)(UINT8, UINT32, UINT8)>);
++	UINT8 selected = 0;
++	auto select = [&](Step step) {
++		const auto id = static_cast<UINT8>(step);
++		const UINT32 version = guiCurrentSaveGameVersion;
++		for (unsigned attempt = 0; attempt < 2; ++attempt)
++		{
++			const auto action = ja2_save_final_action(id, version);
++			if (ja2_save_final_action_confirm(id, version, action) == 1 &&
++				(action == 0 || action == (step == Step::Updates ? 90 : 1)))
++			{
++				selected = action;
++				return true;
++			}
++			fallbacks |= 1u << (id - 1);
++		}
++		saveInput.FreeBuffer();
++		return false;
++	};
++#else
+ 	auto select = [&]([[maybe_unused]] Step step, UINT32 threshold, UINT8 older, UINT8 newer) {
+ 		const UINT32 version = guiCurrentSaveGameVersion;
+-#ifdef P710_RUST_SAVE
+-		const auto id = static_cast<UINT8>(step);
+-		const auto action = ja2_save_final_action(id, version);
+-		if ((action == older && version < threshold) || (action == newer && version >= threshold))
+-			return action;
+-		fallbacks |= 1u << (id - 1);
+-#endif
+ 		return version < threshold ? older : newer;
+ 	};
++#endif
+ 
+ 	ReportLoadProgress( L"Load PMC data ...", 1 );
+ 
+@@ -30,7 +46,12 @@
+ 		LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "PMC data");
+ 	#endif
+ 
++#ifdef P710_RUST_SAVE
++	if (!select(Step::Division)) return FALSE;
++	if ( selected )
++#else
+ 	if ( select(Step::Division, ENEMY_HELICOPTERS, 0, 1) )
++#endif
+ 	{
+ 		ReportLoadProgress( L"Load Arulco special division data...", 1 );
+ 
+@@ -52,14 +73,24 @@
+ 	}
+ 
+ 	// Flugente: in campaigns started before ENEMY_HELICOPTERS, the periodic ASD update routine was not properly initialised. To be sure, we definetly set it up here
++#ifdef P710_RUST_SAVE
++	if (!select(Step::Updates)) return FALSE;
++	if ( const UINT8 minutes = selected )
++#else
+ 	if ( const UINT8 minutes = select(Step::Updates, ASD_INIT_FIX, 90, 0) )
++#endif
+ 	{
+ 		// Flugente: if this a savegame from an older version where ASD didn't exist, we have to manually add the periodic event
+ 		DeleteAllStrategicEventsOfType( EVENT_ASD_UPDATE );
+ 		AddPeriodStrategicEvent( EVENT_ASD_UPDATE, minutes, 0 );
+ 	}
+ 
++#ifdef P710_RUST_SAVE
++	if (!select(Step::Militia)) return FALSE;
++	if ( selected )
++#else
+ 	if ( select(Step::Militia, INDIVIDUAL_MILITIA, 0, 1) )
++#endif
+ 	{
+ 		ReportLoadProgress( L"Load individual militia data...", 1 );
+ 
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -852,7 +852,8 @@
+   add_dependencies(p710_native_final_save_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_final_save_tests PRIVATE P710_RUST_SAVE)
+   target_link_options(p710_native_final_save_tests PRIVATE
+-    "LINKER:--wrap=ja2_save_final_action")
++    "LINKER:--wrap=ja2_save_final_action"
++    "LINKER:--wrap=ja2_save_final_action_confirm")
+   add_test(NAME save.final_dispatch COMMAND p710_native_final_save_tests --final-dispatch)
+ endif()
+ 
+--- a/tests/native-core/native_final_save_tests.cpp
++++ b/tests/native-core/native_final_save_tests.cpp
+@@ -58,26 +58,51 @@
+ }
+ #ifdef P710_RUST_SAVE
+ #include "ja2_save.h"
++#include <type_traits>
+ namespace {
+-unsigned plans,substitute;
+-UINT8 rejected;
++unsigned plans,confirmations,substitute,persistent,stops;
++UINT8 rejected,proposal,step;
++UINT32 selectedVersion;
++bool retry;
++Words prefix;
++unsigned fault(){
++    return ((!persistent && !retry) || step==persistent) ? substitute : 0;
++}
+ }
+ extern "C" UINT8 __real_ja2_save_final_action(UINT8,UINT32);
++extern "C" UINT8 __real_ja2_save_final_action_confirm(UINT8,UINT32,UINT8);
+ extern "C" UINT8 __wrap_ja2_save_final_action(UINT8 id,UINT32 v){
++    check(plans==confirmations,"confirmation before next selection");
+     ++plans;
+-    check(id>=1 && id<=3 && id==plans && v==guiCurrentSaveGameVersion,"step and version");
++    if(!retry){
++        ++step;
++        selectedVersion=guiCurrentSaveGameVersion;
++        if(step==persistent)prefix=actions;
++    }
++    check(id>=1 && id<=3 && id==step && v==selectedVersion,"step and version");
+     check(actions.size()>=4 && actions.size()%4==0,"selection outside reader");
+     const auto previous=actions[actions.size()-4];
+     check(id==1 ? previous==2 : id==2 ? previous==4 || previous==5 :
+           previous==4 || previous==5 || previous==7,"selection order");
+     const auto action=__real_ja2_save_final_action(id,v);
+     check(action==(id==2 ? (v<168?90:0) : v>=(id==1?164u:166u)),"Rust selection");
+-    if(!substitute || (substitute==4 && id!=2))return action;
+-    rejected|=1u<<(id-1);
+-    if(substitute==1)return 255;
+-    if(substitute==2)return id==2?1:90;
+-    if(substitute==4)return 89;
+-    return action?0:(id==2?90:1);
++    switch(fault()){
++        case 1:proposal=255;break;
++        case 2:proposal=id==2?1:90;break;
++        case 3:proposal=action?0:(id==2?90:1);break;
++        case 4:proposal=89;break;
++        default:proposal=action;
++    }
++    return proposal;
++}
++extern "C" UINT8 __wrap_ja2_save_final_action_confirm(UINT8 id,UINT32 v,UINT8 action){
++    check(++confirmations==plans && id==step && v==selectedVersion && action==proposal,"confirmation arguments");
++    const auto accepted=__real_ja2_save_final_action_confirm(id,v,action);
++    check(accepted==(action==__real_ja2_save_final_action(id,v)),"confirmation result");
++    const unsigned bad=fault();
++    retry=bad!=0;
++    if(retry)rejected|=1u<<(id-1);
++    return bad==5?0:bad==6?2:accepted;
+ }
+ #endif
+ namespace {
+@@ -85,12 +110,19 @@
+ BOOLEAN isolated(CHAR8*& fileBuffer){
+     Cleanup saveInput;
+ #ifdef P710_RUST_SAVE
+-    plans=rejected=0;
++    plans=confirmations=step=rejected=0;retry=false;
+ #endif
+     UINT8 fallbacks=255;
+     const bool ok=ReadFinalBlocks(fileBuffer, saveInput, fallbacks);
+ #ifdef P710_RUST_SAVE
+-    check(plans==(ok?3u:target==2?0u:target==4?1u:3u),"plan count");
++    const unsigned reached=persistent?persistent:ok?3u:target==2?0u:target==4?1u:3u;
++    if(!persistent && !target)check(ok,"clean success");
++    check(step==reached && plans==confirmations && plans==reached+__builtin_popcount(rejected),"plan count");
++    if(persistent){
++        prefix.push_back(0);
++        check(!ok && rejected==(1u<<(persistent-1)) && actions==prefix,"stop before unconfirmed action");
++        ++stops;
++    }
+     check(fallbacks==rejected,"selected adapter branches");
+ #else
+     check(!fallbacks,"native selection");
+@@ -104,6 +136,12 @@
+     CHAR8 bytes[64]{},*cursor=bytes;
+     const bool ok=isolated(cursor);
+     check(!actions.empty() && actions.size()%4==1 && actions.back()==0,"one cleanup");
++    unsigned consumed=0;
++    for(unsigned i=0;i+1<actions.size();i+=4){
++        const auto id=actions[i];
++        if(id==2 || id==4 || id==9 || id==12)consumed+=id;
++    }
++    check(cursor==bytes+consumed,"partial cursor");
+     emit({v,queued,at,to,fail,error,ok,UINT32(cursor-bytes),guiCurrentSaveGameVersion,gfBufferLoadFailed,
+           updates,UINT32(actions.size())});
+     emit(actions);
+@@ -123,11 +161,18 @@
+ #ifdef P710_RUST_SAVE
+     if(argc==2 && !std::strcmp(argv[1],"--final-dispatch")){
+         matrix();const auto reference=trace;
+-        for(unsigned bad=1;bad<=4;bad++){
++        for(unsigned bad=1;bad<=6;bad++){
+             substitute=bad;matrix();check(trace==reference,"substitution trace");
+             substitute=0;matrix();check(trace==reference,"follow-up trace");
+         }
+-        std::puts("PASS: final substitutions and clean follow-ups");
++        for(unsigned id=1;id<=3;id++)for(unsigned bad=1;bad<=6;bad++){
++            for(UINT32 v:{163u,164u,166u,167u,168u}){
++                persistent=id;substitute=bad;run(v,3);
++                persistent=substitute=0;run(v,3);
++            }
++        }
++        check(stops==90,"persistent cases");
++        std::puts("PASS: final confirmations, 90 stops and clean follow-ups");
+         return 0;
+     }
+ #endif

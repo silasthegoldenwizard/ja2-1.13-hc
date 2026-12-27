@@ -1,0 +1,206 @@
+--- a/Strategic/Map Screen Interface Map Inventory.cpp
++++ b/Strategic/Map Screen Interface Map Inventory.cpp
+@@ -4401,12 +4401,59 @@
+ 	return(TRUE);
+ }
+ 
++#ifdef P710_RUST_SAVE
++struct PoolWriteHost {
++    HWFILE file;
++    std::exception_ptr exception;
++    static Ja2PoolWriteReply Event(void* context, uint8_t action, uint8_t pool, int32_t item) noexcept {
++        auto& self = *static_cast<PoolWriteHost*>(context);
++        Ja2PoolWriteReply r{};
++        if (self.exception) { r.status = 1; return r; }
++        try {
++            if (action == 0) {
++                if (pool > 1) return r;
++                r.success = WriteInventoryPoolPages(self.file,
++                    pool == 0 ? iCurrentInventoryPoolPageQ : iLastInventoryPoolPageQ);
++                return r;
++            }
++            if (pool < 1 || pool >= INVPOOLLISTNUM) return r;
++            switch (action) {
++            case 1: {
++                const auto wire = ja2_save_pool_count_encode(pInventoryPoolListQ[pool].size());
++                UINT32 written = 0;
++                FileWrite(self.file, wire.bytes, sizeof wire.bytes, &written);
++                r.success = written == sizeof wire.bytes;
++                break;
++            }
++            case 2:
++                r.length = (INT32)pInventoryPoolListQ[pool].size();
++                r.success = 1;
++                break;
++            case 3:
++                if (item < 0 || static_cast<std::size_t>(item) >= pInventoryPoolListQ[pool].size()) return r;
++                r.success = pInventoryPoolListQ[pool][item].Save(self.file, TRUE);
++                break;
++            }
++        } catch (...) { self.exception = std::current_exception(); r.status = 1; }
++        return r;
++    }
++};
++static BOOLEAN WriteInventoryPools(HWFILE file) {
++    PoolWriteHost host{file, {}};
++    const auto result = ja2_save_pool_write({&host, PoolWriteHost::Event});
++    if (host.exception) std::rethrow_exception(host.exception);
++    return result == 1;
++}
++#endif
++
+ BOOLEAN SaveInventoryPoolQ(UINT8 ubSaveGameID)
+ {
+ 	BOOLEAN ret;
++#ifndef P710_RUST_SAVE
+ 	INT32 i, j;
++	UINT32 uiNumBytesWritten;
++#endif
+ 	CHAR8 tmpbuf[1024];
+-	UINT32 uiNumBytesWritten;
+ 	HWFILE hFile;
+ 
+ 	//if(MAP_INVENTORY_POOL_SLOT_COUNT <= 0)
+@@ -4433,9 +4480,7 @@
+ 	if(hFile == 0)
+ 		goto ERR;
+ #ifdef P710_RUST_SAVE
+-	if (!WriteInventoryPoolPages(hFile, iCurrentInventoryPoolPageQ) ||
+-		!WriteInventoryPoolPages(hFile, iLastInventoryPoolPageQ))
+-		goto ERR;
++	if (!WriteInventoryPools(hFile)) goto ERR;
+ #else
+ 	FileWrite(hFile, iCurrentInventoryPoolPageQ+1, (INVPOOLLISTNUM-1)*sizeof(INT32), &uiNumBytesWritten);
+ 	if(uiNumBytesWritten != (INVPOOLLISTNUM-1)*sizeof(INT32))
+@@ -4443,22 +4488,17 @@
+ 	FileWrite(hFile, iLastInventoryPoolPageQ+1, (INVPOOLLISTNUM-1)*sizeof(INT32), &uiNumBytesWritten);
+ 	if(uiNumBytesWritten != (INVPOOLLISTNUM-1)*sizeof(INT32))
+ 		goto ERR;
+-#endif
+ 	for(i=1; i<INVPOOLLISTNUM; i++)
+ 	{
+-#ifdef P710_RUST_SAVE
+-		const auto wire = ja2_save_pool_count_encode(pInventoryPoolListQ[i].size());
+-		FileWrite(hFile, wire.bytes, sizeof wire.bytes, &uiNumBytesWritten);
+-#else
+ 		j = pInventoryPoolListQ[i].size();
+ 		FileWrite(hFile, &j, sizeof(INT32), &uiNumBytesWritten);
+-#endif
+ 		if(uiNumBytesWritten != sizeof(INT32))
+ 			goto ERR;
+ 		for(j=0; j<(INT32)pInventoryPoolListQ[i].size(); j++)
+ 			if(!pInventoryPoolListQ[i][j].Save(hFile, TRUE))
+ 				goto ERR;
+ 	}
++#endif
+ 	ret = TRUE;
+ ERR:
+ 	FileClose(hFile);
+--- a/tests/native-core/native_inventory_pool_save_tests.cpp
++++ b/tests/native-core/native_inventory_pool_save_tests.cpp
+@@ -342,6 +342,18 @@
+ }
+ 
+ #ifdef P710_RUST_SAVE
++#include "pool_write_calls.h"
++static unsigned poolWriteCalls = 0;
++static bool poolWriteMutation = false;
++extern "C" uint32_t __real_ja2_save_pool_write(Ja2PoolWriteHost);
++extern "C" uint32_t __wrap_ja2_save_pool_write(Ja2PoolWriteHost host) {
++    ++poolWriteCalls;
++    pool_write_calls::Trace trace(host);
++    auto result = __real_ja2_save_pool_write(trace.host());
++    if (!trace.valid(result)) std::abort();
++    if (poolWriteMutation && result == 1) { poolWriteMutation = false; result = 0; }
++    return result;
++}
+ #include "pool_read_calls.h"
+ static unsigned poolReadCalls = 0;
+ static bool poolReadMutation = false;
+@@ -884,7 +896,8 @@
+ #endif
+ }
+ 
+-void writer(const fs::path& path, bool recordWriter) {
++void writer(const fs::path& path, bool recordWriter, bool writerDispatch) {
++    (void)writerDispatch;
+     using namespace ipq_probe;
+     static_assert(sizeof(INT32) == 4 && INVPOOLLISTNUM == 10);
+ 
+@@ -988,6 +1001,19 @@
+     check(!initial.exception && initial.result, "Initialer Save");
+     sequence(initial, false);
+ 
++#ifdef P710_RUST_SAVE
++    if (writerDispatch) {
++    const auto beforeWrite = poolWriteCalls;
++    poolWriteMutation = true;
++    const auto disturbed = run_save(false, -1, -1, false, false, false);
++    check(!disturbed.result && !poolWriteMutation && poolWriteCalls == beforeWrite + 1,
++          "Writer-Einfeldstörung erreicht den Verbraucher");
++    const auto recovered = run_save(false, -1, -1, false, false, false);
++    check(recovered.result && poolWriteCalls == beforeWrite + 2,
++          "Writer-Folge nach erkannter Störung gesund");
++    return;
++    }
++#endif
+     auto long_save = run_save(true, -1, -1, false, false, false);
+     check(!long_save.exception && long_save.result, "Lange Generation");
+     sequence(long_save, true);
+@@ -2117,6 +2143,11 @@
+ #else
+         constexpr bool snapshotDispatch = false;
+ #endif
++#ifdef P710_RUST_SAVE
++        const bool writerDispatch = argc == 2 && std::strcmp(argv[1], "--writer-dispatch") == 0;
++#else
++        constexpr bool writerDispatch = false;
++#endif
+         const bool writerRecord = argc == 2 && std::strcmp(argv[1], "--writer-record") == 0;
+         const bool writing = writerRecord || (argc == 2 && std::strcmp(argv[1], "--writer") == 0);
+         const bool metadata = argc == 2 && std::strcmp(argv[1], "--wire") == 0;
+@@ -2131,7 +2162,7 @@
+         constexpr bool dispatch = false;
+         constexpr bool wireDispatch = false;
+ #endif
+-        if (!writing && !snapshot && !snapshotDispatch) check(argc == 1 || recording || metadata || wireDispatch || old || limits || lbe || dispatch,
++        if (!writerDispatch && !writing && !snapshot && !snapshotDispatch) check(argc == 1 || recording || metadata || wireDispatch || old || limits || lbe || dispatch,
+                             "Unerwartete Testoption");
+         Temporary temporary;
+         fs::current_path(temporary.root);
+@@ -2166,12 +2197,16 @@
+                 } else std::puts(snapshotDispatch ? "PASS: IPQ substitutions and retries" : "PASS: IPQ snapshots");
+                 return std::fflush(stdout) != 0;
+             }
+-            if (writing) writer(path, writerRecord);
++            if (writing || writerDispatch) writer(path, writerRecord, writerDispatch);
+             else if (metadata || wireDispatch) wire(path);
+             else if (old) legacy(path);
+             else if (limits) bounds(path);
+             else if (lbe) lbeRollback(path);
+             else run(path);
++        }
++        if (writerDispatch) {
++            std::puts("PASS: writer dispatch, mutation rejected and healthy retry");
++            return std::fflush(stdout) != 0;
+         }
+         if (writing) {
+ #ifdef P710_RUST_SAVE
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1092,6 +1092,7 @@
+ if(P710_RUST_SAVE)
+   target_include_directories(p710_native_inventory_pool_save_tests PRIVATE "${P710_RUST_WORKSPACE}/playtest")
+   target_link_options(p710_native_inventory_pool_save_tests PRIVATE "LINKER:--wrap=ja2_save_pool_read")
++  target_link_options(p710_native_inventory_pool_save_tests PRIVATE "LINKER:--wrap=ja2_save_pool_write")
+   target_link_options(p710_native_inventory_pool_save_tests PRIVATE "LINKER:--wrap=ja2_save_late_pool")
+   add_dependencies(p710_native_inventory_pool_save_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_inventory_pool_save_tests PRIVATE P710_RUST_SAVE)
+@@ -1102,6 +1103,7 @@
+     "LINKER:--wrap=ja2_save_world_item_decode")
+   target_link_options(p710_native_inventory_pool_save_tests PRIVATE "LINKER:--wrap=ja2_save_pool_span_187")
+   add_test(NAME save.pool_span_dispatch COMMAND p710_native_inventory_pool_save_tests --pool-span-dispatch)
++  add_test(NAME save.inventory_writer_dispatch COMMAND p710_native_inventory_pool_save_tests --writer-dispatch)
+   add_test(NAME save.inventory_pool_wire_dispatch COMMAND p710_native_inventory_pool_save_tests --wire-dispatch)
+   add_test(NAME save.inventory_pool_dispatch COMMAND p710_native_inventory_pool_save_tests --dispatch)
+ endif()

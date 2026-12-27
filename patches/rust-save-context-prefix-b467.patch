@@ -1,0 +1,431 @@
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -7989,25 +7989,31 @@
+     constexpr size_t total = sizeof(gConditionsForMercAvailability) + sizeof(gLuaGlobal) +
+         sizeof(AutoSaveToSlot) + sizeof(gEmailT) + sizeof(gfHiddenTown) + sizeof(gfDrawHiddenTown) +
+         sizeof(gfIconTown) + missions + MAXITEMS;
+-    const size_t native = remaining >= total ? total : 0;
+ #ifdef P710_RUST_SAVE
+-    const auto bytes = ja2_save_campaign_span_187(remaining, missions != 0);
+-    if (bytes == native) return bytes;
+-#endif
+-    return native;
+-}
++    const auto answer = ja2_save_campaign_prefix_checked_187(remaining, missions != 0);
++    return ObjectPrefix187(answer, remaining < total ? remaining : total, total, [&]() {
++        return ja2_save_campaign_span_187(remaining, missions != 0);
++    });
++#else
++    return remaining >= total ? total : 0;
++#endif
++}
+ 
+ size_t PostalSpan187(const CHAR8* start, size_t remaining) {
+     const auto tables = gPostalService.SaveTables();
++    static_assert(sizeof(tables) == 9216);
++#ifdef P710_RUST_SAVE
++    const Ja2SaveBytes input{reinterpret_cast<const UINT8*>(start), remaining};
++    const Ja2SaveBytes view{reinterpret_cast<const UINT8*>(&tables), sizeof(tables)};
++    const auto answer = ja2_save_postal_prefix_checked_187(input, view);
++    return ObjectPrefix187(answer, remaining, 12, [&]() {
++        return ja2_save_postal_span_187(input, view);
++    });
++#else
+     SaveSpan187 cursor{start, remaining};
+-    const size_t native = cursor.postal(tables) ? remaining - cursor.left : 0;
+-#ifdef P710_RUST_SAVE
+-    const auto bytes = ja2_save_postal_span_187(
+-        {reinterpret_cast<const UINT8*>(start), remaining}, {reinterpret_cast<const UINT8*>(&tables), sizeof(tables)});
+-    if (bytes == native) return bytes;
+-#endif
+-    return native;
+-}
++    return cursor.postal(tables) ? remaining - cursor.left : 0;
++#endif
++}
+ 
+ 
+ 
+@@ -8028,15 +8034,17 @@
+ }
+ 
+ size_t BackupSpan187(const CHAR8* start, size_t remaining, BOOLEAN retry) {
++#ifdef P710_RUST_SAVE
++    const Ja2SaveBytes input{reinterpret_cast<const UINT8*>(start), remaining};
++    const auto answer = ja2_save_backup_prefix_checked_187(input, retry);
++    return ObjectPrefix187(answer, remaining, retry ? 16776 : 392, [&]() {
++        return ja2_save_backup_span_187(input, retry);
++    });
++#else
+     SaveSpan187 cursor{start, remaining};
+-    const size_t native = cursor.backup(retry) ? remaining - cursor.left : 0;
+-#ifdef P710_RUST_SAVE
+-    const auto bytes = ja2_save_backup_span_187(
+-        {reinterpret_cast<const UINT8*>(start), remaining}, retry);
+-    if (bytes == native) return bytes;
+-#endif
+-    return native;
+-}
++    return cursor.backup(retry) ? remaining - cursor.left : 0;
++#endif
++}
+ 
+ size_t CursorSpan187(const CHAR8* start, size_t remaining) {
+ #ifdef P710_RUST_SAVE
+@@ -8159,14 +8167,17 @@
+ // live flags after each transfer and handles all filesystem effects.
+ size_t MapKnowledgeSpan187(const CHAR8* start, size_t remaining, size_t maps) {
+     if (maps > remaining) return 0;
++#ifdef P710_RUST_SAVE
++    const Ja2SaveBytes input{reinterpret_cast<const UINT8*>(start), remaining};
++    const auto answer = ja2_save_map_knowledge_prefix_checked_187(input, maps);
++    return ObjectPrefix187(answer, remaining - maps, 4993117, [&]() {
++        return ja2_save_map_knowledge_span_187(input, maps);
++    });
++#else
+     SaveSpan187 sectors{start, maps}, tail{start + maps, remaining - maps};
+-    const size_t native = tail.mapsAndKnowledge(sectors) ? remaining - maps - tail.left : 0;
+-#ifdef P710_RUST_SAVE
+-    const auto bytes = ja2_save_map_knowledge_span_187({reinterpret_cast<const UINT8*>(start), remaining}, maps);
+-    if (bytes == native) return bytes;
+-#endif
+-    return native;
+-}
++    return tail.mapsAndKnowledge(sectors) ? remaining - maps - tail.left : 0;
++#endif
++}
+ 
+ size_t StrategicSpan187(const CHAR8* start, size_t remaining) {
+     static_assert(sizeof(StrategicMapElement) == 48 && sizeof(SECTORINFO) == 160);
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1009,7 +1009,7 @@
+   target_link_options(p710_native_npc_save_tests PRIVATE "LINKER:--wrap=ja2_save_npc_quotes")
+   target_link_options(p710_native_npc_save_tests PRIVATE "LINKER:--wrap=ja2_save_dialogue_span_187" "LINKER:--wrap=ja2_save_dialogue_prefix_checked_187")
+   add_test(NAME save.dialogue_dispatch COMMAND p710_native_npc_save_tests --dialogue-dispatch)
+-  target_link_options(p710_native_npc_save_tests PRIVATE "LINKER:--wrap=ja2_save_backup_span_187")
++  target_link_options(p710_native_npc_save_tests PRIVATE "LINKER:--wrap=ja2_save_backup_span_187" "LINKER:--wrap=ja2_save_backup_prefix_checked_187")
+   add_test(NAME save.backup_span_dispatch COMMAND p710_native_npc_save_tests --backup-span-dispatch)
+   target_link_options(p710_native_npc_save_tests PRIVATE "LINKER:--wrap=ja2_save_npc_replacement")
+   add_test(NAME save.quote_replace_dispatch COMMAND p710_native_npc_save_tests --quote-replace-dispatch)
+@@ -1043,7 +1043,7 @@
+   add_dependencies(p710_native_map_file_save_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_map_file_save_tests PRIVATE P710_RUST_SAVE)
+   target_link_options(p710_native_map_file_save_tests PRIVATE "LINKER:--wrap=ja2_save_sector_file")
+-  target_link_options(p710_native_map_file_save_tests PRIVATE "LINKER:--wrap=ja2_save_map_knowledge_span_187")
++  target_link_options(p710_native_map_file_save_tests PRIVATE "LINKER:--wrap=ja2_save_map_knowledge_span_187" "LINKER:--wrap=ja2_save_map_knowledge_prefix_checked_187")
+   add_test(NAME save.map_knowledge_dispatch COMMAND p710_native_map_file_save_tests --map-knowledge-dispatch)
+   add_test(NAME save.mapfiles_dispatch COMMAND p710_native_map_file_save_tests --mapfiles-dispatch)
+ endif()
+@@ -1745,7 +1745,7 @@
+   endforeach()
+   target_link_options(p710_native_email_save_tests PRIVATE "LINKER:--wrap=ja2_save_file_mail_span_187" "LINKER:--wrap=ja2_save_file_mail_prefix_checked_187")
+   add_test(NAME save.file_mail_span_dispatch COMMAND p710_native_email_save_tests --file-mail-span-dispatch)
+-  target_link_options(p710_native_email_save_tests PRIVATE "LINKER:--wrap=ja2_save_campaign_span_187")
++  target_link_options(p710_native_email_save_tests PRIVATE "LINKER:--wrap=ja2_save_campaign_span_187" "LINKER:--wrap=ja2_save_campaign_prefix_checked_187")
+   add_test(NAME save.campaign_span_dispatch COMMAND p710_native_email_save_tests --campaign-span-dispatch)
+   target_link_options(p710_native_email_save_tests PRIVATE "LINKER:--wrap=ja2_save_history_span_187" "LINKER:--wrap=ja2_save_history_prefix_checked_187")
+   add_test(NAME save.history_span_dispatch COMMAND p710_native_email_save_tests --history-span-dispatch)
+@@ -1903,7 +1903,7 @@
+   add_test(NAME save.delivery_commit_dispatch COMMAND p710_native_leave_item_save_tests --delivery-commit-dispatch)
+   add_test(NAME save.leave_replace_dispatch COMMAND p710_native_leave_item_save_tests --leave-replace-dispatch)
+   add_test(NAME save.delivery_span_dispatch COMMAND p710_native_leave_item_save_tests --delivery-span-dispatch)
+-  target_link_options(p710_native_leave_item_save_tests PRIVATE "LINKER:--wrap=ja2_save_postal_span_187")
++  target_link_options(p710_native_leave_item_save_tests PRIVATE "LINKER:--wrap=ja2_save_postal_span_187" "LINKER:--wrap=ja2_save_postal_prefix_checked_187")
+   add_test(NAME save.postal_span_dispatch COMMAND p710_native_leave_item_save_tests --postal-span-dispatch)
+ endif()
+ add_test(NAME saves.original_item_cursor_lifecycle COMMAND p710_native_item_cursor_save_tests)
+--- a/tests/native-core/native_map_file_save_tests.cpp
++++ b/tests/native-core/native_map_file_save_tests.cpp
+@@ -70,18 +70,32 @@
+ const UINT8* spanData;
+ size_t spanLength, spanMaps, spanExpected, spanCalls;
+ unsigned spanFault;
++size_t spanRetries;
+ extern "C" decltype(ja2_save_map_knowledge_span_187) __real_ja2_save_map_knowledge_span_187;
+ extern "C" size_t __wrap_ja2_save_map_knowledge_span_187(Ja2SaveBytes input, size_t maps) {
+-    const auto bytes = __real_ja2_save_map_knowledge_span_187(input, maps);
++    ++spanRetries;
++    expect(spanRetries == 1, "exactly one legacy retry");
++    expect(input.data == spanData && input.len == spanLength, "retry preserves input view");
++    return __real_ja2_save_map_knowledge_span_187(input, maps);
++}
++extern "C" decltype(ja2_save_map_knowledge_prefix_checked_187) __real_ja2_save_map_knowledge_prefix_checked_187;
++extern "C" Ja2SaveObjectPrefix187 __wrap_ja2_save_map_knowledge_prefix_checked_187(Ja2SaveBytes input, size_t maps) {
++    const auto answer = __real_ja2_save_map_knowledge_prefix_checked_187(input, maps);
++    const auto bytes = answer.length;
+     expect(input.data == spanData && input.len == spanLength && maps == spanMaps && bytes == spanExpected,
+            "map knowledge arguments and extent");
+     ++spanCalls;
++    expect(answer.complement == ~answer.length, "pristine redundant answer");
++    auto result = answer;
+     switch (spanFault) {
+-        case 1: return bytes ? 0 : 4993117;
+-        case 2: return bytes + 1;
+-        case 3: return SIZE_MAX;
+-        default: return bytes;
+-    }
++        case 1: result.length ^= 1; break;
++        case 2: result.complement ^= 1; break;
++        case 3: result.length = UINT64_MAX; result.complement = ~result.length; break;
++        case 4: result.length = answer.length + 1; break;
++        case 5: result.length = input.len - maps + 1; result.complement = ~result.length; break;
++        case 6: result.complement = result.length; break;
++    }
++    return result;
+ }
+ #endif
+ 
+@@ -119,7 +133,7 @@
+         spanLength = limit;
+         spanMaps = offset;
+         spanExpected = expected;
+-        spanCalls = 0;
++        spanCalls = 0; spanRetries = 0;
+         spanFault = error;
+ #else
+         (void)error;
+@@ -127,6 +141,7 @@
+         const auto bytes = NativeTestMapKnowledgeSpan187(reinterpret_cast<const CHAR8*>(data), limit, offset);
+ #ifdef P710_RUST_SAVE
+         expect(spanCalls == 1, "map knowledge dispatch");
++    expect(spanRetries == (spanFault ? 1u : 0u), "legacy retry count");
+         spanData = nullptr;
+ #endif
+         expect(bytes == expected && gpUndergroundSectorInfoHead == live && gfBufferLoadFailed == failed,
+@@ -316,7 +331,22 @@
+ int main(int argc, char** argv) {
+ #ifdef P710_RUST_SAVE
+     if (argc == 2 && !std::strcmp(argv[1], "--map-knowledge-dispatch")) {
+-        for (unsigned error = 1; error <= 3; ++error) mapKnowledgeSpans(error);
++        std::vector<UINT8> isolated(56841 + 4993117, 0);
++        const auto snapshot = isolated;
++        spanData = isolated.data(); spanLength = isolated.size(); spanMaps = 56841;
++        spanExpected = 4993117; spanCalls = spanRetries = spanFault = 0;
++        expect(NativeTestMapKnowledgeSpan187(reinterpret_cast<const CHAR8*>(spanData), spanLength, spanMaps) == spanExpected,
++               "isolated maps offset regression");
++        expect(spanCalls == 1 && spanRetries == 0 && isolated == snapshot, "isolated maps views and calls");
++        spanCalls = spanRetries = 0;
++        expect(NativeTestMapKnowledgeSpan187(reinterpret_cast<const CHAR8*>(spanData), spanLength, spanLength + 1) == 0 && spanCalls == 0,
++               "maps beyond remaining rejected before Rust");
++        expect(NativeTestMapKnowledgeSpan187(reinterpret_cast<const CHAR8*>(spanData), spanLength, SIZE_MAX) == 0 && spanCalls == 0,
++               "SIZE_MAX map offset rejected before Rust");
++        spanData = nullptr; spanLength = 1; spanMaps = 0; spanExpected = 0;
++        expect(NativeTestMapKnowledgeSpan187(nullptr, 1, 0) == 0 && spanCalls == 1 && spanRetries == 0, "null map view");
++
++        for (unsigned error = 1; error <= 6; ++error) mapKnowledgeSpans(error);
+         std::puts("PASS: map knowledge substitutions and retries");
+         return 0;
+     }
+--- a/tests/native-core/native_npc_save_tests.cpp
++++ b/tests/native-core/native_npc_save_tests.cpp
+@@ -332,18 +332,33 @@
+ extern size_t NativeTestBackupSpan187(const CHAR8*, size_t, BOOLEAN);
+ #ifdef P710_RUST_SAVE
+ namespace { UINT8 expectedRetry; }
++size_t spanRetries;
+ extern "C" decltype(ja2_save_backup_span_187) __real_ja2_save_backup_span_187;
+ extern "C" size_t __wrap_ja2_save_backup_span_187(Ja2SaveBytes input, UINT8 retry) {
+-    const auto bytes = __real_ja2_save_backup_span_187(input, retry);
++    ++spanRetries;
++    check(spanRetries == 1, "exactly one legacy retry");
++    check(input.data == spanData && input.len == spanLength, "retry preserves input view");
++    check(retry == expectedRetry, "retry preserves original flag");
++    return __real_ja2_save_backup_span_187(input, retry);
++}
++extern "C" decltype(ja2_save_backup_prefix_checked_187) __real_ja2_save_backup_prefix_checked_187;
++extern "C" Ja2SaveObjectPrefix187 __wrap_ja2_save_backup_prefix_checked_187(Ja2SaveBytes input, UINT8 retry) {
++    const auto answer = __real_ja2_save_backup_prefix_checked_187(input, retry);
++    const auto bytes = answer.length;
+     check(input.data == spanData && input.len == spanLength && retry == expectedRetry && bytes == spanExpected,
+           "backup arguments and extent");
+     ++spanCalls;
++    check(answer.complement == ~answer.length, "pristine redundant answer");
++    auto result = answer;
+     switch (spanFault) {
+-        case 1: return bytes ? 0 : 392;
+-        case 2: return bytes + 1;
+-        case 3: return SIZE_MAX;
+-        default: return bytes;
+-    }
++        case 1: result.length ^= 1; break;
++        case 2: result.complement ^= 1; break;
++        case 3: result.length = UINT64_MAX; result.complement = ~result.length; break;
++        case 4: result.length = answer.length + 1; break;
++        case 5: result.length = input.len + 1; result.complement = ~result.length; break;
++        case 6: result.complement = result.length; break;
++    }
++    return result;
+ }
+ #endif
+ #include "Scheduling.h"
+@@ -380,12 +395,13 @@
+     spanLength = limit;
+     expectedRetry = retry;
+     spanExpected = expected;
+-    spanCalls = 0;
++    spanCalls = 0; spanRetries = 0;
+ #endif
+     const auto bytes = NativeTestBackupSpan187(data.data(), limit, retry);
+     check(bytes == expected, "backup extent");
+ #ifdef P710_RUST_SAVE
+     check(spanCalls == 1, "one backup call");
++    check(spanRetries == (spanFault ? 1u : 0u), "legacy retry count");
+     spanData = nullptr;
+ #endif
+     record(limit);
+@@ -546,7 +562,11 @@
+ #endif
+ #ifdef P710_RUST_SAVE
+     if (argc == 2 && !std::strcmp(argv[1], "--backup-span-dispatch")) {
+-        for (spanFault = 1; spanFault <= 3; ++spanFault) backupMatrix();
++        spanData = nullptr; spanLength = 1; expectedRetry = 255; spanExpected = 0;
++        spanFault = spanCalls = spanRetries = 0;
++        check(NativeTestBackupSpan187(nullptr, 1, 255) == 0 && spanCalls == 1 && spanRetries == 0, "null backup input");
++
++        for (unsigned fault = 1; fault <= 6; ++fault) { spanFault = fault; backupMatrix(); spanFault = 0; backupMatrix(); }
+         std::puts("PASS: backup span substitutions and retries");
+         return 0;
+     }
+--- a/tests/native-core/native_leave_item_save_tests.cpp
++++ b/tests/native-core/native_leave_item_save_tests.cpp
+@@ -388,21 +388,38 @@
+ size_t postalLength, postalExpected, postalCalls;
+ unsigned postalFault;
+ }
++size_t postalRetries;
++const UINT8* postalTableData;
+ extern "C" decltype(ja2_save_postal_span_187) __real_ja2_save_postal_span_187;
+ extern "C" size_t __wrap_ja2_save_postal_span_187(Ja2SaveBytes input, Ja2SaveBytes tables) {
+-    const auto bytes = __real_ja2_save_postal_span_187(input, tables);
++    ++postalRetries;
++    check(postalRetries == 1, "exactly one legacy retry");
++    check(input.data == postalData && input.len == postalLength, "retry preserves input view");
++    check(tables.data == postalTableData && tables.len == 9216, "retry preserves table view");
++    return __real_ja2_save_postal_span_187(input, tables);
++}
++extern "C" decltype(ja2_save_postal_prefix_checked_187) __real_ja2_save_postal_prefix_checked_187;
++extern "C" Ja2SaveObjectPrefix187 __wrap_ja2_save_postal_prefix_checked_187(Ja2SaveBytes input, Ja2SaveBytes tables) {
++    const auto answer = __real_ja2_save_postal_prefix_checked_187(input, tables);
+     const auto expected = gPostalService.SaveTables();
++    const auto bytes = answer.length;
+     check(tables.data && tables.len == sizeof(expected) && !std::memcmp(tables.data,&expected,sizeof(expected)),
+           "postal table view");
+     check(input.data == postalData && input.len == postalLength && bytes == postalExpected,
+           "postal span arguments and extent");
+     ++postalCalls;
++    check(answer.complement == ~answer.length, "pristine redundant answer");
++    postalTableData = tables.data;
++    auto result = answer;
+     switch (postalFault) {
+-        case 1: return bytes ? 0 : 12;
+-        case 2: return bytes + 1;
+-        case 3: return SIZE_MAX;
+-        default: return bytes;
+-    }
++        case 1: result.length ^= 1; break;
++        case 2: result.complement ^= 1; break;
++        case 3: result.length = UINT64_MAX; result.complement = ~result.length; break;
++        case 4: result.length = answer.length + 1; break;
++        case 5: result.length = input.len + 1; result.complement = ~result.length; break;
++        case 6: result.complement = result.length; break;
++    }
++    return result;
+ }
+ #endif
+ namespace {
+@@ -412,12 +429,13 @@
+     postalData = data.data();
+     postalLength = limit;
+     postalExpected = expected;
+-    postalCalls = 0;
++    postalCalls = 0; postalRetries = 0;
+ #endif
+     const auto bytes = NativeTestPostalSpan187(reinterpret_cast<const CHAR8*>(data.data()), limit);
+     check(bytes == expected, "postal span extent");
+ #ifdef P710_RUST_SAVE
+     check(postalCalls == 1, "one postal span call");
++    check(postalRetries == (postalFault ? 1u : 0u), "legacy retry count");
+     postalData = nullptr;
+ #endif
+     if (failures) std::exit(1);
+@@ -1004,7 +1022,11 @@
+ #endif
+ #ifdef P710_RUST_SAVE
+     if (argc == 2 && !std::strcmp(argv[1], "--postal-span-dispatch")) {
+-        for (postalFault = 1; postalFault <= 3; ++postalFault) { postalMatrix(); postalLifecycle(); }
++        postalData = nullptr; postalLength = 1; postalExpected = 0;
++        postalFault = postalCalls = postalRetries = 0;
++        check(NativeTestPostalSpan187(nullptr, 1) == 0 && postalCalls == 1 && postalRetries == 0, "null postal input");
++
++        for (unsigned fault = 1; fault <= 6; ++fault) { postalFault = fault; postalMatrix(); postalLifecycle(); postalFault = 0; postalMatrix(); postalLifecycle(); }
+         std::puts("PASS: postal span substitutions and retries");
+         return 0;
+     }
+--- a/tests/native-core/native_email_save_tests.cpp
++++ b/tests/native-core/native_email_save_tests.cpp
+@@ -614,29 +614,43 @@
+ #ifdef P710_RUST_SAVE
+ size_t campaignLength, campaignCalls;
+ unsigned campaignFault;
++size_t campaignRetries;
+ extern "C" decltype(ja2_save_campaign_span_187) __real_ja2_save_campaign_span_187;
+ extern "C" size_t __wrap_ja2_save_campaign_span_187(size_t n, UINT8 briefing) {
++    ++campaignRetries;
++    check(campaignRetries == 1, "exactly one legacy retry");
++    return __real_ja2_save_campaign_span_187(n, briefing);
++}
++extern "C" decltype(ja2_save_campaign_prefix_checked_187) __real_ja2_save_campaign_prefix_checked_187;
++extern "C" Ja2SaveObjectPrefix187 __wrap_ja2_save_campaign_prefix_checked_187(size_t n, UINT8 briefing) {
+     ++campaignCalls;
+-    const auto bytes = __real_ja2_save_campaign_span_187(n, briefing);
++    const auto answer = __real_ja2_save_campaign_prefix_checked_187(n, briefing);
++    const auto bytes = answer.length;
+     check(n == campaignLength && briefing == briefingEnabled && bytes == (n >= campaignWidth ? campaignWidth : 0),
+           "campaign span arguments and extent");
++    check(answer.complement == ~answer.length, "pristine redundant answer");
++    auto result = answer;
+     switch (campaignFault) {
+-        case 1: return bytes ? 0 : campaignWidth;
+-        case 2: return bytes + 1;
+-        case 3: return SIZE_MAX;
+-        default: return bytes;
+-    }
++        case 1: result.length ^= 1; break;
++        case 2: result.complement ^= 1; break;
++        case 3: result.length = UINT64_MAX; result.complement = ~result.length; break;
++        case 4: result.length = answer.length + 1; break;
++        case 5: result.length = n + 1; result.complement = ~result.length; break;
++        case 6: result.complement = result.length; break;
++    }
++    return result;
+ }
+ #endif
+ void campaignRegion(size_t limit) {
+ #ifdef P710_RUST_SAVE
+     campaignLength = limit;
+-    campaignCalls = 0;
++    campaignCalls = 0; campaignRetries = 0;
+ #endif
+     const auto bytes = NativeTestCampaignSpan187(limit);
+     check(bytes == (limit >= campaignWidth ? campaignWidth : 0), "campaign span extent");
+ #ifdef P710_RUST_SAVE
+     check(campaignCalls == 1, "one campaign span call");
++    check(campaignRetries == (campaignFault ? 1u : 0u), "legacy retry count");
+ #endif
+     record32(static_cast<UINT32>(limit));
+     record32(static_cast<UINT32>(bytes));
+@@ -1706,8 +1720,12 @@
+             }
+ #ifdef P710_RUST_SAVE
+             if (argc == 2 && !std::strcmp(argv[1], "--campaign-span-dispatch")) {
++                campaignSpans(6);
++                campaignFault = 0;
++                campaignRegion(SIZE_MAX);
++
+                 for (unsigned fault = 1; fault <= 5; ++fault) {
+-                    campaignSpans(fault);
++                    campaignSpans(fault); campaignSpans(0);
+                     mailVersions(fault);
+                 }
+                 ShutdownFileManager();

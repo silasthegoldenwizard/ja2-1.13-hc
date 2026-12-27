@@ -13,8 +13,12 @@ pub struct Ja2RebelBounds {
 /// Returns the size of Rebel Command SaveInfo or zero for an invalid view.
 ///
 /// # Safety
-/// A nonempty view must be inside one live allocation and readable,
-/// initialized and unchanged for the duration of this call.
+/// For nonzero length, data must be nonnull and designate initialized readable
+/// bytes in one live allocation, with length at most isize::MAX. No alignment
+/// beyond u8 is required. The bytes must remain unchanged throughout the
+/// synchronous call; shared read-only overlap is allowed. No ownership is
+/// transferred and no pointer is retained. Empty/null views are rejected.
+/// Bounds and callback are copied values. Invalid input returns zero.
 #[no_mangle]
 pub unsafe extern "C" fn ja2_save_rebel_span_187(
     input: Ja2SaveBytes,
@@ -36,14 +40,67 @@ pub unsafe extern "C" fn ja2_save_rebel_span_187(
 /// Return the exact event block length, or zero for an invalid queue or mission ID.
 ///
 /// # Safety
-/// A nonempty view must be inside one live allocation and readable,
-/// initialized and unchanged for the duration of this call.
+/// For nonzero length, data must be nonnull and designate initialized readable
+/// bytes in one live allocation, with length at most isize::MAX. No alignment
+/// beyond u8 is required. The bytes must remain unchanged throughout the
+/// synchronous call; shared read-only overlap is allowed. No ownership is
+/// transferred and no pointer is retained. Empty/null views are rejected.
+/// Bounds and callback are copied values. Invalid input returns zero.
 #[no_mangle]
 pub unsafe extern "C" fn ja2_save_rebel_events_187(input: Ja2SaveBytes, callback: u8) -> usize {
     // SAFETY: the caller lends the checked event block only for this call.
     unsafe { input.borrow() }
         .and_then(|bytes| rebel_span::mission_events_187(bytes, callback))
         .unwrap_or(0)
+}
+
+/// Return a redundant Rebel Command prefix extent, without retaining input.
+///
+/// # Safety
+/// The same byte-view contract as `ja2_save_rebel_span_187` applies: nonempty
+/// input must be nonnull, initialized, readable, immutable for this call and
+/// contained in one live allocation of at most isize::MAX bytes. Alignment is
+/// one; shared read-only overlap is allowed. No ownership transfers or pointers
+/// escape. Bounds are copied. Invalid input returns length zero and its complement.
+#[no_mangle]
+pub unsafe extern "C" fn ja2_save_rebel_prefix_checked_187(
+    input: Ja2SaveBytes,
+    bounds: Ja2RebelBounds,
+) -> crate::object_prefix::Ja2SaveObjectPrefix187 {
+    // SAFETY: caller meets the same synchronous borrowed-view contract.
+    let limits = Limits {
+        towns: bounds.towns,
+        enabled: bounds.enabled != 0,
+        first: bounds.first,
+        training: bounds.training,
+        draft: bounds.draft,
+    };
+    crate::object_prefix::Ja2SaveObjectPrefix187::new(
+        unsafe { input.borrow() }
+            .and_then(|bytes| rebel_span::span_187(bytes, &limits))
+            .unwrap_or(0),
+    )
+}
+
+/// Return a redundant exact mission-event extent, without retaining input.
+///
+/// # Safety
+/// The same byte-view contract as `ja2_save_rebel_events_187` applies: nonempty
+/// input must be nonnull, initialized, readable, immutable for this call and
+/// contained in one live allocation of at most isize::MAX bytes. Alignment is
+/// one; shared read-only overlap is allowed. No ownership transfers or pointers
+/// escape. Callback is copied. Invalid input returns length zero and its complement.
+#[no_mangle]
+pub unsafe extern "C" fn ja2_save_rebel_events_prefix_checked_187(
+    input: Ja2SaveBytes,
+    callback: u8,
+) -> crate::object_prefix::Ja2SaveObjectPrefix187 {
+    // SAFETY: caller meets the same synchronous borrowed-view contract.
+    crate::object_prefix::Ja2SaveObjectPrefix187::new(
+        unsafe { input.borrow() }
+            .and_then(|bytes| rebel_span::mission_events_187(bytes, callback))
+            .unwrap_or(0),
+    )
 }
 
 #[cfg(test)]

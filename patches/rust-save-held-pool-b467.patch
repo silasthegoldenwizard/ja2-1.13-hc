@@ -1,0 +1,67 @@
+--- a/Strategic/Map Screen Interface Map Inventory.cpp
++++ b/Strategic/Map Screen Interface Map Inventory.cpp
+@@ -1,4 +1,5 @@
+ #include <exception>
++#include <optional>
+ #include <stdexcept>
+ 	#include "Map Screen Interface Map Inventory.h"
+ #include <memory>
+@@ -4180,8 +4181,50 @@
+ 	~PoolLoad() { if (!lbe.committed) DiscardInventoryPoolQ(); }
+ };
+ 
++#ifdef P710_RUST_SAVE
++
++struct HeldPoolHost {
++    const InventoryPoolSnapshot& pool;
++    InventoryPoolView cursor;
++    std::optional<PoolLoad> load;
++    std::exception_ptr error;
++    explicit HeldPoolHost(const InventoryPoolSnapshot& p)
++        : pool(p), cursor{p.bytes.data(), p.bytes.size()} {}
++    static Ja2HeldPoolReply Event(void* opaque, std::uint8_t action) noexcept {
++        auto& self = *static_cast<HeldPoolHost*>(opaque);
++        Ja2HeldPoolReply reply{};
++        try {
++            switch (action) {
++            case 0: ResetMapInventoryOffsets(); break;
++            case 1: MemFreeInventoryPoolQ(); break;
++            case 2: self.load.emplace(); break;
++            case 3:
++                try { reply.success = ReadInventoryPoolQ(self.cursor) != FALSE; }
++                catch (const std::bad_alloc&) { reply.status = 1; }
++                reply.position = self.cursor.position;
++                reply.size = self.cursor.size;
++                break;
++            case 4: self.load->lbe.committed = true; break;
++            default: throw std::logic_error("held pool action");
++            }
++        } catch (...) {
++            self.error = std::current_exception();
++            reply.status = 2;
++        }
++        return reply;
++    }
++};
++#endif
++
+ BOOLEAN LoadHeldInventoryPool(const InventoryPoolSnapshot& pool)
+ {
++#ifdef P710_RUST_SAVE
++    HeldPoolHost host(pool);
++    const auto result = ja2_save_held_pool(pool.selected, guiCurrentSaveGameVersion,
++        pool.bytes.empty(), {&host, HeldPoolHost::Event});
++    if (host.error) std::rethrow_exception(host.error);
++    return result == 1;
++#else
+     if (!pool.selected || guiCurrentSaveGameVersion != 187) return FALSE;
+     ResetMapInventoryOffsets();
+     if (pool.bytes.empty()) return TRUE;
+@@ -4194,6 +4237,7 @@
+         return FALSE;
+     }
+     return load.lbe.committed;
++#endif
+ }
+ 
+ BOOLEAN	LoadInventoryPoolQ (UINT8 ubSaveGameID)

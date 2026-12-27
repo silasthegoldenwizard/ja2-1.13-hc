@@ -20,18 +20,60 @@ pub extern "C" fn ja2_save_leave_action(field: u8, value: u32) -> u8 {
     }
 }
 
+fn order_bytes(count: i32) -> usize {
+    save::delivery_span::order_bytes(count).unwrap_or(usize::MAX)
+}
+
+fn renewal_count(slots: u16, capacity: usize, active: u8) -> u16 {
+    save::delivery_span::renewal_count(slots, capacity, active)
+        .map(u16::from)
+        .unwrap_or(u16::MAX)
+}
+
 /// Size of the Bobby Ray order body; SIZE_MAX on error, zero for an empty list.
 #[no_mangle]
 pub extern "C" fn ja2_save_order_bytes(count: i32) -> usize {
-    save::delivery_span::order_bytes(count).unwrap_or(usize::MAX)
+    order_bytes(count)
 }
 
 /// Active renewal count or UINT16_MAX if either table bound is exceeded.
 #[no_mangle]
 pub extern "C" fn ja2_save_renewal_count(slots: u16, capacity: usize, active: u8) -> u16 {
-    save::delivery_span::renewal_count(slots, capacity, active)
-        .map(u16::from)
-        .unwrap_or(u16::MAX)
+    renewal_count(slots, capacity, active)
+}
+
+#[repr(C)]
+pub struct Ja2SaveOrderBytes {
+    pub value: usize,
+    pub complement: usize,
+}
+
+#[repr(C)]
+pub struct Ja2SaveRenewalCount {
+    pub value: u16,
+    pub complement: u16,
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_order_bytes_checked(count: i32) -> Ja2SaveOrderBytes {
+    let value = order_bytes(count);
+    Ja2SaveOrderBytes {
+        value,
+        complement: !value,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_renewal_count_checked(
+    slots: u16,
+    capacity: usize,
+    active: u8,
+) -> Ja2SaveRenewalCount {
+    let value = renewal_count(slots, capacity, active);
+    Ja2SaveRenewalCount {
+        value,
+        complement: !value,
+    }
 }
 
 /// Returns the vehicle groups, contracts, leave lists and mail orders extent, or zero. One class byte per
@@ -41,8 +83,7 @@ pub extern "C" fn ja2_save_renewal_count(slots: u16, capacity: usize, active: u8
 /// # Safety
 /// Both views must be initialized, readable, and unchanged until return.
 /// Each nonempty view must be inside one live allocation. They may overlap.
-#[no_mangle]
-pub unsafe extern "C" fn ja2_save_delivery_span_187(
+unsafe fn delivery_extent_187(
     input: Ja2SaveBytes,
     classes: Ja2SaveBytes,
     slots: u16,
@@ -55,9 +96,76 @@ pub unsafe extern "C" fn ja2_save_delivery_span_187(
     save::delivery_span::span_187(data, flags, slots, capacity).unwrap_or(0)
 }
 
+/// Returns the existing parser's extent and its bitwise complement.
+///
+/// # Safety
+/// Both immutable views must meet the existing span adapter's requirements:
+/// initialized readable bytes in live allocations until return; overlap is allowed.
+#[no_mangle]
+pub unsafe extern "C" fn ja2_save_delivery_prefix_checked_187(
+    input: Ja2SaveBytes,
+    classes: Ja2SaveBytes,
+    slots: u16,
+    capacity: usize,
+) -> crate::object_prefix::Ja2SaveObjectPrefix187 {
+    // SAFETY: The caller provides the same views required by the span adapter.
+    crate::object_prefix::Ja2SaveObjectPrefix187::new(unsafe {
+        delivery_extent_187(input, classes, slots, capacity)
+    })
+}
+
+/// Legacy extent entry used for bounded rechecking of a damaged checked answer.
+///
+/// # Safety
+/// The immutable views must remain initialized, readable, and live until return.
+/// Each nonempty view must be inside one allocation; overlapping views are allowed.
+#[no_mangle]
+pub unsafe extern "C" fn ja2_save_delivery_span_187(
+    input: Ja2SaveBytes,
+    classes: Ja2SaveBytes,
+    slots: u16,
+    capacity: usize,
+) -> usize {
+    // SAFETY: The caller guarantees the calculation's byte-view requirements.
+    unsafe { delivery_extent_187(input, classes, slots, capacity) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checked_reader_answers() {
+        use std::mem::{align_of, offset_of, size_of};
+        assert_eq!(size_of::<Ja2SaveRenewalCount>(), 4);
+        assert_eq!(align_of::<Ja2SaveRenewalCount>(), align_of::<u16>());
+        assert_eq!(offset_of!(Ja2SaveRenewalCount, complement), 2);
+        assert_eq!(size_of::<Ja2SaveOrderBytes>(), 2 * size_of::<usize>());
+        assert_eq!(align_of::<Ja2SaveOrderBytes>(), align_of::<usize>());
+        assert_eq!(
+            offset_of!(Ja2SaveOrderBytes, complement),
+            size_of::<usize>()
+        );
+        for slots in [0, 1, 4, 254, 255, 256, 260, 261, u16::MAX] {
+            for capacity in [0, 4, 260, usize::MAX] {
+                for active in 0..=u8::MAX {
+                    let result = ja2_save_renewal_count_checked(slots, capacity, active);
+                    let n = u16::from(active);
+                    let expected = if usize::from(slots) <= capacity && n <= slots {
+                        n
+                    } else {
+                        u16::MAX
+                    };
+                    assert_eq!((result.value, result.complement), (expected, !expected));
+                }
+            }
+        }
+        for n in [i32::MIN, -1, 0, 1, 2, 65535, i32::MAX] {
+            let result = ja2_save_order_bytes_checked(n);
+            let expected = usize::try_from(i64::from(n) * 824).unwrap_or(usize::MAX);
+            assert_eq!((result.value, result.complement), (expected, !expected));
+        }
+    }
 
     #[test]
     fn renewal_sentinel_is_outside_the_saved_byte() {

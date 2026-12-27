@@ -1,0 +1,276 @@
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -10119,10 +10119,18 @@
+ enum class EmbeddedEvent : UINT8 { Source, PrefixWritten, PrefixRead, SourceRead, DataWritten };
+ enum class EmbeddedStep : UINT32 { Fail, WriteSize, Allocate, WriteData, Done };
+ 
+-EmbeddedStep NativeEmbeddedStep(EmbeddedEvent event, UINT32 size, UINT32 transferred)
+-{
++EmbeddedStep NextEmbeddedStep(EmbeddedEvent event, UINT32 size, UINT32 transferred = 0)
++{
++	using Step = EmbeddedStep;
++#ifdef P710_RUST_SAVE
++	static_assert(sizeof(UINT32) == 4);
++	const auto id = static_cast<UINT8>(event);
++	const auto value = CheckedLoadDecision(ja2_save_embedded_step_checked(id, size, transferred),
++		[=] { return ja2_save_embedded_step(id, size, transferred); },
++		[](UINT32 step) { return step <= static_cast<UINT32>(Step::Done); });
++	return value == UINT32_MAX ? Step::Fail : static_cast<Step>(value);
++#else
+ 	using Event = EmbeddedEvent;
+-	using Step = EmbeddedStep;
+ 	switch (event)
+ 	{
+ 		case Event::Source: return size ? Step::WriteSize : Step::Fail;
+@@ -10134,18 +10142,7 @@
+ 		case Event::DataWritten: return size == transferred ? Step::Done : Step::Fail;
+ 	}
+ 	return Step::Fail;
+-}
+-
+-EmbeddedStep NextEmbeddedStep(EmbeddedEvent event, UINT32 size, UINT32 transferred = 0)
+-{
+-	const auto expected = NativeEmbeddedStep(event, size, transferred);
+-#ifdef P710_RUST_SAVE
+-	static_assert(sizeof(UINT32) == 4);
+-	const auto step = ja2_save_embedded_step(static_cast<UINT8>(event), size, transferred);
+-	// Never advance past a short count or allocate on an unverified length.
+-	if (step == static_cast<UINT32>(expected)) return static_cast<EmbeddedStep>(step);
+-#endif
+-	return expected;
++#endif
+ }
+ }
+ 
+@@ -10195,8 +10192,15 @@
+ 
+ RestoreAction NextRestoreAction(RestorePhase phase, UINT32 size, bool success)
+ {
++	using Action = RestoreAction;
++#ifdef P710_RUST_SAVE
++	const auto id = static_cast<UINT8>(phase);
++	const auto value = CheckedLoadDecision(ja2_save_restore_next_checked(id, size, success),
++		[=] { return ja2_save_restore_next(id, size, success); },
++		[](UINT32 action) { return action <= static_cast<UINT32>(Action::Accept); });
++	return value == UINT32_MAX ? Action::Reject : static_cast<Action>(value);
++#else
+ 	using Phase = RestorePhase;
+-	using Action = RestoreAction;
+ 	Action expected = Action::Reject;
+ 	if (success)
+ 	{
+@@ -10208,11 +10212,8 @@
+ 			case Phase::Close: expected = Action::Accept; break;
+ 		}
+ 	}
+-#ifdef P710_RUST_SAVE
+-	const auto result = ja2_save_restore_next(static_cast<UINT8>(phase), size, success);
+-	if (result == static_cast<UINT8>(expected)) return static_cast<Action>(result);
+-#endif
+ 	return expected;
++#endif
+ }
+ 
+ // Only the destination belongs to the loader. Never turn an exception on
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1178,7 +1178,8 @@
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_save_header_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_save_header_tests PRIVATE P710_RUST_SAVE)
+-  foreach(symbol IN ITEMS embedded_step restore_next soldier_slot soldier_keys soldier_slot_checked soldier_keys_checked soldier_span_187 soldier_path_count soldier_waypoint profile_items profile_item opinion_columns expand_opinion profile_prefix profile_span profile_prefix_checked profile_span_checked profile_count profile_action profile_count_checked profile_action_checked header_route quick_load slot hint navigate shortcut turn layout select filename header version field read elements
++  foreach(symbol IN ITEMS embedded_step restore_next embedded_step_checked restore_next_checked
++                          soldier_slot soldier_keys soldier_slot_checked soldier_keys_checked soldier_span_187 soldier_path_count soldier_waypoint profile_items profile_item opinion_columns expand_opinion profile_prefix profile_span profile_prefix_checked profile_span_checked profile_count profile_action profile_count_checked profile_action_checked header_route quick_load slot hint navigate shortcut turn layout select filename header version field read elements
+       history_encode history_decode finance_encode finance_decode
+       history_page finance_page ledger_count ledger_last
+       finance_scan finance_sum finance_debits posting cash_pack cash_unpack
+--- a/tests/native-core/native_save_header_tests.cpp
++++ b/tests/native-core/native_save_header_tests.cpp
+@@ -538,6 +538,37 @@
+     bool closedWithBuffer;
+ };
+ Probe p;
++#ifdef P710_RUST_SAVE
++struct DecisionFault {
++    unsigned field = 0;
++    UINT32 replacement = 0;
++    int stop = -1;
++    bool pending = false, retried = false;
++    UINT8 id = 0;
++    UINT32 bytes = 0, arg = 0, expected = 0;
++
++    Ja2SaveEmbeddedDecision inject(Ja2SaveEmbeddedDecision reply, UINT8 key, UINT32 n, UINT32 input) {
++        if (pending || reply.value != ~reply.complement || reply.value != reply.copy)
++            throw std::runtime_error("missing retry or inconsistent decision");
++        if (!field || (stop >= 0 && key != stop)) return reply;
++        id = key; bytes = n; arg = input; expected = reply.value;
++        pending = replacement != expected;
++        if (field == 1) reply.value = replacement;
++        if (field == 2) reply.complement = ~replacement;
++        if (field == 3) reply.copy = replacement;
++        return reply;
++    }
++
++    UINT32 retry(UINT8 key, UINT32 n, UINT32 input, UINT32 value) {
++        check(pending && id == key && bytes == n && arg == input && expected == value,
++              "unexpected legacy decision or changed arguments");
++        pending = false;
++        retried = true;
++        return stop < 0 ? value : replacement;
++    }
++};
++DecisionFault stepFault, restoreFault;
++#endif
+ namespace destination {
+ enum Failure : unsigned { Good, Missing, Write, Close, Both, Short, ShortClose, Excess, ExcessClose };
+ struct Target {
+@@ -552,16 +583,20 @@
+ struct Decision { UINT8 phase; UINT32 size; UINT8 ok, action; };
+ std::array<Decision,4> decisions;
+ unsigned calls, total;
+-int replacement=-1;
+ extern "C" decltype(ja2_save_restore_next) __real_ja2_save_restore_next;
+ extern "C" UINT8 __wrap_ja2_save_restore_next(UINT8 phase, UINT32 size, UINT8 ok) {
+-    const auto action=__real_ja2_save_restore_next(phase,size,ok);
+-    if (!target.active) return action;
+-    check(calls<total,"extra restore action");
+-    const auto want=decisions[calls++];
+-    check(phase==want.phase && size==want.size && ok==want.ok && action==want.action,
+-          "restore phase, size, status or reply");
+-    return replacement<0 ? action : UINT8(replacement);
++    return UINT8(restoreFault.retry(phase,size,ok,__real_ja2_save_restore_next(phase,size,ok)));
++}
++extern "C" decltype(ja2_save_restore_next_checked) __real_ja2_save_restore_next_checked;
++extern "C" Ja2SaveEmbeddedDecision __wrap_ja2_save_restore_next_checked(UINT8 phase, UINT32 size, UINT8 ok) {
++    auto answer=__real_ja2_save_restore_next_checked(phase,size,ok);
++    if (target.active) {
++        check(calls<total,"extra restore action");
++        const auto want=decisions[calls++];
++        check(phase==want.phase && size==want.size && ok==want.ok && answer.value==want.action,
++              "restore phase, size, status or reply");
++    }
++    return restoreFault.inject(answer,phase,size,ok);
+ }
+ #endif
+ 
+@@ -627,7 +662,7 @@
+     check(p.allocated==allocated && p.freed==allocated && !p.buffer && !live && p.closes==opened &&
+           p.closedWithBuffer==(allocated && writing && shortCount),"restore ownership");
+ #ifdef P710_RUST_SAVE
+-    check(calls==total,"missing restore action");
++    check(calls==total && !restoreFault.pending,"missing restore action or retry");
+ #endif
+     const unsigned row[]={fault,bytes,cut,unsigned(result),unsigned(cursor-input.data()),gfBufferLoadFailed,
+         target.opens,target.writes,target.closes,target.bytes,p.allocated,p.freed,p.closes,p.closedWithBuffer,live,p.buffer!=nullptr};
+@@ -759,8 +794,6 @@
+ struct Call { UINT8 event; UINT32 bytes, count, step; };
+ std::array<Call,4> expected;
+ unsigned calls, total;
+-bool substitute;
+-UINT32 replacement;
+ void plan(bool load, Fault fault) {
+     using F = Fault;
+     total = calls = 0;
+@@ -793,13 +826,17 @@
+ }
+ extern "C" UINT32 __real_ja2_save_embedded_step(UINT8,UINT32,UINT32);
+ extern "C" UINT32 __wrap_ja2_save_embedded_step(UINT8 event, UINT32 bytes, UINT32 count) {
+-    const auto result = __real_ja2_save_embedded_step(event, bytes, count);
++    return stepFault.retry(event,bytes,count,__real_ja2_save_embedded_step(event,bytes,count));
++}
++extern "C" decltype(ja2_save_embedded_step_checked) __real_ja2_save_embedded_step_checked;
++extern "C" Ja2SaveEmbeddedDecision __wrap_ja2_save_embedded_step_checked(UINT8 event, UINT32 bytes, UINT32 count) {
++    const auto result = __real_ja2_save_embedded_step_checked(event, bytes, count);
+     if (!p.active || destination::target.active) return result;
+     if (calls >= total) throw std::runtime_error("unexpected embedded call");
+     const auto& want = expected[calls++];
+-    if (event != want.event || bytes != want.bytes || count != want.count || result != want.step)
++    if (event != want.event || bytes != want.bytes || count != want.count || result.value != want.step)
+         throw std::runtime_error("embedded step input or reply");
+-    return substitute ? replacement : result;
++    return stepFault.inject(result,event,bytes,count);
+ }
+ #endif
+ 
+@@ -864,6 +901,23 @@
+         FileClose(file);
+     }
+     using F = Fault;
++#ifdef P710_RUST_SAVE
++    if (stepFault.pending || restoreFault.pending) throw std::runtime_error("missing embedded retry");
++    if (stepFault.stop >= 0 || restoreFault.stop >= 0) {
++        const int event = stepFault.stop, phase = restoreFault.stop;
++        const bool prefix = load || event != 0;
++        const bool body = load ? event != 2 && phase != 0 : event >= 3;
++        const bool sent = load ? event == 4 || phase >= 2 : event == 4;
++        check((stepFault.retried || restoreFault.retried) && result == 0 && !failed,
++              "bad retry must reject");
++        check(consumed == (load ? 4 + body * size : 0) && written == (!load && prefix ? 4u : 0u) + sent * size &&
++              p.reads == (!load && body) && p.writes == unsigned(!load && prefix) + sent,
++              "transfer after bad retry");
++        check(!pending && !live && p.closes == 1 && p.allocated == body && p.freed == body &&
++              p.closedWithBuffer == (load && sent && phase != 3), "bad retry cleanup");
++        return;
++    }
++#endif
+     const bool throws = fault == F::Invalidated || fault == F::CloseThrow || fault == F::WriteThrow ||
+                         fault == F::BothThrow || (load ? fault == F::ShortClose :
+                         fault == F::SizeThrow || fault == F::ReadThrow);
+@@ -5479,12 +5533,25 @@
+         }
+ #ifdef P710_RUST_SAVE
+         if (argc == 2 && !std::strcmp(argv[1], "--embedded-dispatch")) {
+-            for (UINT32 step : {0u, 1u, 2u, 3u, 4u, UINT32_MAX}) {
+-                embedded::replacement = step;
+-                embedded::substitute = true;
+-                embeddedMatrix();
+-                embedded::substitute = false;
+-                embeddedMatrix();
++            using namespace embedded;
++            for (unsigned field : {1u, 2u, 3u}) {
++                for (UINT32 step : {0u, 1u, 2u, 3u, 4u, UINT32_MAX}) {
++                    stepFault = {field, step};
++                    embeddedMatrix();
++                    stepFault = {};
++                    embeddedMatrix();
++                }
++                for (bool load : {false,true}) {
++                    for (int event : {0,1,2,3,4}) {
++                        if (event != 4 && load != (event == 2)) continue;
++                        for (UINT32 wrong : {event == 4 ? 1u : 4u, UINT32_MAX}) {
++                            stepFault = {field, wrong, event};
++                            run(load, Fault::None);
++                            stepFault = {};
++                            run(load, Fault::None);
++                        }
++                    }
++                }
+             }
+             cleanup();
+             std::cout << "PASS: embedded step substitutions with clean follow-ups\n";
+@@ -5493,9 +5560,22 @@
+ #endif
+ #ifdef P710_RUST_SAVE
+         if (argc==2 && !std::strcmp(argv[1],"--restore-dispatch")) {
+-            for (int action:{0,1,2,3,4,255,-1}) {
+-                embedded::destination::replacement=action;
+-                embedded::destination::matrix();
++            using namespace embedded;
++            for (unsigned field : {1u, 2u, 3u}) {
++                for (UINT32 action : {0u,1u,2u,3u,4u,255u}) {
++                    restoreFault = {field, action};
++                    destination::matrix();
++                    restoreFault = {};
++                    destination::matrix();
++                }
++                for (int phase : {0,1,2,3}) {
++                    for (UINT32 wrong : {phase == 3 ? 1u : 4u, 255u}) {
++                        restoreFault = {field, wrong, phase};
++                        run(true, Fault::None);
++                        restoreFault = {};
++                        run(true, Fault::None);
++                    }
++                }
+             }
+             cleanup();
+             std::cout << "PASS: restore substitutions and clean retries\n";

@@ -1,0 +1,241 @@
+--- a/Ja2/SaveResume.inc
++++ b/Ja2/SaveResume.inc
+@@ -1,14 +1,24 @@
+ // Each phase is checked as a whole before the first side effect. Values used
+ // by an action (notably the selected soldier and music) are read at that action.
++#ifdef P710_RUST_SAVE
++static_assert(std::is_same_v<decltype(&ja2_save_resume_plan), std::uint64_t (*)(UINT8, UINT32)>);
++static_assert(std::is_same_v<decltype(&ja2_save_resume_plan_confirm), UINT8 (*)(UINT8, UINT32, std::uint64_t)>);
++
++static bool ResumeLoadedGame()
++{
++	auto execute = [](UINT8 phase, UINT32 value) {
++		std::uint64_t plan;
++		for (unsigned attempt = 0; ; ++attempt)
++		{
++			plan = ja2_save_resume_plan(phase, value);
++			if (ja2_save_resume_plan_confirm(phase, value, plan) == 1) break;
++			if (attempt == 1) return false;
++		}
++#else
+ static UINT8 ResumeLoadedGame()
+ {
+ 	UINT8 fallbacks = 0;
+ 	auto execute = [&](UINT8 phase, UINT32 value, std::uint64_t expected) {
+-#ifdef P710_RUST_SAVE
+-		const auto proposed = ja2_save_resume_plan(phase, value);
+-		if (proposed != expected) fallbacks |= 1u << (phase - 1);
+-		auto plan = proposed == expected ? proposed : expected;
+-#else
+ 		(void)phase;
+ 		(void)value;
+ 		auto plan = expected;
+@@ -53,7 +63,17 @@
+ 			case 14: HandlePlayerTogglingLightEffects(FALSE); break;
+ 			}
+ 		}
++#ifdef P710_RUST_SAVE
++		return true;
++#endif
+ 	};
++#ifdef P710_RUST_SAVE
++	if (!execute(1, 0)) return false;
++	if (!execute(2, guiScreenToGotoAfterLoadingSavedGame)) return false;
++#ifndef JA2TESTVERSION
++	if (!execute(3, gGameExternalOptions.gfCheatMode)) return false;
++#endif
++#else
+ 	execute(1, 0, 0x030201);
+ 	const UINT32 screen = guiScreenToGotoAfterLoadingSavedGame;
+ 	execute(2, screen, screen == GAME_SCREEN ? 0x07060504 : 0x0706);
+@@ -61,12 +81,17 @@
+ 	const BOOLEAN cheats = gGameExternalOptions.gfCheatMode;
+ 	execute(3, cheats, cheats ? 8 : 9);
+ #endif
++#endif
+ #ifdef JA2BETAVERSION
+ 	if (fDisableDueToBattleRoster || fDisableMapInterfaceDueToBattle)
+ 		gubReportMapscreenLock = 1;
+ #endif
+ 	ResetOncePerConvoRecordsForAllNPCsInLoadedSector();
++#ifdef P710_RUST_SAVE
++	return execute(4, gTacticalStatus.uiFlags);
++#else
+ 	const UINT32 flags = gTacticalStatus.uiFlags;
+ 	execute(4, flags, (flags & INCOMBAT) ? 0x0e0d0c0b : 0x0e0d0c0b0a);
+ 	return fallbacks;
++#endif
+ }
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -9699,7 +9699,11 @@
+ 	ApplyPilotAndCampaignRepairs();
+ #endif
+ 
++#ifdef P710_RUST_SAVE
++	if (!ResumeLoadedGame()) return FALSE;
++#else
+ 	ResumeLoadedGame();
++#endif
+ 
+ 	UINT8 reinforcementFallbacks;
+ 	auto loadPool = [&](UINT8 slot) {
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -823,7 +823,7 @@
+   add_dependencies(p710_native_resume_save_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_resume_save_tests PRIVATE P710_RUST_SAVE)
+   target_link_options(p710_native_resume_save_tests PRIVATE
+-    "LINKER:--wrap=ja2_save_resume_plan")
++    "LINKER:--wrap=ja2_save_resume_plan" "LINKER:--wrap=ja2_save_resume_plan_confirm")
+   add_test(NAME save.resume_dispatch COMMAND p710_native_resume_save_tests --resume-dispatch)
+ endif()
+ 
+@@ -839,7 +839,7 @@
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_resume_modes_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_resume_modes_tests PRIVATE P710_RUST_SAVE)
+-  target_link_options(p710_native_resume_modes_tests PRIVATE "LINKER:--wrap=ja2_save_resume_plan")
++  target_link_options(p710_native_resume_modes_tests PRIVATE "LINKER:--wrap=ja2_save_resume_plan" "LINKER:--wrap=ja2_save_resume_plan_confirm")
+   add_test(NAME save.resume_modes_dispatch COMMAND p710_native_resume_modes_tests --resume-modes-dispatch)
+ endif()
+ 
+--- a/tests/native-core/native_resume_save_tests.cpp
++++ b/tests/native-core/native_resume_save_tests.cpp
+@@ -107,9 +107,13 @@
+ void HandlePlayerTogglingLightEffects(BOOLEAN value){check(!value,"lights");note(11);}
+ }
+ #ifdef P710_RUST_SAVE
++#include <type_traits>
+ #include "ja2_save.h"
+ namespace {
+-unsigned substitute,brokenMask,phaseBits;
++unsigned substitute,brokenMask,phaseBits,persistent,attempts[5],pending;
++UINT32 input;
++std::uint64_t candidate;
++bool inject;
+ }
+ extern "C" std::uint64_t __real_ja2_save_resume_plan(UINT8,UINT32);
+ extern "C" std::uint64_t __wrap_ja2_save_resume_plan(UINT8 phase,UINT32 value){
+@@ -118,7 +122,10 @@
+ #ifdef JA2TESTVERSION
+     check(phase!=3,"test mode");prior&=~4u;
+ #endif
+-    check(phaseBits==prior,"phase order");phaseBits|=1u<<(phase-1);
++    check(!pending && phaseBits==prior && ++attempts[phase]<=2,"phase order");
++    pending=phase;
++    input=value;
++    inject=(brokenMask & (1u<<(phase-1))) && (persistent || attempts[phase]==1);
+     const auto last=data.empty()?0:data[data.size()-10];
+     std::uint64_t expected=0;
+     switch(phase){
+@@ -135,30 +142,49 @@
+     }
+     const auto word=__real_ja2_save_resume_plan(phase,value);
+     check(word==expected,"action sequence");
+-    if(!(brokenMask & (1u<<(phase-1))))return word;
+-    if(substitute==1)return 0;
+-    if(substitute==2)return word^(std::uint64_t{1}<<63);
+-    if(substitute==3)return (word&~std::uint64_t{255})|((word&255)==8?9:8);
+-    if(substitute==4)return (word&~std::uint64_t{255})|255;
+-    return word;
++    candidate=word;
++    if(inject){
++        if(substitute==1)candidate=0;
++        if(substitute==2)candidate^=std::uint64_t{1}<<63;
++        if(substitute==3)candidate=(word&~std::uint64_t{255})|((word&255)==8?9:8);
++        if(substitute==4)candidate=(word&~std::uint64_t{255})|255;
++    }
++    return candidate;
++}
++extern "C" UINT8 __real_ja2_save_resume_plan_confirm(UINT8,UINT32,std::uint64_t);
++extern "C" UINT8 __wrap_ja2_save_resume_plan_confirm(UINT8 phase,UINT32 value,std::uint64_t plan){
++    check(pending==phase && input==value && plan==candidate,"original inputs and entire plan");
++    pending=0;
++    auto ok=__real_ja2_save_resume_plan_confirm(phase,value,plan);
++    check(ok==!(inject && substitute>=1 && substitute<=4),"confirmation");
++    if(inject && substitute==5)ok=0;
++    if(inject && substitute==6)ok=2;
++    if(ok==1)phaseBits|=1u<<(phase-1);
++    return ok;
++}
++void beginResume(){
++    phaseBits=pending=0;
++    for(auto& n:attempts)n=0;
+ }
+ #endif
+ namespace {
+ #include "SaveResume.inc"
+ void isolated(){
+ #ifdef P710_RUST_SAVE
+-    phaseBits=0;
+-#endif
+-    const auto rejected=ResumeLoadedGame();
+-#ifdef P710_RUST_SAVE
++    beginResume();
++    check(ResumeLoadedGame()==!persistent && !pending,"result");
++    if(persistent){
++        check(attempts[persistent]==2 && !(phaseBits&brokenMask),"persistent rejection");
++        return;
++    }
+ #ifdef JA2TESTVERSION
+     check(phaseBits==11,"test phase count");
+ #else
+     check(phaseBits==15,"phase count");
+ #endif
+-    check(rejected==(substitute?brokenMask:0u),"fallback");
+-#else
+-    check(!rejected,"native");
++
++#else
++    check(!ResumeLoadedGame(),"native");
+ #endif
+ }
+ void run(UINT32 screen,UINT16 selected,UINT8 mode,UINT8 cheat,UINT32 flags,UINT8 busy,UINT8 ok,unsigned change){
+@@ -177,6 +203,9 @@
+     output=0;
+ #endif
+     isolated();
++#ifdef P710_RUST_SAVE
++    if(persistent)return;
++#endif
+ #ifdef JA2BETAVERSION
+     check(gubReportMapscreenLock==expectedLock,"battle lock");
+ #endif
+@@ -230,12 +259,34 @@
+             if(mask&4)continue;
+ #endif
+             brokenMask=mask;
+-            for(unsigned bad=1;bad<=4;bad++){
++            for(unsigned bad=1;bad<=6;bad++){
+                 substitute=bad;matrix();check(trace==reference,"substitution trace");
+                 substitute=0;matrix();check(trace==reference,"follow-up trace");
+             }
+         }
+-        std::puts("PASS: resume substitutions and clean follow-ups");
++        auto sample=[](){run(5,42,3,1,0,9,1,0);};
++        sample();const auto complete=data;
++        constexpr unsigned lengths[]={0,0,2,6,7};
++        for(unsigned stage=1;stage<=4;++stage){
++#ifdef JA2TESTVERSION
++            if(stage==3)continue;
++#endif
++            for(unsigned bad=1;bad<=6;++bad){
++                persistent=stage;brokenMask=1u<<(stage-1);substitute=bad;sample();
++                check(data==Words(complete.begin(),complete.begin()+10*lengths[stage]),"effect prefix");
++                check(gfLoadedGame==(stage>1) && gTacticalStatus.ubAttackBusyCount==9,"direct effects");
++#ifdef JA2TESTVERSION
++                check(gubCheatLevel==99,"test mode");
++#else
++                check(gubCheatLevel==(stage==4?6:99),"cheats");
++#endif
++#ifdef DEBUG_ATTACKBUSY
++                check(!output,"no debug output");
++#endif
++                persistent=brokenMask=substitute=0;sample();check(data==complete,"clean follow-up");
++            }
++        }
++        std::puts("PASS: resume confirmations, persistent rejection and clean follow-ups");
+         return 0;
+     }
+ #endif

@@ -1,0 +1,386 @@
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -6989,6 +6989,20 @@
+ 	sizeof(UINT32) + sizeof(TacticalTeamType) * MAXTEAMS);
+ #ifdef P710_RUST_SAVE
+ static_assert(JA2_SAVE_TACTICAL_TEAM_COUNT == savedTacticalTeamCount);
++static_assert(alignof(Ja2SaveTacticalTeams) == 4 && alignof(Ja2SaveTacticalTeamPlan) == 4);
++static_assert(std::is_same_v<decltype(Ja2SaveTacticalTeams::first), uint16_t[5]>);
++static_assert(std::is_same_v<decltype(Ja2SaveTacticalTeams::last), uint16_t[5]>);
++static_assert(std::is_same_v<decltype(Ja2SaveTacticalTeams::maximum), uint32_t[5]>);
++static_assert(std::is_same_v<decltype(Ja2SaveTacticalTeams::total_soldiers), uint16_t>);
++static_assert(std::is_same_v<decltype(Ja2SaveTacticalTeams::networked), uint8_t>);
++static_assert(std::is_same_v<decltype(Ja2SaveTacticalTeams::reserved), uint8_t>);
++static_assert(std::is_same_v<decltype(Ja2SaveTacticalTeamPlan::status), uint32_t>);
++static_assert(std::is_same_v<decltype(Ja2SaveTacticalTeamPlan::last), uint16_t[5]>);
++static_assert(std::is_same_v<decltype(Ja2SaveTacticalTeamPlan::reserved), uint8_t[2]>);
++static_assert(std::is_same_v<decltype(&ja2_save_tactical_teams),
++	Ja2SaveTacticalTeamPlan (*)(Ja2SaveTacticalTeams)>);
++static_assert(std::is_same_v<decltype(&ja2_save_tactical_teams_confirm),
++	uint8_t (*)(Ja2SaveTacticalTeams, Ja2SaveTacticalTeamPlan)>);
+ static_assert(sizeof(Ja2SaveTacticalTeams) == 44);
+ static_assert(offsetof(Ja2SaveTacticalTeams, first) == 0);
+ static_assert(offsetof(Ja2SaveTacticalTeams, last) == 10);
+@@ -7018,6 +7032,7 @@
+ 	maximum[CIV_TEAM] = gGameExternalOptions.ubGameMaximumNumberOfCivilians;
+ }
+ 
++#ifndef P710_RUST_SAVE
+ TacticalTeamPlan PlanTacticalTeamsCpp(const TacticalStatusType& status,
+ 	const UINT32 (&maximum)[savedTacticalTeamCount], bool networked)
+ {
+@@ -7047,13 +7062,15 @@
+ 	}
+ 	return plan;
+ }
++#endif
+ 
+ TacticalTeamPlan PlanTacticalTeams(const TacticalStatusType& status)
+ {
+ 	UINT32 maximum[savedTacticalTeamCount]{};
+ 	GetTacticalTeamMaximums(maximum);
+-	const TacticalTeamPlan expected = PlanTacticalTeamsCpp(status, maximum, is_networked);
+-#ifdef P710_RUST_SAVE
++#ifndef P710_RUST_SAVE
++	return PlanTacticalTeamsCpp(status, maximum, is_networked);
++#else
+ 	Ja2SaveTacticalTeams input{};
+ 	for (std::size_t team = 0; team < savedTacticalTeamCount; ++team)
+ 	{
+@@ -7063,18 +7080,20 @@
+ 	}
+ 	input.total_soldiers = static_cast<UINT16>(TOTAL_SOLDIERS);
+ 	input.networked = is_networked ? 1u : 0u;
+-	const Ja2SaveTacticalTeamPlan actual = ja2_save_tactical_teams(input);
+-	if (actual.status == expected.status &&
+-		memcmp(actual.last, expected.last, sizeof(expected.last)) == 0 &&
+-		actual.reserved[0] == 0 && actual.reserved[1] == 0)
+-	{
++	// Retry once, always confirming the complete plan against the original input.
++	for (unsigned attempt = 0; attempt < 2; ++attempt)
++	{
++		const auto actual = ja2_save_tactical_teams(input);
++		if (ja2_save_tactical_teams_confirm(input, actual) != 1 ||
++			actual.status > savedTacticalTeamCount || actual.reserved[0] || actual.reserved[1])
++			continue;
+ 		TacticalTeamPlan plan{};
+ 		plan.status = actual.status;
+ 		memcpy(plan.last, actual.last, sizeof(plan.last));
+ 		return plan;
+ 	}
+-#endif
+-	return expected;
++	return TacticalTeamPlan{UINT32_MAX};
++#endif
+ }
+ 
+ void ApplyTacticalTeamPlan(TacticalStatusType& status, const TacticalTeamPlan& plan)
+@@ -7166,6 +7185,7 @@
+ 	if (!plannedLast || capacity < savedTacticalTeamCount)
+ 		return UINT32_MAX;
+ 	const TacticalTeamPlan plan = PlanTacticalTeams(status);
++	if (plan.status > savedTacticalTeamCount) return UINT32_MAX;
+ 	memcpy(plannedLast, plan.last, sizeof(plan.last));
+ 	return plan.status;
+ }
+@@ -8883,8 +8903,8 @@
+ 	const TacticalTeamPlan tacticalTeamPlan = PlanTacticalTeams(tacticalCandidate);
+ 	if (tacticalTeamPlan.status != LOAD_PREFLIGHT_ACCEPTED)
+ 	{
+-		gLastLoadAttempt.uiPreflightResult = LOAD_PREFLIGHT_TACTICAL_TEAM +
+-			tacticalTeamPlan.status - 1;
++		gLastLoadAttempt.uiPreflightResult = tacticalTeamPlan.status > savedTacticalTeamCount
++			? UINT32_MAX : LOAD_PREFLIGHT_TACTICAL_TEAM + tacticalTeamPlan.status - 1;
+ 		saveInput.FreeBuffer();
+ 		return(FALSE);
+ 	}
+@@ -10886,6 +10906,7 @@
+ 	const TacticalTeamPlan teamPlan = PlanTacticalTeams(gTacticalStatus);
+ 	if (teamPlan.status != LOAD_PREFLIGHT_ACCEPTED)
+ 	{
++		if (teamPlan.status > savedTacticalTeamCount) return FALSE;
+ 		const int team = static_cast<int>(teamPlan.status - 1);
+ 		UINT32 maximum[savedTacticalTeamCount]{};
+ 		GetTacticalTeamMaximums(maximum);
+--- a/tests/native-core/native_save_tactical_team_tests.cpp
++++ b/tests/native-core/native_save_tactical_team_tests.cpp
+@@ -31,7 +31,9 @@
+ unsigned rustCalls;
+ bool ok = true;
+ #ifdef P710_RUST_SAVE
+-bool mutate;
++bool mutate, persistent;
++unsigned fault, attempts, confirmations;
++Ja2SaveTacticalTeams original;
+ #endif
+ 
+ void check(bool value)
+@@ -103,6 +105,7 @@
+ 	}
+ 	input.total_soldiers = TOTAL_SOLDIERS;
+ 	input.networked = networked ? 1u : 0u;
++	original = input;
+ 	const Ja2SaveTacticalTeamPlan rust = __real_ja2_save_tactical_teams(input);
+ 	check(rust.status == expected.status);
+ 	check(!std::memcmp(rust.last, expected.last.data(), sizeof(rust.last)));
+@@ -112,6 +115,25 @@
+ 	const UINT32 result = NativeTestPlanTacticalTeams(status, actual.data(), actual.size());
+ 	check(result == expected.status);
+ 	check(actual == expected.last);
++#ifdef P710_RUST_SAVE
++	if (mutate)
++	{
++		for (fault = 1; fault <= 11; ++fault)
++		{
++			for (bool repeat : {false, true})
++			{
++				persistent = repeat;
++				attempts = 0;
++				actual.fill(0xbeef);
++				const auto before = actual;
++				const auto code = NativeTestPlanTacticalTeams(status, actual.data(), actual.size());
++				check(attempts == 2 && code == (repeat ? UINT32_MAX : expected.status));
++				check(actual == (repeat ? before : expected.last));
++			}
++		}
++		fault = 0;
++	}
++#endif
+ 
+ 	std::array<UINT16, teamCount> guard{1, 2, 3, 4, 5};
+ 	check(NativeTestPlanTacticalTeams(status, nullptr, guard.size()) == UINT32_MAX);
+@@ -135,13 +157,25 @@
+ 	check(input.networked <= 1 && input.reserved == 0);
+ 	++rustCalls;
+ 	Ja2SaveTacticalTeamPlan plan = __real_ja2_save_tactical_teams(input);
+-	if (mutate)
+-	{
+-		plan.status = plan.status == 0 ? 6 : 0;
+-		plan.last[0] ^= 0x55aa;
+-		plan.reserved[0] = 1;
++	check(!std::memcmp(&input, &original, sizeof(input)));
++	++attempts;
++	if (fault && (persistent || attempts == 1))
++	{
++		if (fault <= 5) plan.last[fault - 1] ^= 1;
++		else if (fault <= 7) plan.reserved[fault - 6] = 1;
++		else if (fault == 8) plan.status = plan.status ? 0 : 1;
++		else if (fault == 9) plan.status = UINT32_MAX;
++		else if (fault == 10) plan = {0, {1, 2, 3, 4, 5}, {0, 0}};
+ 	}
+ 	return plan;
++}
++extern "C" uint8_t __real_ja2_save_tactical_teams_confirm(Ja2SaveTacticalTeams, Ja2SaveTacticalTeamPlan);
++extern "C" uint8_t __wrap_ja2_save_tactical_teams_confirm(Ja2SaveTacticalTeams input, Ja2SaveTacticalTeamPlan plan)
++{
++	++confirmations;
++	check(!std::memcmp(&input, &original, sizeof(input)));
++	const auto result = __real_ja2_save_tactical_teams_confirm(input, plan);
++	return fault == 11 && (persistent || attempts == 1) ? 2 : result;
+ }
+ #endif
+ 
+@@ -188,14 +222,14 @@
+ 	is_networked = false;
+ 
+ #ifdef P710_RUST_SAVE
+-	check(rustCalls == 4102);
++	check(rustCalls == 4102 * (effects ? 45u : 1u) && confirmations == rustCalls);
+ #else
+ 	check(rustCalls == 0);
+ #endif
+ 	if (!ok)
+ 		return 1;
+ 	if (effects)
+-		std::printf("save tactical teams: 4102 rejected Rust substitutions\n");
++		std::printf("save tactical teams: 4102 cases, 11 transient and 11 persistent faults each\n");
+ 	else
+ 		std::printf("save tactical teams: 4102 cases\n");
+ 	return 0;
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1289,6 +1289,7 @@
+     "LINKER:--wrap=ja2_save_input_capacity"
+     "LINKER:--wrap=ja2_save_input_length"
+     "LINKER:--wrap=ja2_save_read"
++    "LINKER:--wrap=ja2_save_tactical_teams_confirm"
+     "LINKER:--wrap=ja2_save_tactical_teams"
+     "LINKER:--wrap=ja2_save_fade_pause"
+     "LINKER:--wrap=ja2_save_retry_schedules"
+@@ -1332,7 +1333,9 @@
+   add_dependencies(p710_native_save_tactical_team_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_save_tactical_team_tests PRIVATE P710_RUST_SAVE)
+   target_link_options(p710_native_save_tactical_team_tests PRIVATE
++    "LINKER:--wrap=ja2_save_tactical_teams_confirm"
+     "LINKER:--wrap=ja2_save_tactical_teams")
++  add_test(NAME save.input_team_effects COMMAND p710_native_save_input_tests --team-effects)
+   add_test(NAME save.tactical_team_effects
+     COMMAND p710_native_save_tactical_team_tests --effects)
+ endif()
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -301,7 +301,12 @@
+ unsigned sourceConfirms, preflightConfirms, messageConfirms;
+ #endif
+ unsigned tacticalCalls, tacticalRustCalls, directTacticalRustCalls;
+-unsigned teamRustCalls, laptopRustCalls;
++unsigned teamRustCalls, laptopRustCalls, teamConfirms;
++enum class TeamFault { Clean, EarlyOnce, EarlyPersistent, Follow, LateOnce, LatePersistent, LateStatus };
++TeamFault teamFault;
++bool lateDenied() {
++    return teamFault == TeamFault::LatePersistent || teamFault == TeamFault::LateStatus;
++}
+ bool directTactical;
+ struct LoadSlotProbe {
+     bool enabled, mutate;
+@@ -441,7 +446,7 @@
+ void check(bool good) noexcept { if (!good) p.ok = false; }
+ bool has(unsigned fault) noexcept { return (p.spec.faults & fault) != 0; }
+ bool untouched() noexcept {
+-    if (decisionRetry)
++    if (decisionRetry || teamFault == TeamFault::Follow)
+         return !gpLoadBufferStart && giLoadBufferSize == 0 && gfBufferLoadFailed == FALSE;
+     if (optionRetry)
+         return !gpLoadBufferStart && giLoadBufferSize == 0 && gfBufferLoadFailed == TRUE;
+@@ -715,6 +720,7 @@
+                 expectedOutcome = AtTacticalReader;
+             } else if (scenario == Scenario::ClockEntry) {
+                 for (unsigned event = 1; event <= 12; ++event) emit(event);
++                if (lateDenied()) return release();
+                 emit(ClockReader);
+                 if (eventRead) emit(EventReader);
+                 expectedOutcome = eventRead ? AtEventReader : AtClockReader;
+@@ -766,15 +772,16 @@
+     } else if (scenario == Scenario::ClockEntry) {
+         check(gfDontStartTransitionFromLaptop == TRUE && gpCustomizableTimerCallback == nullptr &&
+               gubSaveGameLoc == 0 &&
+-              (gTacticalStatus.uiFlags & LOADING_SAVED_GAME) != 0 &&
++              (lateDenied() ? gTacticalStatus.uiFlags == tacticalSentinel :
++               (gTacticalStatus.uiFlags & LOADING_SAVED_GAME) != 0) &&
+               std::memcmp(&gGameOptions, &optionsSentinel, sizeof(gGameOptions)) == 0);
+         constexpr UINT16 expectedLast[] = {4, 25, 44, 64, 84};
+         for (int team = OUR_TEAM; team <= CIV_TEAM; ++team)
+-            check(gTacticalStatus.Team[team].bLastID.i == expectedLast[team]);
++            check(gTacticalStatus.Team[team].bLastID.i == (lateDenied() && team == ENEMY_TEAM ? 24 : expectedLast[team]));
+     } else {
+         check(gameStatePreserved());
+     }
+-    check(p.clockFields == (scenario == Scenario::ClockEntry
++    check(p.clockFields == (!lateDenied() && scenario == Scenario::ClockEntry
+         ? sizeof clockPieces / sizeof *clockPieces : 0u));
+     check(LastLoadAttemptPreservedCurrentState() == (committed ? FALSE : TRUE));
+     const unsigned expectedTactical = scenario == Scenario::Commit || scenario == Scenario::OldCommit ||
+@@ -793,7 +800,9 @@
+     const unsigned expectedTeamCalls = scenario == Scenario::ClockEntry ? 2u :
+         (scenario == Scenario::Commit || scenario == Scenario::OldCommit ||
+          scenario == Scenario::TacticalTeamReject || scenario == Scenario::TacticalEntry ? 1u : 0u);
+-    check(teamRustCalls == (swapFixed ? 0u : expectedTeamCalls));
++    const bool teamRetry = teamFault != TeamFault::Clean && teamFault != TeamFault::Follow;
++    check(teamRustCalls == (swapFixed ? 0u : expectedTeamCalls + unsigned(teamRetry)));
++    check(teamConfirms == teamRustCalls);
+ #else
+     check(teamRustCalls == 0);
+ #endif
+@@ -813,7 +822,8 @@
+             if (scenario == Scenario::Inventory) { inventory = INVENTORY_NEW; squad = 10; result = 1; }
+             if (scenario == Scenario::Attachment) { squad = 8; result = 2; }
+             if (scenario == Scenario::Version) result = 4;
+-            if (scenario == Scenario::TacticalTeamReject) result = 6;
++            if (scenario == Scenario::TacticalTeamReject)
++                result = teamFault == TeamFault::EarlyPersistent ? UINT32_MAX : 6;
+             if (optionCommit) {
+                 inventory = expectedOptions.ubInventorySystem;
+                 squad = expectedOptions.ubSquadSize;
+@@ -1182,7 +1192,21 @@
+         check(input.maximum[team] == expectedMaximum);
+     }
+     ++teamRustCalls;
+-    return __real_ja2_save_tactical_teams(input);
++    auto plan = __real_ja2_save_tactical_teams(input);
++    if (teamFault == TeamFault::EarlyPersistent || (teamFault == TeamFault::EarlyOnce && teamRustCalls == 1)) {
++        check(p.world == 0 && plan.status == 2);
++        plan.status = 0;
++    } else if (p.world && (lateDenied() || (teamFault == TeamFault::LateOnce && teamRustCalls == 2))) {
++        check(p.world == 12 && plan.status == 0 && plan.last[ENEMY_TEAM] == 25);
++        if (teamFault == TeamFault::LateStatus) plan.status = UINT32_MAX;
++        else plan.last[ENEMY_TEAM] = 26;
++    }
++    return plan;
++}
++extern "C" decltype(ja2_save_tactical_teams_confirm) __real_ja2_save_tactical_teams_confirm;
++extern "C" uint8_t __wrap_ja2_save_tactical_teams_confirm(Ja2SaveTacticalTeams input, Ja2SaveTacticalTeamPlan plan) {
++    check(++teamConfirms == teamRustCalls);
++    return __real_ja2_save_tactical_teams_confirm(input, plan);
+ }
+ #endif
+ 
+@@ -2013,7 +2037,12 @@
+     optionCommit = argc == 2 && !std::strcmp(argv[1], "--option-commit");
+     const bool tacticalEntry = optionCommit || (argc == 2 && !std::strcmp(argv[1], "--tactical-entry"));
+     const bool clockShort = argc == 2 && !std::strcmp(argv[1], "--clock-short");
+-    const bool clockEntry = argc == 2 && !std::strcmp(argv[1], "--clock-entry");
++#ifdef P710_RUST_SAVE
++    const bool teamEffects = argc == 2 && !std::strcmp(argv[1], "--team-effects");
++#else
++    constexpr bool teamEffects = false;
++#endif
++    const bool clockEntry = teamEffects || (argc == 2 && !std::strcmp(argv[1], "--clock-entry"));
+     const bool slotEffect = argc == 2 && !std::strcmp(argv[1], "--load-slot-effects");
+     const bool slotRecord = argc == 2 && !std::strcmp(argv[1], "--load-slot-record");
+     const bool slotMatrix = slotEffect || slotRecord || (argc == 2 && !std::strcmp(argv[1], "--load-slot"));
+@@ -2087,7 +2116,9 @@
+     constexpr Scenario semanticScenarios[] = {
+         Scenario::Inventory, Scenario::Attachment, Scenario::Version, Scenario::OldCommit
+     };
+-    const unsigned runs = sourceEffect ? prefixRuns : semanticEffects ? 4 * prefixRuns :
++    constexpr TeamFault teamCases[] = {TeamFault::EarlyOnce, TeamFault::EarlyPersistent, TeamFault::Follow,
++        TeamFault::LateOnce, TeamFault::LatePersistent, TeamFault::LateStatus, TeamFault::Clean};
++    const unsigned runs = teamEffects ? sizeof teamCases / sizeof *teamCases : sourceEffect ? prefixRuns : semanticEffects ? 4 * prefixRuns :
+         optionCommit ? 5u : fixedEffect ? 2 * prefixRuns : semantic
+         ? sizeof semanticScenarios / sizeof *semanticScenarios
+         : (eventCases ? (laptopEffect ? sizeof laptopFaults / sizeof *laptopFaults : laptopCases ? laptopAbsentCase + 1u : eventEffects ? 4 * prefixRuns : 3u) : tacticalShort || clockShort ? 2u :
+@@ -2148,7 +2179,13 @@
+         semanticInjections = 0;
+         tacticalCalls = 0;
+         tacticalRustCalls = 0;
+-        teamRustCalls = 0;
++        teamRustCalls = teamConfirms = 0;
++        if (teamEffects) {
++            teamFault = teamCases[iCase];
++            if (teamFault == TeamFault::EarlyOnce || teamFault == TeamFault::EarlyPersistent)
++                scenario = Scenario::TacticalTeamReject;
++            if (teamFault == TeamFault::Follow) scenario = Scenario::TacticalEntry;
++        }
+         laptopRustCalls = laptopRetries = laptopProfiles = 0;
+         p = Probe{};
+         eventShort = eventCases && !eventRead;
+@@ -2165,7 +2202,10 @@
+         if (scenario == Scenario::ClockShort110)
+             p.spec = {headerBytes + sizeof(TacticalStatusType) + 2 * sizeof(INT16) + sizeof(INT8)
+                 + GAME_CLOCK_WIRE_BYTES - 1, 0};
+-        if (decisionRetry) {
++        if (teamFault == TeamFault::Follow) {
++            check(gameStatePreserved() && untouched() && LastLoadAttemptPreservedCurrentState()
++                  && LastLoadAttemptState().uiPreflightResult == UINT32_MAX);
++        } else if (decisionRetry) {
+             const auto previous = LastLoadAttemptState();
+             check(gameStatePreserved() && untouched() && !is_networked && gbSaveGameArray[0]
+                   && previous.fPreservedCurrentState && previous.fHeaderAvailable
+@@ -2284,7 +2324,7 @@
+             std::putchar('\n');
+         }
+ 
+-        if (shortOptions || (invalidDecision && (sourceEffect || scenario == Scenario::OldCommit))) {
++        if (teamFault == TeamFault::EarlyPersistent || shortOptions || (invalidDecision && (sourceEffect || scenario == Scenario::OldCommit))) {
+             if (!p.ok || p.backendOwned || p.buffer || p.depth || p.frees != 1) return 1;
+             continue;
+         }
+@@ -2339,6 +2379,8 @@
+         std::printf("input: tactical status reader keeps validated bounds after teardown\n");
+     else if (clockShort)
+         std::printf("input: game clock truncation rejected at versions 109 and 110\n");
++    else if (teamEffects)
++        std::printf("input: 7 tactical team attempts before and after teardown\n");
+     else if (clockEntry)
+         std::printf("input: game clock reader consumes the validated 62-byte span after teardown\n");
+     else if (headerReturns)

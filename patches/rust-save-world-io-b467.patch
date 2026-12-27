@@ -1,0 +1,126 @@
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -4732,21 +4732,89 @@
+ #endif
+ }
+ 
++#ifdef P710_RUST_SAVE
++struct WorldIoHost {
++    WORLDITEM& item;
++    HWFILE file;
++    InventoryPoolView* pool;
++    bool savingMap;
++    OLD_WORLDITEM_101 oldItem;
++    std::exception_ptr exception;
++    bool stopped = false;
++    static Ja2WorldIoReply Event(void* context, uint8_t action) noexcept {
++        auto& self = *static_cast<WorldIoHost*>(context);
++        Ja2WorldIoReply r{};
++        if (self.stopped) { r.status = 1; return r; }
++        try {
++            UINT32 count = 0;
++            switch (action) {
++            case 0: r.value = guiCurrentSaveGameVersion; r.success = 1; break;
++            case 1: {
++                if (self.pool) break;
++                const auto header = WorldItemHeader(self.item);
++                r.success = FileWrite(self.file, header.bytes, WorldItemHeaderSize, &count);
++                break;
++            }
++            case 2:
++                if (!self.pool) r.success = self.item.object.Save(self.file, self.savingMap);
++                break;
++            case 3:
++                if (!self.pool) r.success = ReadWorldItemHeader(self.file, self.item);
++                break;
++            case 4:
++                if (!self.pool) r.success = self.item.object.Load(self.file);
++                break;
++            case 5:
++                if (!self.pool) r.success = FileRead(self.file, &self.oldItem, sizeof(self.oldItem), &count);
++                break;
++            case 6:
++                if (!self.pool) { self.item = self.oldItem; r.success = 1; }
++                break;
++            case 7: {
++                if (!self.pool) break;
++                Ja2WorldItemWire wire;
++                if (!self.pool->read(wire.bytes, sizeof(wire.bytes))) break;
++                DecodeWorldItemHeader(wire, self.item);
++                r.success = 1;
++                break;
++            }
++            case 8: {
++                if (!self.pool) break;
++                SaveReadCursor input(*self.pool);
++                r.success = LoadSaveObject(input, self.item.object);
++                break;
++            }
++            }
++        } catch (...) { self.exception = std::current_exception(); r.status = 1; }
++        if (r.status || !r.success) self.stopped = true;
++        return r;
++    }
++};
++static bool WorldIo(WorldIoHost& host, uint8_t source) {
++    const auto result = ja2_save_world_io({&host, WorldIoHost::Event}, source);
++    if (host.exception) std::rethrow_exception(host.exception);
++    return result == 1;
++}
++#endif
++
+ bool ReadInventoryPoolItem(InventoryPoolView& source, WORLDITEM& item)
+ {
+ #ifdef P710_RUST_SAVE
+-	Ja2WorldItemWire wire;
+-	if (!source.read(wire.bytes, sizeof(wire.bytes))) return false;
+-	DecodeWorldItemHeader(wire, item);
++    WorldIoHost host{item, 0, &source, false, {}, {}};
++    return WorldIo(host, 2);
+ #else
+-	if (!source.read(&item, WorldItemHeaderSize)) return false;
+-#endif
+-	SaveReadCursor input(source);
+-	return LoadSaveObject(input, item.object);
++    if (!source.read(&item, WorldItemHeaderSize)) return false;
++    SaveReadCursor input(source);
++    return LoadSaveObject(input, item.object);
++#endif
+ }
+ 
+ BOOLEAN WORLDITEM::Save(HWFILE hFile, bool fSavingMap)
+ {
++#ifdef P710_RUST_SAVE
++    WorldIoHost host{*this, hFile, nullptr, fSavingMap, {}, {}};
++    return WorldIo(host, 0);
++#else
+ 	const auto header = WorldItemHeader(*this);
+ 	UINT32 uiNumBytesWritten;
+ 	if ( !FileWrite( hFile, header.bytes, WorldItemHeaderSize, &uiNumBytesWritten ) )
+@@ -4760,6 +4828,7 @@
+ 		return FALSE;
+ 	}
+ 	return TRUE;
++#endif
+ }
+ 
+ // WANNE - BMP: DONE!
+@@ -4796,6 +4865,10 @@
+ 
+ BOOLEAN WORLDITEM::Load(HWFILE hFile)
+ {
++#ifdef P710_RUST_SAVE
++    WorldIoHost host{*this, hFile, nullptr, false, {}, {}};
++    return WorldIo(host, 1);
++#else
+ 	UINT32	uiNumBytesRead;
+ 	//if we are at the most current version, then fine
+ 	if ( guiCurrentSaveGameVersion >= NIV_SAVEGAME_DATATYPE_CHANGE )
+@@ -4836,6 +4909,7 @@
+ 		}
+ 	}
+ 	return TRUE;
++#endif
+ }
+ 
+ BOOLEAN WORLDITEM::Load( HWFILE hFile, float dMajorMapVersion, UINT8 ubMinorMapVersion )

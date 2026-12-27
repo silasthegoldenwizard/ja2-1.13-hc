@@ -1,0 +1,439 @@
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -8749,6 +8749,7 @@
+ #include "SaveCampaignBlocks.inc"
+ #include "SaveFinalBlocks.inc"
+ #include "SavePostLoadRepairs.inc"
++#include "SaveWorldEntry.inc"
+ #include "SaveWorldRestore.inc"
+ #include "SavePilotRepairs.inc"
+ #include "SaveResume.inc"
+@@ -8762,9 +8763,6 @@
+ 	CHAR8* validatedBuffer = nullptr;
+ 	UINT32	uiNumBytesRead=0;
+ 
+-	INT16 sLoadSectorX;
+-	INT16 sLoadSectorY;
+-	INT8 bLoadSectorZ;
+ 	CHAR8		zSaveGameName[ kSavePathBufferSize ];
+ 
+ 	gLastLoadAttempt = {};
+@@ -9192,53 +9190,10 @@
+ 	#endif
+ 
+ 
+-	//if we are suppose to use the alternate sector
+-	if( SaveGameHeader.fAlternateSector )
+-	{
+-		SetSectorFlag( gWorldSectorX, gWorldSectorY, gbWorldSectorZ, SF_USE_ALTERNATE_MAP );
+-		gfUseAlternateMap = TRUE;
+-	}
+-
+-#ifdef JA2UB	
+-	//Re-init the heli gridnos and time..
+-	InitializeHeliGridnoAndTime( TRUE );
+-#endif
+-
+-	for (int x = 0; x < 256; ++x) {
+-		gEnemyPreservedTempFileVersion[x] = guiCurrentSaveGameVersion;
+-		gCivPreservedTempFileVersion[x] = guiCurrentSaveGameVersion;
+-	}
+-
+-	//if the world was loaded when saved, reload it, otherwise dont
+-	if( SaveGameHeader.fWorldLoaded || guiCurrentSaveGameVersion < 50 )
+-	{
+-		//Get the current world sector coordinates
+-		sLoadSectorX = gWorldSectorX;
+-		sLoadSectorY = gWorldSectorY;
+-		bLoadSectorZ = gbWorldSectorZ;
+-
+-		// This will guarantee that the sector will be loaded
+-		gbWorldSectorZ = -1;
+-
+-
+-		//if we should load a sector ( if the person didnt just start the game game )
+-		if( ( gWorldSectorX != 0 ) && ( gWorldSectorY != 0 ) )
+-		{
+-			//Load the sector
+-			SetCurrentWorldSector( sLoadSectorX, sLoadSectorY, bLoadSectorZ );
+-		}
+-	}
+-	else
+-	{ //By clearing these values, we can avoid "in sector" checks -- at least, that's the theory.
+-		gWorldSectorX = gWorldSectorY = 0;
+-
+-		//Since there is no 
+-		if( SaveGameHeader.sSectorX == -1 || SaveGameHeader.sSectorY == -1 || SaveGameHeader.bSectorZ == -1 )
+-			gubLastLoadingScreenID = LOADINGSCREEN_HELI;
+-		else
+-			gubLastLoadingScreenID = GetLoadScreenID( SaveGameHeader.sSectorX, SaveGameHeader.sSectorY, SaveGameHeader.bSectorZ );
+-
+-		BeginLoadScreen();
++	if (!EnterSavedWorld(SaveGameHeader))
++	{
++		saveInput.FreeBuffer();
++		return FALSE;
+ 	}
+ 
+ 	CreateLoadingScreenProgressBar(FALSE);
+--- /dev/null
++++ b/Ja2/SaveWorldEntry.inc
+@@ -0,0 +1,86 @@
++#ifdef P710_RUST_SAVE
++static_assert(std::is_same_v<decltype(&ja2_save_entry_alternate), UINT8 (*)(UINT8)>);
++static_assert(std::is_same_v<decltype(&ja2_save_entry_alternate_confirm), UINT8 (*)(UINT8, UINT8)>);
++static_assert(std::is_same_v<decltype(&ja2_save_entry_world), UINT8 (*)(UINT32, UINT8)>);
++static_assert(std::is_same_v<decltype(&ja2_save_entry_world_confirm), UINT8 (*)(UINT32, UINT8, UINT8)>);
++static_assert(std::is_same_v<decltype(&ja2_save_entry_sector), UINT8 (*)(INT16, INT16)>);
++static_assert(std::is_same_v<decltype(&ja2_save_entry_sector_confirm), UINT8 (*)(INT16, INT16, UINT8)>);
++static_assert(std::is_same_v<decltype(&ja2_save_entry_heli), UINT8 (*)(INT16)>);
++static_assert(std::is_same_v<decltype(&ja2_save_entry_heli_confirm), UINT8 (*)(INT16, UINT8)>);
++#endif
++
++static BOOLEAN EnterSavedWorld(const SAVED_GAME_HEADER& header)
++{
++#ifdef P710_RUST_SAVE
++	// Only retry the pure call pair. Engine callbacks may change later inputs.
++	auto decide = [](UINT8& result, auto plan, auto confirm, auto... inputs) {
++		for (int attempt = 0; attempt < 2; ++attempt)
++		{
++			const UINT8 candidate = plan(inputs...);
++			if (confirm(inputs..., candidate) == 1)
++			{
++				result = candidate;
++				return true;
++			}
++		}
++		return false;
++	};
++	UINT8 alternate;
++	if (!decide(alternate, ja2_save_entry_alternate, ja2_save_entry_alternate_confirm,
++	            header.fAlternateSector)) return FALSE;
++#else
++	const BOOLEAN alternate = header.fAlternateSector;
++#endif
++	if (alternate)
++	{
++		SetSectorFlag(gWorldSectorX, gWorldSectorY, gbWorldSectorZ, SF_USE_ALTERNATE_MAP);
++		gfUseAlternateMap = TRUE;
++	}
++#ifdef JA2UB
++	InitializeHeliGridnoAndTime(TRUE);
++#endif
++	for (int i = 0; i < 256; ++i)
++	{
++		gEnemyPreservedTempFileVersion[i] = guiCurrentSaveGameVersion;
++		gCivPreservedTempFileVersion[i] = guiCurrentSaveGameVersion;
++	}
++#ifdef P710_RUST_SAVE
++	UINT8 world;
++	if (!decide(world, ja2_save_entry_world, ja2_save_entry_world_confirm,
++	            guiCurrentSaveGameVersion, header.fWorldLoaded)) return FALSE;
++#else
++	const bool world = header.fWorldLoaded || guiCurrentSaveGameVersion < 50;
++#endif
++	if (world)
++	{
++		const INT16 x = gWorldSectorX, y = gWorldSectorY;
++		const INT8 z = gbWorldSectorZ;
++		gbWorldSectorZ = -1;
++#ifdef P710_RUST_SAVE
++		UINT8 load;
++		if (!decide(load, ja2_save_entry_sector, ja2_save_entry_sector_confirm, x, y)) return FALSE;
++#else
++		const bool load = x != 0 && y != 0;
++#endif
++		if (load) SetCurrentWorldSector(x, y, z);
++	}
++	else
++	{
++		gWorldSectorX = gWorldSectorY = 0;
++#ifdef P710_RUST_SAVE
++		UINT8 heli;
++		auto inspect = [&](INT16 value) {
++			return decide(heli, ja2_save_entry_heli, ja2_save_entry_heli_confirm, value);
++		};
++		if (!inspect(header.sSectorX)) return FALSE;
++		if (!heli && !inspect(header.sSectorY)) return FALSE;
++		if (!heli && !inspect(header.bSectorZ)) return FALSE;
++#else
++		const bool heli = header.sSectorX == -1 || header.sSectorY == -1 || header.bSectorZ == -1;
++#endif
++		if (heli) gubLastLoadingScreenID = LOADINGSCREEN_HELI;
++		else gubLastLoadingScreenID = GetLoadScreenID(header.sSectorX, header.sSectorY, header.bSectorZ);
++		BeginLoadScreen();
++	}
++	return TRUE;
++}
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -770,11 +770,20 @@
+   "${P710_ENGINE_ROOT}/tests/native-core/native_world_save_tests.cpp")
+ target_link_libraries(p710_native_world_save_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++add_test(NAME save.entry_matrix COMMAND p710_native_world_save_tests --entry)
+ add_test(NAME save.world_matrix COMMAND p710_native_world_save_tests --world)
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_world_save_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_world_save_tests PRIVATE P710_RUST_SAVE)
+   target_link_options(p710_native_world_save_tests PRIVATE
++    "LINKER:--wrap=ja2_save_entry_alternate"
++    "LINKER:--wrap=ja2_save_entry_alternate_confirm"
++    "LINKER:--wrap=ja2_save_entry_world"
++    "LINKER:--wrap=ja2_save_entry_world_confirm"
++    "LINKER:--wrap=ja2_save_entry_sector"
++    "LINKER:--wrap=ja2_save_entry_sector_confirm"
++    "LINKER:--wrap=ja2_save_entry_heli"
++    "LINKER:--wrap=ja2_save_entry_heli_confirm"
+     "LINKER:--wrap=ja2_save_restore_sector"
+     "LINKER:--wrap=ja2_save_restore_sector_confirm"
+     "LINKER:--wrap=ja2_save_restore_light"
+@@ -787,6 +796,7 @@
+     "LINKER:--wrap=ja2_save_restore_visibility_confirm"
+     "LINKER:--wrap=ja2_save_pending_teams"
+     "LINKER:--wrap=ja2_save_pending_teams_confirm")
++  add_test(NAME save.entry_dispatch COMMAND p710_native_world_save_tests --entry-dispatch)
+   add_test(NAME save.world_dispatch COMMAND p710_native_world_save_tests --world-dispatch)
+ endif()
+ 
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -5,6 +5,7 @@
+ #include "Overhead.h"
+ #include "GameVersion.h"
+ #include "SaveLoadScreen.h"
++#include "Loading Screen.h"
+ #include "SaveLoadGame.h"
+ #include "Game Clock.h"
+ #include "Game Events.h"
+@@ -349,6 +350,7 @@
+ LaptopFault laptopFault;
+ unsigned laptopRetries, laptopProfiles;
+ constexpr unsigned fixtureProfiles = 255;
++unsigned entryPhase;
+ bool eventShort, eventHeaderShort, eventRead;
+ constexpr std::size_t eventOffset = headerBytes + sizeof(GAME_OPTIONS) + sizeof(TacticalStatusType)
+     + 2 * sizeof(INT16) + sizeof(INT8) + GAME_CLOCK_WIRE_BYTES;
+@@ -1400,10 +1402,12 @@
+ extern "C" void __real__Z15BeginLoadScreenv();
+ extern "C" void __wrap__Z15BeginLoadScreenv() {
+     if (!eventRead) __real__Z15BeginLoadScreenv();
++    else check(++entryPhase == 1 && gubLastLoadingScreenID == LOADINGSCREEN_HELI);
+ }
+ extern "C" void __real__Z30CreateLoadingScreenProgressBarh(BOOLEAN);
+ extern "C" void __wrap__Z30CreateLoadingScreenProgressBarh(BOOLEAN reset) {
+     if (!eventRead) __real__Z30CreateLoadingScreenProgressBarh(reset);
++    else check(++entryPhase == 2 && !reset);
+ }
+ 
+ extern "C" BOOLEAN __wrap__Z18LoadDataFromBufferPvRPciPKc(
+@@ -2168,6 +2172,7 @@
+         if (laptopEffect)
+             eventRead = laptopFault == LF::Clean || laptopFault == LF::Shift ||
+                         laptopFault == LF::Complement || laptopFault == LF::Copy;
++        entryPhase = 0;
+         if (eventRead) scenario = Scenario::ClockEntry;
+         optionsPasses = scenario != Scenario::InvalidOptions;
+         const unsigned id = preflight || commit || semantic || semanticEffects || tacticalReject || tacticalTeamReject ||
+@@ -2272,6 +2277,7 @@
+         if (optionCommit)
+             check(optionReads == unsigned(!legacyOptions()) && optionConsumers == unsigned(!shortOptions));
+         verifyCase(id, outcome, result);
++        check(entryPhase == (eventRead ? 2u : 0u));
+         check(p.headerReached == (headerPasses || outcome == AtHeader || headerReturns));
+ #ifdef P710_RUST_SAVE
+         check(sourceCalls == (headerPasses ? 1u : 0u));
+--- a/tests/native-core/native_world_save_tests.cpp
++++ b/tests/native-core/native_world_save_tests.cpp
+@@ -241,7 +241,191 @@
+     }
+ }
+ }
++namespace entry {
++struct SAVED_GAME_HEADER {
++    BOOLEAN fAlternateSector, fWorldLoaded;
++    INT16 sSectorX, sSectorY;
++    INT8 bSectorZ;
++} header;
++INT16 gWorldSectorX, gWorldSectorY;
++INT8 gbWorldSectorZ;
++UINT32 guiCurrentSaveGameVersion;
++int gEnemyPreservedTempFileVersion[256], gCivPreservedTempFileVersion[256];
++BOOLEAN gfUseAlternateMap;
++UINT8 gubLastLoadingScreenID;
++constexpr UINT8 LOADINGSCREEN_HELI=17, SF_USE_ALTERNATE_MAP=32;
++unsigned change, step;
++std::vector<UINT32> events;
++void snapshot(unsigned kind, int x=0, int y=0, int z=0, unsigned arg=0) {
++    for (unsigned i=1;i<256;++i)
++        check(gEnemyPreservedTempFileVersion[i]==gEnemyPreservedTempFileVersion[0] &&
++              gCivPreservedTempFileVersion[i]==gCivPreservedTempFileVersion[0],"version tables");
++    events.insert(events.end(),{kind,UINT32(x),UINT32(y),UINT32(z),arg,UINT32(gWorldSectorX),
++        UINT32(gWorldSectorY),UINT32(gbWorldSectorZ),gfUseAlternateMap,gubLastLoadingScreenID,
++        guiCurrentSaveGameVersion,UINT32(gEnemyPreservedTempFileVersion[0]),UINT32(gCivPreservedTempFileVersion[0])});
++    if (kind && kind==change) {
++        guiCurrentSaveGameVersion=guiCurrentSaveGameVersion<50?50:49;
++        header.fWorldLoaded=0;
++        gWorldSectorX=-300; gWorldSectorY=32767; gbWorldSectorZ=-128;
++        header.sSectorX=14; header.sSectorY=-7; header.bSectorZ=127;
++        gfUseAlternateMap=55; gubLastLoadingScreenID=42;
++    }
++}
++void SetSectorFlag(INT16 x, INT16 y, INT8 z, UINT32 f){snapshot(1,x,y,z,f);}
++void InitializeHeliGridnoAndTime(BOOLEAN flag){snapshot(2,0,0,0,flag);}
++BOOLEAN SetCurrentWorldSector(INT16 x, INT16 y, INT8 z){snapshot(3,x,y,z);return FALSE;}
++UINT8 GetLoadScreenID(INT16 x, INT16 y, INT8 z){snapshot(4,x,y,z);return 231;}
++void BeginLoadScreen(){snapshot(5);}
++void setup(unsigned i) {
++    events.clear(); step=0;
++    constexpr INT16 coords[][3]={{-1,2,3},{4,-1,6},{7,8,-1},{-32768,32767,-128},
++        {0,0,0},{-2,-256,127},{255,0,4},{0,256,-2}};
++    constexpr BOOLEAN flags[]={0,1,2,255};
++    constexpr UINT32 versions[]={0,49,50,187,0xffffffffu};
++    const auto& h=coords[i%8]; i/=8;
++    const auto& c=coords[(i+h[0]+unsigned(32768))%8];
++    header={flags[i%4],flags[i/4%4],h[0],h[1],INT8(h[2])}; i/=16;
++    guiCurrentSaveGameVersion=versions[i%5]; change=i/5%6;
++    gWorldSectorX=c[0]; gWorldSectorY=c[1]; gbWorldSectorZ=INT8(c[2]);
++    gfUseAlternateMap=9; gubLastLoadingScreenID=13;
++    for(int j=0;j<256;++j){gEnemyPreservedTempFileVersion[j]=-11; gCivPreservedTempFileVersion[j]=-12;}
++}
++constexpr unsigned combinations=8*16*5*6;
++#include "SaveWorldEntry.inc"
++namespace ub {
++#define JA2UB
++#include "SaveWorldEntry.inc"
++#undef JA2UB
++}
++#ifdef P710_RUST_SAVE
++unsigned target, fault, retries, trial, savedKind, savedA, savedB;
++UINT8 pending;
++bool awaiting;
++Words before[6];
++UINT8 observe(unsigned kind, bool confirming, UINT8 value, UINT8 candidate, UINT32 a, UINT32 b=0) {
++    check(awaiting==confirming,"entry call order");
++    awaiting=!confirming;
++    if (!confirming) {
++        if (!trial) {
++            check(++step<=5,"entry stages");
++            snapshot(0);
++            if (!fault) before[step]=events;
++            else check(before[step]==events,"entry effect prefix");
++            events.resize(events.size()-13);
++            savedKind=kind; savedA=a; savedB=b;
++        }
++        check(kind==savedKind && a==savedA && b==savedB,"retry snapshot");
++        if (step==1) check(kind==1 && a==header.fAlternateSector && value==(a!=0),"alternate");
++        else if (step==2) check(kind==2 && a==guiCurrentSaveGameVersion && b==header.fWorldLoaded &&
++                               value==(b || a<50),"world");
++        else if (header.fWorldLoaded || guiCurrentSaveGameVersion<50)
++            check(kind==3 && step==3 && a==UINT32(gWorldSectorX) && b==UINT32(gWorldSectorY) &&
++                  value==(a && b),"sector");
++        else {
++            const int coordinate=step==3?header.sSectorX:step==4?header.sSectorY:header.bSectorZ;
++            check(kind==4 && a==UINT32(coordinate) && value==(coordinate==-1),"screen");
++        }
++    } else check(kind==savedKind && a==savedA && b==savedB && candidate==pending,"confirmation snapshot");
++    const bool disturb=target==step && (!trial || fault>4);
++    const unsigned mode=(fault+3)%4;
++    if (!confirming) {
++        if (disturb && mode<2) value^=mode?128:1;
++        return pending=value;
++    }
++    check(value==!(disturb && mode<2),"confirmation");
++    if (disturb && mode>=2) value=mode==2?0:255;
++    if (value==1) trial=0;
++    else {++retries; check(++trial<=2,"bounded retries");}
++    return value;
++}
++extern "C" UINT8 __real_ja2_save_entry_alternate(UINT8 alternate);
++extern "C" UINT8 __wrap_ja2_save_entry_alternate(UINT8 alternate) {
++    return observe(1, false, __real_ja2_save_entry_alternate(alternate),
++                   0, UINT32(alternate));
++}
++extern "C" UINT8 __real_ja2_save_entry_alternate_confirm(UINT8 alternate, UINT8 candidate);
++extern "C" UINT8 __wrap_ja2_save_entry_alternate_confirm(UINT8 alternate, UINT8 candidate) {
++    return observe(1, true, __real_ja2_save_entry_alternate_confirm(alternate, candidate),
++                   candidate, UINT32(alternate));
++}
++extern "C" UINT8 __real_ja2_save_entry_world(UINT32 version, UINT8 world_loaded);
++extern "C" UINT8 __wrap_ja2_save_entry_world(UINT32 version, UINT8 world_loaded) {
++    return observe(2, false, __real_ja2_save_entry_world(version, world_loaded),
++                   0, UINT32(version), UINT32(world_loaded));
++}
++extern "C" UINT8 __real_ja2_save_entry_world_confirm(UINT32 version, UINT8 world_loaded, UINT8 candidate);
++extern "C" UINT8 __wrap_ja2_save_entry_world_confirm(UINT32 version, UINT8 world_loaded, UINT8 candidate) {
++    return observe(2, true, __real_ja2_save_entry_world_confirm(version, world_loaded, candidate),
++                   candidate, UINT32(version), UINT32(world_loaded));
++}
++extern "C" UINT8 __real_ja2_save_entry_sector(INT16 x, INT16 y);
++extern "C" UINT8 __wrap_ja2_save_entry_sector(INT16 x, INT16 y) {
++    return observe(3, false, __real_ja2_save_entry_sector(x, y),
++                   0, UINT32(x), UINT32(y));
++}
++extern "C" UINT8 __real_ja2_save_entry_sector_confirm(INT16 x, INT16 y, UINT8 candidate);
++extern "C" UINT8 __wrap_ja2_save_entry_sector_confirm(INT16 x, INT16 y, UINT8 candidate) {
++    return observe(3, true, __real_ja2_save_entry_sector_confirm(x, y, candidate),
++                   candidate, UINT32(x), UINT32(y));
++}
++extern "C" UINT8 __real_ja2_save_entry_heli(INT16 coordinate);
++extern "C" UINT8 __wrap_ja2_save_entry_heli(INT16 coordinate) {
++    return observe(4, false, __real_ja2_save_entry_heli(coordinate),
++                   0, UINT32(coordinate));
++}
++extern "C" UINT8 __real_ja2_save_entry_heli_confirm(INT16 coordinate, UINT8 candidate);
++extern "C" UINT8 __wrap_ja2_save_entry_heli_confirm(INT16 coordinate, UINT8 candidate) {
++    return observe(4, true, __real_ja2_save_entry_heli_confirm(coordinate, candidate),
++                   candidate, UINT32(coordinate));
++}
++
++#endif
++BOOLEAN consume(unsigned i) {
++    return i<combinations?EnterSavedWorld(header):ub::EnterSavedWorld(header);
++}
++Words run(unsigned i, unsigned stage=0, unsigned problem=0) {
++    setup(i);
++#ifdef P710_RUST_SAVE
++    target=stage; fault=problem; retries=trial=0;
++#else
++    (void)stage;
++#endif
++    const BOOLEAN ok=consume(i);
++    check(ok==(problem<=4),"entry result");
++    snapshot(0);
++#ifdef P710_RUST_SAVE
++    check(!awaiting && retries==(problem>4?2u:unsigned(problem!=0)),"attempt count");
++    if (!ok) check(step==stage && events==before[stage],"no unconfirmed effects");
++#endif
++    return events;
++}
++int matrix(bool dispatch) {
++    for (unsigned i=0;i<2*combinations;++i) {
++        const Words clean=run(i);
++        if (!dispatch) emit(clean);
++#ifdef P710_RUST_SAVE
++        const unsigned count=step;
++        check(count>=3,"missing decision");
++        if (dispatch) for (unsigned stage=1;stage<=count;++stage) {
++            for (unsigned problem=1;problem<=8;++problem) {
++                const Words result=run(i,stage,problem);
++                if (problem<=4) check(result==clean,"single disturbance");
++                else check(run(i)==clean,"clean follow-up");
++            }
++        }
++#endif
++    }
++    if (!record) std::puts(dispatch?"PASS: entry confirmations, persistent rejection and clean follow-ups":
++                                   "PASS: 7680 entry sequences");
++    return 0;
++}
++}
+ int main(int argc,char** argv){
++    if (argc==2 && !std::strcmp(argv[1],"--entry-record")) {record=true; return entry::matrix(false);}
++    if (argc==2 && !std::strcmp(argv[1],"--entry")) return entry::matrix(false);
++#ifdef P710_RUST_SAVE
++    if (argc==2 && !std::strcmp(argv[1],"--entry-dispatch")) return entry::matrix(true);
++#endif
+ #ifdef P710_RUST_SAVE
+     if(argc==2 && !std::strcmp(argv[1],"--world-dispatch")){
+         matrix();const auto reference=trace;

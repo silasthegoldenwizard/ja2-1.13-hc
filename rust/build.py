@@ -10,7 +10,7 @@ from pathlib import Path
 from game_probe import DISPLAY, GameLink, build_window, digest
 from parity import PROFILES, Run, check_game, cmake_build
 from parity_cache import CACHE, RUST, SWITCHES, engine_options, locked, require
-from playtest.backends import all_adapters
+from playtest.backends import complete_exports, all_adapters
 
 
 MENU = "a4296f5f1b04cd699dff5f73f74a9ab3cad3eb3cf8d41b695b923018774afde0"
@@ -24,7 +24,7 @@ def build_game(run):
     game = build / "p710_native_game"
     symbols, _, _ = check_game(run, build)
     adapters = all_adapters(PROFILES)
-    require(symbols == set().union(*adapters.values()), "Spiel-ABI ohne passenden Adapter")
+    require(symbols == complete_exports(set().union(*adapters.values())), "Spiel-ABI ohne passenden Adapter")
     # Derselbe Link mit Diagnoseausgabe und ohne Beobachter muss dasselbe Programm ergeben.
     original = digest(game)
     with tempfile.TemporaryDirectory(dir=CACHE) as temporary:

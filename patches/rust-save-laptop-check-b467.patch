@@ -1,0 +1,192 @@
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -8631,21 +8631,18 @@
+         bytes[offsetof(Header, ubNumberLifeInsurancePayoutUsed)];
+ 
+ #ifdef P710_RUST_SAVE
+-    const std::size_t span = ja2_save_laptop_span(
++    const auto answer = ja2_save_laptop_span_checked(
+         remaining, sizeof(Header), sizeof(BobbyRayOrderStruct), sizeof(LIFE_INSURANCE_PAYOUT),
+         ordersUsed, orders, payoutsUsed, payouts);
++    const auto span = ProfileExtent(answer, [=] {
++        return ja2_save_laptop_span(
++            remaining, sizeof(Header), sizeof(BobbyRayOrderStruct), sizeof(LIFE_INSURANCE_PAYOUT),
++            ordersUsed, orders, payoutsUsed, payouts);
++    });
+     if (span < sizeof(Header) || span > remaining) return false;
+-    // An in-range but incorrect length would shift the first inventory count.
+-    {
+-        const auto attachments = span - sizeof(Header);
+-        const auto first = ordersUsed ? size_t{orders} * sizeof(BobbyRayOrderStruct) : 0;
+-        if (attachments >= first && attachments - first ==
+-            (payoutsUsed ? size_t{payouts} * sizeof(LIFE_INSURANCE_PAYOUT) : 0)) {
+-            remaining -= span;
+-            return true;
+-        }
+-    }
+-#endif
++    remaining -= span;
++    return true;
++#else
+     remaining -= sizeof(Header);
+     if (ordersUsed != 0)
+     {
+@@ -8659,6 +8656,7 @@
+         remaining -= std::size_t{payouts} * sizeof(LIFE_INSURANCE_PAYOUT);
+     }
+     return true;
++#endif
+ }
+ 
+ #if defined(P710_NATIVE_HOST)
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1299,6 +1299,8 @@
+     "LINKER:--wrap=ja2_save_fixed_span"
+     "LINKER:--wrap=ja2_save_event_span"
+     "LINKER:--wrap=ja2_save_laptop_span"
++    "LINKER:--wrap=ja2_save_laptop_span_checked"
++    "LINKER:--wrap=ja2_save_profile_span_checked"
+     "LINKER:--wrap=ja2_save_load_preflight"
+     "LINKER:--wrap=ja2_save_load_failure_message")
+   add_test(NAME save.input_dispatch COMMAND p710_native_save_input_tests --dispatch)
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -319,6 +319,16 @@
+ bool eventCases, laptopCases, laptopEffect;
+ constexpr unsigned laptopAbsentCase = 8;
+ unsigned laptopCase;
++enum class LaptopFault { Clean, Reject, Shift, Complement, Copy, RetryZero, RetryShift, Split, TooSmall, TooLarge };
++using LF = LaptopFault;
++constexpr LaptopFault laptopFaults[] = {
++    LF::Reject, LF::Clean, LF::Shift, LF::Complement, LF::Copy,
++    LF::RetryZero, LF::Clean, LF::RetryShift, LF::Clean, LF::Split, LF::Clean,
++    LF::TooSmall, LF::Clean, LF::TooLarge, LF::Clean
++};
++LaptopFault laptopFault;
++unsigned laptopRetries, laptopProfiles;
++constexpr unsigned fixtureProfiles = 255;
+ bool eventShort, eventHeaderShort, eventRead;
+ constexpr std::size_t eventOffset = headerBytes + sizeof(GAME_OPTIONS) + sizeof(TacticalStatusType)
+     + 2 * sizeof(INT16) + sizeof(INT8) + GAME_CLOCK_WIRE_BYTES;
+@@ -335,7 +345,7 @@
+     if (optionCommit && optionVersion < 102) return 170 * 716;
+     if (optionCommit && optionVersion < 111) return 724;
+     if (scenario == Scenario::OldCommit) return fixedEffect ? 724 : 170 * 716;
+-    return 255 * 848;
++    return fixtureProfiles * 848;
+ }
+ Case eventCase() {
+     if (eventEffect) return {eventOffset + sizeof(UINT32) + sizeof(STRATEGICEVENT) + laptopHeader + profileFixtureBytes(), 0};
+@@ -985,15 +995,17 @@
+     }
+     return span;
+ }
+-extern "C" decltype(ja2_save_laptop_span) __real_ja2_save_laptop_span;
+-extern "C" decltype(ja2_save_laptop_span) __wrap_ja2_save_laptop_span;
+-extern "C" std::size_t __wrap_ja2_save_laptop_span(
++extern "C" decltype(ja2_save_laptop_span_checked) __real_ja2_save_laptop_span_checked;
++extern "C" decltype(ja2_save_laptop_span_checked) __wrap_ja2_save_laptop_span_checked;
++extern "C" Ja2SaveProfileExtent __wrap_ja2_save_laptop_span_checked(
+     std::size_t available, std::size_t header, std::size_t orderWidth, std::size_t payoutWidth,
+     uint8_t ordersUsed, uint8_t orders, uint8_t payoutsUsed, uint8_t payouts) {
+     check(p.active && p.headerReached && header == laptopHeader && available >= header);
+     check(orderWidth == sizeof(BobbyRayOrderStruct) && payoutWidth == sizeof(LIFE_INSURANCE_PAYOUT));
+-    const auto span = __real_ja2_save_laptop_span(available, header, orderWidth, payoutWidth,
++    auto answer = __real_ja2_save_laptop_span_checked(available, header, orderWidth, payoutWidth,
+                                                 ordersUsed, orders, payoutsUsed, payouts);
++    const auto span = answer.value;
++    check(answer.copy == span && answer.complement == ~span && !p.world);
+     if (laptopCases) {
+         check(ordersUsed == ((laptopCase & 2u) ? 2 : 0) && orders == ((laptopCase & 2u) ? 1 : 7));
+         check(payoutsUsed == ((laptopCase & 4u) ? 255 : 0) && payouts == ((laptopCase & 4u) ? 1 : 9));
+@@ -1002,11 +1014,44 @@
+         check(span == (shortened ? 0u : laptopHeader + laptopTail()));
+     }
+     ++laptopRustCalls;
+-    if (!laptopEffect) return span;
+-    if (!eventRead) return 0;
+-    // Both attachments followed by exactly 255 profiles. A shifted start is one byte short.
+-    check(laptopCase == 7 && span < available && available - span == 255 * 848);
+-    return span + 1;
++    if (!laptopEffect) return answer;
++    check(laptopCase == 7 && span < available && available - span == profileFixtureBytes());
++    switch (laptopFault) {
++    case LF::Clean: break;
++    case LF::Reject: return {0, ~std::size_t{0}, 0};
++    case LF::TooSmall: return {header - 1, ~(header - 1), header - 1};
++    case LF::TooLarge: return {available + 1, ~(available + 1), available + 1};
++    case LF::Complement: answer.complement ^= 1; break;
++    case LF::Copy: answer.copy = 0; break;
++    case LF::Split: answer.copy = 0; answer.value++; break;
++    default: answer.value++; break;
++    }
++    return answer;
++}
++extern "C" decltype(ja2_save_laptop_span) __real_ja2_save_laptop_span;
++extern "C" decltype(ja2_save_laptop_span) __wrap_ja2_save_laptop_span;
++extern "C" std::size_t __wrap_ja2_save_laptop_span(
++    std::size_t available, std::size_t header, std::size_t orderWidth, std::size_t payoutWidth,
++    uint8_t ordersUsed, uint8_t orders, uint8_t payoutsUsed, uint8_t payouts) {
++    ++laptopRetries;
++    check(p.active && !p.world && laptopEffect && laptopRustCalls == 1 && laptopRetries == 1);
++    check(header == laptopHeader && available == header + laptopTail() + profileFixtureBytes());
++    check(orderWidth == sizeof(BobbyRayOrderStruct) && payoutWidth == sizeof(LIFE_INSURANCE_PAYOUT));
++    check(ordersUsed == 2 && orders == 1 && payoutsUsed == 255 && payouts == 1);
++    const auto span = __real_ja2_save_laptop_span(available, header, orderWidth, payoutWidth,
++                                                ordersUsed, orders, payoutsUsed, payouts);
++    check(span == laptopHeader + laptopTail());
++    if (laptopFault == LF::RetryZero) return 0;
++    if (laptopFault == LF::RetryShift) return span + 1; // agrees only with the damaged field
++    return span;
++}
++extern "C" decltype(ja2_save_profile_span_checked) __real_ja2_save_profile_span_checked;
++extern "C" decltype(ja2_save_profile_span_checked) __wrap_ja2_save_profile_span_checked;
++extern "C" Ja2SaveProfileExtent __wrap_ja2_save_profile_span_checked(
++    uint32_t version, std::size_t available, int32_t count) {
++    if (laptopCases && laptopProfiles++ == 0)
++        check(p.active && !p.world && eventRead && available == profileFixtureBytes() && count == 0);
++    return __real_ja2_save_profile_span_checked(version, available, count);
+ }
+ extern "C" Ja2SaveTacticalTeamPlan __real_ja2_save_tactical_teams(Ja2SaveTacticalTeams);
+ extern "C" Ja2SaveTacticalTeamPlan __wrap_ja2_save_tactical_teams(Ja2SaveTacticalTeams input) {
+@@ -1931,7 +1976,7 @@
+     };
+     const unsigned runs = optionCommit ? 5u : fixedEffect ? 4u : semantic || semanticEffects
+         ? sizeof semanticScenarios / sizeof *semanticScenarios
+-        : (eventCases ? (laptopEffect ? 2u : laptopCases ? laptopAbsentCase + 1u : eventEffects ? 4u : 3u) : tacticalShort || clockShort ? 2u :
++        : (eventCases ? (laptopEffect ? sizeof laptopFaults / sizeof *laptopFaults : laptopCases ? laptopAbsentCase + 1u : eventEffects ? 4u : 3u) : tacticalShort || clockShort ? 2u :
+             (headerReturns || preflight || commit || tacticalReject || tacticalTeamReject || tacticalEntry || clockEntry
+             ? 1u
+             : (effects ? sizeof targets / sizeof *targets : sizeof cases / sizeof *cases)));
+@@ -1964,6 +2009,10 @@
+         eventEffect = eventEffects ? iCase + 1 : 0;
+         laptopCase = laptopEffect ? 7u : iCase;
+         eventRead = eventCases && !eventEffects && (laptopCases ? (iCase & 1u) != 0 : iCase == 2);
++        laptopFault = laptopEffect ? laptopFaults[iCase] : LF::Clean;
++        if (laptopEffect)
++            eventRead = laptopFault == LF::Clean || laptopFault == LF::Shift ||
++                        laptopFault == LF::Complement || laptopFault == LF::Copy;
+         if (eventRead) scenario = Scenario::ClockEntry;
+         optionsPasses = scenario != Scenario::InvalidOptions;
+         const unsigned id = preflight || commit || semantic || semanticEffects || tacticalReject || tacticalTeamReject ||
+@@ -1976,7 +2025,7 @@
+         tacticalCalls = 0;
+         tacticalRustCalls = 0;
+         teamRustCalls = 0;
+-        laptopRustCalls = 0;
++        laptopRustCalls = laptopRetries = laptopProfiles = 0;
+         p = Probe{};
+         eventShort = eventCases && !eventRead;
+         eventHeaderShort = eventCases && iCase == 0;
+@@ -2066,6 +2115,10 @@
+             check(eventSpanCalls == (missingCount ? 0u : 1u));
+             if (!laptopCases) check(laptopRustCalls == (eventRead ? 1u : 0u));
+         }
++        const bool retry = laptopFault == LF::Shift || laptopFault == LF::Complement || laptopFault == LF::Copy ||
++                           laptopFault == LF::RetryZero || laptopFault == LF::RetryShift || laptopFault == LF::Split;
++        check(laptopRetries == unsigned(retry));
++        if (laptopCases) check(laptopProfiles == (eventRead ? fixtureProfiles : 0u));
+         // The short header must fail in C++ before any field access or ABI call.
+         if (laptopCases) check(laptopRustCalls == (laptopCase == 0 || laptopCase == laptopAbsentCase ? 0u : 1u));
+         check(semanticInjections == (semanticEffects

@@ -1,0 +1,285 @@
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -1060,18 +1060,32 @@
+ #endif
+ }
+ 
++#ifdef P710_RUST_SAVE
++static_assert(std::is_same_v<decltype(&ja2_save_dealer_status_count), uint8_t (*)(uint32_t)>);
++static_assert(std::is_same_v<decltype(&ja2_save_dealer_status_count_confirm), uint8_t (*)(uint32_t, uint8_t)>);
++static_assert(std::is_same_v<decltype(&ja2_save_dealer_item),
++	int32_t (*)(uint16_t, uint8_t, uint32_t, int16_t, uint8_t, uint16_t)>);
++static_assert(std::is_same_v<decltype(&ja2_save_dealer_item_confirm),
++	uint8_t (*)(uint16_t, uint8_t, uint32_t, int16_t, uint8_t, uint16_t, int32_t)>);
++#endif
++
+ static UINT32 SavedDealerStatusCount(UINT32 version)
+ {
+ 	static_assert(NIV_SAVEGAME_DATATYPE_CHANGE == 102 && NONPROFILE_MERCHANTS == 167);
+ 	static_assert(NUM_ORIGINAL_ARMS_DEALERS == 19 && NUM_ARMS_DEALERS == 80);
++#ifdef P710_RUST_SAVE
++	for (int attempt = 0; attempt < 2; ++attempt)
++	{
++		const auto count = ja2_save_dealer_status_count(version);
++		if (ja2_save_dealer_status_count_confirm(version, count) == 1) return count;
++	}
++	return 0;
++#else
+ 	const UINT32 expected = version < NIV_SAVEGAME_DATATYPE_CHANGE
+ 		? NUM_ORIGINAL_ARMS_DEALERS - (version < 54) - (version < 55)
+ 		: version < NONPROFILE_MERCHANTS ? 40 : NUM_ARMS_DEALERS;
+-#ifdef P710_RUST_SAVE
+-	const auto count = ja2_save_dealer_status_count(version);
+-	if (count == expected) return count;
+-#endif
+ 	return expected;
++#endif
+ }
+ 
+ // The disk condition is signed. For ammo keep all 16 bits of the first
+@@ -1082,16 +1096,25 @@
+ 	const bool valid = item.object.exists() && id < gMAXITEMS_READ && id < MAXITEMS;
+ 	const bool ammo = valid && Item[id].usItemClass == IC_AMMO;
+ 	const UINT16 shots = ammo ? item.object[0]->data.ubShotsLeft : 0;
+-	const INT32 expected = !valid ? INT32_MIN : ammo ? static_cast<INT16>(shots) : item.bItemCondition;
+-	INT32 condition = expected;
+ #ifdef P710_RUST_SAVE
+-	const auto result = ja2_save_dealer_item(id, item.object.ubNumberOfObjects, gMAXITEMS_READ,
+-		item.bItemCondition, ammo, shots);
+-	if (result == expected) condition = result;
+-#endif
++	const auto number = item.object.ubNumberOfObjects;
++	const auto limit = gMAXITEMS_READ;
++	const auto stored = item.bItemCondition;
++	for (int attempt = 0; attempt < 2; ++attempt)
++	{
++		const auto result = ja2_save_dealer_item(id, number, limit, stored, ammo, shots);
++		if (ja2_save_dealer_item_confirm(id, number, limit, stored, ammo, shots, result) != 1) continue;
++		if (result == INT32_MIN) return false;
++		item.bItemCondition = static_cast<INT16>(result);
++		return true;
++	}
++	return false;
++#else
++	const INT32 condition = !valid ? INT32_MIN : ammo ? static_cast<INT16>(shots) : item.bItemCondition;
+ 	if (condition == INT32_MIN) return false;
+ 	item.bItemCondition = static_cast<INT16>(condition);
+ 	return true;
++#endif
+ }
+ 
+ static BOOLEAN LoadArmsDealerInventoryFromSavedGameFile(CHAR8** ppBuffer, BOOLEAN fRefreshIntel = TRUE)
+@@ -1103,6 +1126,9 @@
+ 		return FALSE;
+ 
+ 	const UINT32 statusCount = SavedDealerStatusCount(guiCurrentSaveGameVersion);
++#ifdef P710_RUST_SAVE
++	if (!statusCount) return FALSE;
++#endif
+ 	if ( statusCount > NUM_ORIGINAL_ARMS_DEALERS )
+ 	try
+ 	{
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -969,9 +969,11 @@
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_dealer_layout_save_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_dealer_layout_save_tests PRIVATE P710_RUST_SAVE)
+-  target_link_options(p710_native_dealer_layout_save_tests PRIVATE "LINKER:--wrap=ja2_save_dealer_status_count")
++  target_link_options(p710_native_dealer_layout_save_tests PRIVATE "LINKER:--wrap=ja2_save_dealer_status_count"
++    "LINKER:--wrap=ja2_save_dealer_status_count_confirm")
+   target_link_options(p710_native_dealer_layout_save_tests PRIVATE "LINKER:--wrap=ja2_save_dealer_span_187" "LINKER:--wrap=ja2_save_dealer_prefix_checked_187")
+-  target_link_options(p710_native_dealer_layout_save_tests PRIVATE "LINKER:--wrap=ja2_save_dealer_item")
++  target_link_options(p710_native_dealer_layout_save_tests PRIVATE "LINKER:--wrap=ja2_save_dealer_item"
++    "LINKER:--wrap=ja2_save_dealer_item_confirm")
+   add_test(NAME save.dealer_replace_dispatch COMMAND p710_native_dealer_layout_save_tests --dealer-replace-dispatch)
+   add_test(NAME save.dealer_span_dispatch COMMAND p710_native_dealer_layout_save_tests --dealer-span-dispatch)
+   add_test(NAME save.dealers_dispatch COMMAND p710_native_dealer_layout_save_tests --dealers-dispatch)
+--- a/tests/native-core/native_dealer_layout_save_tests.cpp
++++ b/tests/native-core/native_dealer_layout_save_tests.cpp
+@@ -27,15 +27,23 @@
+ #ifdef P710_RUST_SAVE
+ #include "ja2_save.h"
+ namespace {
+-unsigned plans;
+-bool substitute;
++unsigned plans, planChecks, substitute;
++bool persistent;
+ }
+ extern "C" UINT8 __real_ja2_save_dealer_status_count(UINT32);
+ extern "C" UINT8 __wrap_ja2_save_dealer_status_count(UINT32 v){
+-    check(v==guiCurrentSaveGameVersion && !plans++,"global version");
++    check(v==guiCurrentSaveGameVersion && ++plans<=2,"global version");
+     UINT8 n=__real_ja2_save_dealer_status_count(v);
+     check(n==(v<=53?17:v==54?18:v<=101?19:v<=166?40:80),"Rust layout");
+-    return substitute ? (n==80?40:80) : n;
++    return substitute==1 && (persistent || plans==1) ? (n==80?40:80) : n;
++}
++extern "C" decltype(ja2_save_dealer_status_count_confirm) __real_ja2_save_dealer_status_count_confirm;
++extern "C" UINT8 __wrap_ja2_save_dealer_status_count_confirm(UINT32 v,UINT8 n){
++    check(v==guiCurrentSaveGameVersion && ++planChecks==plans,"version confirmation");
++    auto ok=__real_ja2_save_dealer_status_count_confirm(v,n);
++    bool fault=persistent || plans==1;
++    check(ok==!(fault && substitute==1),"count candidate");
++    return fault && substitute>=2 ? substitute==2?0:2 : ok;
+ }
+ #endif
+ extern "C" BOOLEAN __wrap__Z9FileWritejPKvjPj(HWFILE file,const void* ptr,UINT32 n,UINT32* put){
+@@ -98,11 +106,20 @@
+     auto* p=gpLoadBufferStart=data.data();giLoadBufferSize=n;
+     check(n<=data.size(),"size");
+ #ifdef P710_RUST_SAVE
+-    plans=0;
++    plans=planChecks=0;
++    if(persistent){
++        auto* prior=&gArmsDealersInventory[79].back();
++        check(!NativeTestLoadArmsDealerInventoryFromSavedGameFile(&p) && plans==2 && planChecks==2 &&
++              !calls && !gfBufferLoadFailed && p==data.data() && gArmsDealersInventory.size()==80 &&
++              gArmsDealersInventory[79].size()==1 && &gArmsDealersInventory[79].back()==prior &&
++              prior->bItemCondition==73 && gArmsDealerStatus[0].uiArmsDealersCash==1000,"before teardown");
++        plans=planChecks=0;
++        substitute=0;
++    }
+ #endif
+     const bool ok=NativeTestLoadArmsDealerInventoryFromSavedGameFile(&p);
+ #ifdef P710_RUST_SAVE
+-    check(plans==1,"one plan");
++    check(plans==1u+bool(substitute) && plans==planChecks,"bounded plans");
+ #endif
+     const bool countBad=!old && (dealers<0 || dealers>80),full=n>=span && !countBad;
+     const bool expected=full && !last;
+@@ -309,7 +326,8 @@
+ }
+ #ifdef P710_RUST_SAVE
+ namespace {
+-unsigned itemFault, itemCalls;
++unsigned itemFault, itemCalls, itemChecks, target, injected;
++bool damage;
+ }
+ extern "C" decltype(ja2_save_dealer_item) __real_ja2_save_dealer_item;
+ extern "C" INT32 __wrap_ja2_save_dealer_item(UINT16 id, UINT8 number, UINT32 limit, INT16 stored,
+@@ -319,6 +337,10 @@
+     const bool valid=id && number && id<limit && id<MAXITEMS;
+     check(limit==gMAXITEMS_READ && ammo==UINT8(valid && Item[id].usItemClass==IC_AMMO) &&
+           (ammo || !shots) && value==(!valid?INT32_MIN:ammo?INT16(shots):stored),"dealer item ABI");
++    damage=itemFault && (target==0 ? itemCalls%2==1 : itemCalls>=target);
++    if(!damage)return value;
++    ++injected;
++    check(LBEArray.size()==2,"active bag before rejection");
+     switch(itemFault) {
+         case 1:return value==INT32_MIN?0:INT32_MIN;
+         case 2:return value+1;
+@@ -326,15 +348,23 @@
+         default:return value;
+     }
+ }
++extern "C" decltype(ja2_save_dealer_item_confirm) __real_ja2_save_dealer_item_confirm;
++extern "C" UINT8 __wrap_ja2_save_dealer_item_confirm(UINT16 id, UINT8 number, UINT32 limit, INT16 stored,
++                                                     UINT8 ammo, UINT16 shots, INT32 candidate) {
++    check(++itemChecks==itemCalls,"item confirmation");
++    auto ok=__real_ja2_save_dealer_item_confirm(id,number,limit,stored,ammo,shots,candidate);
++    check(ok==!(damage && itemFault<=3),"item candidate");
++    return damage && itemFault>=4 ? itemFault==4?0:2 : ok;
++}
+ #endif
+ namespace {
+ void dealerCase(UINT32 v, UINT32 limit, UINT32 id, UINT32 kind, UINT32 amount, UINT32 condition) {
+     ++cases;
+     guiCurrentSaveGameVersion=v;gMAXITEMS_READ=8;
+     Item[1].usItemClass=IC_LBEGEAR;
+-    Item[2].usItemClass=kind==1?IC_AMMO:0;
++    Item[2].usItemClass=(kind==1 || kind==8)?IC_AMMO:0;
+     const unsigned prefix=4+48020*(v<167?40:80);
+-    const unsigned a=prefix+21,b=a+85+21,full=b+61;
++    const unsigned a=prefix+21,b=a+85+21,full=b+61+(kind==8?52:0);
+     static Bytes bytes;
+     bytes.assign(full,0);
+     put(bytes,0,2);put(bytes,prefix,1);put(bytes,a+85,1);
+@@ -343,7 +373,10 @@
+     bytes[a+11]=CHAR8(255);put(bytes,a+73,id);
+     put(bytes,b-17,UINT16(condition));put(bytes,b,UINT16(2));bytes[b+2]=1;
+     put(bytes,b+5,1);put(bytes,b+9,UINT16(amount));
+-    check(full==prefix+188 && limit<=188,"layout");
++    if(kind==8){
++        bytes[b+2]=2;put(bytes,b+5,2);put(bytes,b+61,UINT16(123));
++    }
++    check(full==prefix+188+(kind==8?52:0) && limit<=240,"layout");
+     ShutDownArmsDealers();gArmsDealersInventory.resize(80);
+     gArmsDealersInventory[79].emplace_back();auto* prior=&gArmsDealersInventory[79].back();
+     prior->bItemCondition=73;gArmsDealerStatus[0].uiArmsDealersCash=999;
+@@ -356,17 +389,21 @@
+         gfBufferLoadFailed=FALSE;giLoadBufferSize=pass?full:prefix+limit;
+         auto cursor=gpLoadBufferStart=bytes.data();
+ #ifdef P710_RUST_SAVE
+-        plans=0;itemCalls=0;
++        plans=planChecks=itemCalls=itemChecks=injected=0;
++        if(pass && target)itemFault=0;
+ #endif
+         dealerThrow=pass?0:kind==6?1:kind==7?2:0;
+         bool ok=NativeTestLoadArmsDealerInventoryFromSavedGameFile(&cursor);
+         check(!dealerThrow && LBEArray.size()==(ok?2u:1u) &&
+             gLastLBEUniqueID==(ok?int(id+1):20),"bag count and next ID");
+ #ifdef P710_RUST_SAVE
+-        check(plans==1 && itemCalls==(ok?2u:kind==6?0u:kind==7?1u:
+-              kind==5?1u:limit==188?2u:limit>=106?1u:0u),"dealer item calls");
+-#endif
+-        check(ok==(pass || (kind<2 && limit==188)) && cursor==bytes.data()+(ok?full:0),"readback");
++        unsigned visits=ok?2u:kind==6?0u:kind==7?1u:kind==5?1u:limit==188?2u:limit>=106?1u:0u;
++        check(plans==1 && planChecks==1 && itemChecks==itemCalls,"all answers checked");
++        if(target && !pass){
++            check(!ok && !gfBufferLoadFailed && itemCalls==target+1 && injected==2,"persistent refusal");
++        }else check(itemCalls==visits*(itemFault?2:1),"bounded dealer item calls");
++#endif
++        check(ok==(pass || ((kind<2 && limit==188) || kind==8)) && cursor==bytes.data()+(ok?full:0),"readback");
+         check(!LBEArray.empty() && &LBEArray.front()==saved && saved->uniqueID==19,"sentinel");
+         check(gArmsDealersInventory.size()==80 && gArmsDealerStatus[0].uiArmsDealersCash==unsigned(ok?777:999),"dealer status");
+         if(!ok)check(gArmsDealersInventory[79].size()==1 && &gArmsDealersInventory[79].back()==prior &&
+@@ -374,7 +411,7 @@
+         else check(gArmsDealersInventory[79].empty() && gArmsDealersInventory[0].size()==1 &&
+             gArmsDealersInventory[0].front().object.IsActiveLBE(0) && gArmsDealersInventory[1].size()==1 &&
+             gArmsDealersInventory[1].front().object.usItem==2 && LBEArray.back().uniqueID==int(id) &&
+-            gArmsDealersInventory[1].front().bItemCondition==INT16(kind==1?amount:condition),"new stock");
++            gArmsDealersInventory[1].front().bItemCondition==INT16((kind==1 || kind==8)?amount:condition),"new stock");
+         if(!pass && kind<6) emit({UINT32(ok),UINT32(gfBufferLoadFailed),UINT32(cursor-bytes.data()),
+             UINT32(LBEArray.size()),UINT32(gLastLBEUniqueID),UINT32(UINT16(ok?gArmsDealersInventory[1].front().bItemCondition:73))});
+         gpLoadBufferStart=nullptr;giLoadBufferSize=0;
+@@ -388,6 +425,7 @@
+             dealerCase(v,188,72,kind,amount,0xffba);
+         for (unsigned kind : {2,3,4,5,6,7}) dealerCase(v,188,72,kind,50,73);
+     }
++    if(!record)for(unsigned shots:{32767,32768,65535})dealerCase(187,240,72,8,shots,0xffba);
+     for (unsigned n=0;n<188;++n) dealerCase(187,n,72,1,17,0);
+ }
+ }
+@@ -400,7 +438,11 @@
+     }
+ #ifdef P710_RUST_SAVE
+     if (argc == 2 && !std::strcmp(argv[1], "--dealer-replace-dispatch")) {
+-        for (itemFault = 1; itemFault <= 3; ++itemFault) dealerItems();
++        for (itemFault = 1; itemFault <= 5; ++itemFault) dealerItems();
++        for(target=1;target<=2;++target)for(unsigned fault=1;fault<=5;++fault){
++            itemFault=fault;dealerCase(187,188,72,9,32768,0xffba);
++        }
++        target=itemFault=0;
+         std::puts("PASS: dealer condition substitutions and retries");
+         return 0;
+     }
+@@ -424,8 +466,16 @@
+         CHAR8* empty=nullptr;
+         check(!NativeTestLoadArmsDealerInventoryFromSavedGameFile(nullptr) &&
+               !NativeTestLoadArmsDealerInventoryFromSavedGameFile(&empty) && !plans,"null cursor");
+-        substitute=true;matrix();
+-        substitute=false;matrix();
++        for(unsigned fault=1;fault<=3;++fault){
++            substitute=fault;matrix();
++            persistent=true;
++            for(unsigned v:{53,54,55,101,102,166,167,187}){
++                substitute=fault;
++                run(v,0,0,v<102?(v<54?17:v<55?18:19)*(20+24*16001):4+48020*(v<167?40:80));
++            }
++            persistent=false;
++        }
++        matrix();
+         std::puts("PASS: dealer substitutions and clean follow-ups");
+         return 0;
+     }

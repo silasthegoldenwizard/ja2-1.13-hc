@@ -13,10 +13,12 @@ from statistics import median
 
 from game_probe import DISPLAY, build_window, digest, observer_link
 from parity import PROFILES, Run, check_adapter, check_game, cmake_build
+from playtest.calls import check_pool_steps, check_entry_visits, check_reinforce_visits, check_resume_visits
 from parity_cache import CACHE, RUST, SWITCHES, directory, engine_options, locked, require, write_atomic
 from playtest import bink, intro, late_load, levels, loading, menu, player, playlist, position, progress, smkaudio, smkplay, splash, xml_post
-from playtest.backends import all_adapters, check_pair
-from playtest.calls import (LIGHTING, XML_LIST, XML_LOAD, XML_MAP, XML_PAIR, XML_RECORD, XML_TABLE, check_list_rows,
+from playtest.backends import complete_exports, all_adapters, check_pair
+from playtest.calls import check_pilot_visits, check_campaign_visits, check_final_visits, check_postload_visits, check_world_visits, check_mine_visits, check_schedule_visits, check_section_visits, check_transfer_visits
+from playtest.calls import (check_sector_file_visits, check_knowledge_visits, check_quote_visits, check_table_visits, check_dealer_visits, check_general_visits, check_team_visits, check_option_visits, check_prefix_visits, check_embedded_visits, check_laptop_visits, check_profile_visits, check_soldier_visits, soldier_calls, LIGHTING, XML_LIST, XML_LOAD, XML_MAP, XML_PAIR, XML_RECORD, XML_TABLE, check_list_rows,
                             check_ambient_rows, check_audio_rows, check_cache_rows, check_voice_rows, check_music_rows,
                             check_decode_rows, check_media_rows, check_cursor_rows, check_font_rows, check_language_rows, check_load_rows, check_map_rows,
                             check_loop_rows, check_fade_rows, fade_sequence, check_main_rows, check_mount_rows, check_options_rows, check_platform_rows, check_screen_rows,
@@ -46,7 +48,7 @@ def build_pair(run, work):
         if full:
             adapters = all_adapters(PROFILES) if side == "rust" else {}
             symbols, usage, check = check_game(run, build)
-            require(symbols == set().union(*adapters.values()), "Spiel-ABI ohne passenden Adapter")
+            require(symbols == complete_exports(set().union(*adapters.values())), "Spiel-ABI ohne passenden Adapter")
             if side == "cpp":
                 reference = usage, check
             else:
@@ -70,6 +72,64 @@ def build_pair(run, work):
     a, b = (run.info["spiele"][key]["optionen"] for key in ("cpp", "rust"))
     check_pair(a, b, switch)
     return games
+
+
+def parse_regular_calls(data, expected, events):
+    """Gezählte reguläre drive-Spuren: ein gemeldeter Ladebildschirm,
+    tatsächliche Seitenwechsel und Schnellladeanforderungen. Keine Auswertung
+    ungezählter Läufe oder privater Sondertreiber über diesen Einstieg.
+    """
+    counts = parse_calls(data, expected)
+    def row(symbol, fields):
+        item = counts.get(symbol, {})
+        require(item.get("status_abweichend") == 0,
+                f"Fehlender oder abweichender Suchbeleg: {symbol}")
+        require(all(type(item.get(field)) is int and item[field] >= 0 for field in fields),
+                f"Unvollständiger Suchbeleg: {symbol}")
+        return item
+    boot = row("ja2_platform_boot", ("menue",))
+    frame = row("ja2_platform_menu_frame", ("eintritt",))
+    menus = boot["menue"] + frame["eintritt"]
+    require(menus > 0, "Kein belegter Menüeintritt für die Spielstandsuche")
+    scans = row("ja2_save_scan", ("aufrufe", "liste", "existenz"))
+    lists = menus + sum(event["name"] in ("quick_load", "load_screen", "save_page")
+                        for event in events)
+    require(scans["liste"] == lists and scans["existenz"] == menus and
+            scans["aufrufe"] == lists + menus,
+            "Unvollständige oder zusätzliche Spielstandsuchen je Suchmodus")
+    if "ja2_save_read_header" in counts:
+        heads = row("ja2_save_read_header", ("aufrufe", "validierungen", "erfolge"))
+        if "ja2_save_slot" in counts:
+            slots = row("ja2_save_slot", ("aufrufe",))
+            require(heads["aufrufe"] == slots["aufrufe"], "Kopfleser und Slotprüfung ungleich")
+        if "ja2_save_header" in counts:
+            checked = row("ja2_save_header", ("aufrufe",))
+            require(heads["validierungen"] == checked["aufrufe"], "Fehlende oder zusätzliche Stringprüfung")
+        versions = row("ja2_save_version", ("aufrufe",))["aufrufe"] if "ja2_save_version" in counts else 0
+        quick = sum(e["name"] == "quick_load" and e.get("rc") == 1 for e in events)
+        manual = False
+        pending_manual = False
+        manual_attempts = manual_successes = 0
+        for event in events:
+            if event["name"] == "load_screen":
+                manual = True
+            elif event["name"] == "quick_load":
+                manual = pending_manual = False
+            elif manual and event["name"] == "load_before":
+                manual_attempts += 1
+                pending_manual = True
+            elif manual and event["name"] == "load_return":
+                if not pending_manual:
+                    manual_attempts += 1
+                if event.get("rc") == 1:
+                    manual_successes += 1
+                pending_manual = False
+        require(heads["aufrufe"] >= manual_attempts, "Fehlender Kopflesepfad beim manuellen Ladeauftrag")
+        if "ja2_save_version" in counts:
+            require(versions >= manual_successes, "Fehlende Versionsprüfung beim erfolgreichen Laden über den Bildschirm")
+        require(heads["erfolge"] >= quick + max(versions, manual_successes),
+                "Fehlende gelesene und geprüfte Köpfe für Ladeaufträge")
+    return counts
 
 
 def launch(run, games, side, name, extra):
@@ -339,7 +399,8 @@ def launch(run, games, side, name, extra):
         require(trace["mail_panel"] == run.info.setdefault("posthilfe", trace["mail_panel"]),
                 "Abweichende Posthilfe oder abweichender Hintergrund")
     if counted:
-        counts = parse_calls(trace["rust_calls"], set().union(*all_adapters(PROFILES).values()))
+        counts = parse_regular_calls(trace["rust_calls"], complete_exports(set().union(*all_adapters(PROFILES).values())),
+                                     trace["events"])
         check_audio_rows(counts, trace.get("audio"))
         ambient = check_ambient_rows(counts, sector=run.args.first_sector,
                                      save=run.args.sector_save, cold="--seed" in extra)
@@ -585,18 +646,9 @@ def launch(run, games, side, name, extra):
             admitted = counts["ja2_save_load_slot"]
             require(admitted["aufrufe"] == attempts and admitted["status_abweichend"] == 0,
                     "Pro Ladung genau eine korrekte Platzprüfung erwartet")
-            required.add("ja2_save_option_source")
-            source = counts["ja2_save_option_source"]
-            require(source["aufrufe"] == attempts and source["status_abweichend"] == 0,
-                    "Pro Ladung genau eine korrekte Optionsquelle erwartet")
-            required.add("ja2_save_fixed_span")
-            fixed = counts["ja2_save_fixed_span"]
-            require(fixed["aufrufe"] == attempts and fixed["status_abweichend"] == 0,
-                    "Pro Ladung genau ein korrekter Taktik- und Uhrumfang erwartet")
-            required.add("ja2_save_event_span")
-            spans = counts["ja2_save_event_span"]
-            require(spans["aufrufe"] == attempts and spans["status_abweichend"] == 0,
-                    "Pro Ladung genau ein korrekter Ereignisumfang erwartet")
+            required.update(check_option_visits(counts, attempts))
+            required.update(check_team_visits(counts, loads, rejected_ipq))
+            required.update(check_prefix_visits(counts, attempts))
             required.add("ja2_save_opinion_columns")
             widths = counts["ja2_save_opinion_columns"]
             require(widths["aufrufe"] == 255 * attempts and widths["status_abweichend"] == 0,
@@ -606,12 +658,7 @@ def launch(run, games, side, name, extra):
             required.add("ja2_save_profile_item")
             require(counts["ja2_save_profile_item"]["status_abweichend"] == 0,
                     "Abweichung bei den Inventareinträgen der Söldnerprofile")
-            for suffix, per_load in (("count", 1), ("items", 255), ("action", 255)):
-                profile_symbol = "ja2_save_profile_" + suffix
-                required.add(profile_symbol)
-                profile_calls = counts[profile_symbol]
-                require(profile_calls["aufrufe"] == per_load * attempts and profile_calls["status_abweichend"] == 0,
-                        f"Unerwartete Profilübernahme beim Laden: {profile_symbol}")
+            required.update(check_profile_visits(counts, attempts))
             if run.args.sector_save and not cold:
                 required.add("ja2_save_expand_npc_script")
                 require(counts["ja2_save_expand_npc_script"]["aufrufe"] == 100,
@@ -619,41 +666,16 @@ def launch(run, games, side, name, extra):
             scripts = counts["ja2_save_expand_npc_script"]
             require(scripts["aufrufe"] % 50 == 0 and scripts["status_abweichend"] == 0,
                     "Fehlerhafte oder unvollständige NPC-Skriptkonvertierung")
-            for suffix in ("merc_intro", "cancel_orders", "tixa_map", "merc_day",
-                           "restore_sector", "restore_light", "end_load", "restore_lock",
-                           "restore_visibility", "pending_teams", "relocate_pilot", "legacy_mercs",
-                           "refuel_sites", "speck_payments", "raid_start"):
-                symbol = "ja2_save_" + suffix
-                required.add(symbol)
-                require(counts[symbol]["aufrufe"] == attempts and counts[symbol]["status_abweichend"] == 0,
-                        f"Pro Ladung eine korrekte Entscheidung für {symbol} erwartet")
-            required.add("ja2_save_resume_plan")
-            resume = counts["ja2_save_resume_plan"]
+            required.update(check_postload_visits(counts, attempts))
+            required.update(check_pool_steps(counts, attempts))
+            required.update(check_entry_visits(counts, attempts))
+            required.update(check_world_visits(counts, attempts))
+            required.update(check_pilot_visits(counts, attempts))
             phases = run.info["ladeabschluss_phasen"]
-            require(resume["aufrufe"] == phases * attempts and resume["status_abweichend"] == 0,
-                    f"Pro Ladung {phases} korrekte Phasen beim Ladeabschluss erwartet")
-            for suffix in ("inventory_load", "reinforcement_bound", "player_control", "drop_disguise"):
-                symbol = "ja2_save_" + suffix
-                required.add(symbol)
-                require(counts[symbol]["status_abweichend"] == 0, f"Fehler im Ladeabschluss: {symbol}")
-            arrivals = counts["ja2_save_reinforcement_turn"]
-            require(counts["ja2_save_reinforcement_bound"]["aufrufe"] == 2 * loads and
-                    arrivals["aufrufe"] <= 2 * loads and arrivals["status_abweichend"] == 0,
-                    "Je eine Verstärkungsprüfung für Gegner und Miliz erwartet")
-            require(counts["ja2_save_player_control"]["aufrufe"] == counts["ja2_save_drop_disguise"]["aufrufe"],
-                    "Unvollständige Prüfung von Steuerung und Tarnung")
-            require(counts["ja2_save_pilot_location"]["aufrufe"] == 0,
-                    "Keine neue Pilotenposition bei aktuellen Ständen erwartet")
-            require(counts["ja2_save_merc_index"]["aufrufe"] == 0,
-                    "Keine Reparatur des M.E.R.C.-Index bei aktuellen Ständen erwartet")
-            required.add("ja2_save_final_action")
-            final = counts["ja2_save_final_action"]
-            require(final["aufrufe"] == 3 * attempts and final["status_abweichend"] == 0,
-                    "Pro Ladung drei Entscheidungen zwischen PMC und Pufferfreigabe erwartet")
-            required.add("ja2_save_campaign_block")
-            campaign = counts["ja2_save_campaign_block"]
-            require(campaign["aufrufe"] == 11 * attempts and campaign["status_abweichend"] == 0,
-                    "Pro Ladung elf Entscheidungen von neuen Profilen bis dynamischem Dialog erwartet")
+            required.update(check_resume_visits(counts, phases * attempts))
+            required.update(check_reinforce_visits(counts, loads, rejected_ipq))
+            required.update(check_final_visits(counts, attempts))
+            required.update(check_campaign_visits(counts, attempts))
             required.add("ja2_save_leave_action")
             leave = counts["ja2_save_leave_action"]
             require(leave["aufrufe"] == 520 * attempts and leave["status_abweichend"] == 0,
@@ -662,181 +684,152 @@ def launch(run, games, side, name, extra):
             delivery = counts["ja2_save_delivery_action"]
             require(delivery["aufrufe"] == 8 * attempts and delivery["status_abweichend"] == 0,
                     "Pro Ladung acht Entscheidungen von Fahrzeugbewegung bis Post erwartet")
-            required.add("ja2_save_section_action")
-            sections = counts["ja2_save_section_action"]
-            require(sections["aufrufe"] == 18 * attempts and sections["status_abweichend"] == 0,
-                    "Pro Ladung 18 Entscheidungen von Stadtloyalität bis Zeitplänen erwartet")
-            required.add("ja2_save_mine_records")
-            mines = counts["ja2_save_mine_records"]
-            require(mines["aufrufe"] == 3 * attempts and mines["status_abweichend"] == 0,
-                    "Pro Ladung drei Minenlisten erwartet")
-            for step in ("ja2_save_general_layout", "ja2_save_general_restore"):
-                required.add(step)
-                require(counts[step]["aufrufe"] == attempts and counts[step]["status_abweichend"] == 0,
-                        f"Pro Ladung einmal allgemeine Spieldaten erwartet: {step}")
-            required.add("ja2_save_dealer_item")
-            stock = counts["ja2_save_dealer_item"]
-            require(stock["aufrufe"] >= attempts and stock["status_abweichend"] == 0,
-                    "Gültige Händlerposten zwischen Händlerstatus und allgemeinen Spieldaten erwartet")
-            required.add("ja2_save_dealer_status_count")
-            dealers = counts["ja2_save_dealer_status_count"]
-            require(dealers["aufrufe"] == attempts and dealers["status_abweichend"] == 0,
-                    "Pro Ladung eine Händlerstatustabelle erwartet")
-            required.add("ja2_save_table_layout")
-            layouts = counts["ja2_save_table_layout"]
-            require(layouts["aufrufe"] == 3 * attempts and layouts["status_abweichend"] == 0,
-                    "Pro Ladung die Schlüsseltabelle und beide Effektgrenzen erwartet")
-            required.add("ja2_save_npc_replacement")
-            replacement = counts["ja2_save_npc_replacement"]
-            require(replacement["aufrufe"] == 2 * attempts and replacement["status_abweichend"] == 0,
-                    "Pro Ladung zwei vollständige NPC-Übernahmen erwartet")
-            required.add("ja2_save_npc_quotes")
-            quotes = counts["ja2_save_npc_quotes"]
-            require(quotes["aufrufe"] == 2 * attempts and quotes["status_abweichend"] == 0,
-                    "Pro Ladung genau ein NPC-Hauptblock und eine NPC-Sicherung erwartet")
-            required.add("ja2_save_knowledge_bytes")
-            knowledge = counts["ja2_save_knowledge_bytes"]
-            require(knowledge["aufrufe"] >= 11 * attempts * (1 if cold else 2) and knowledge["status_abweichend"] == 0,
-                    "Fehlende oder falsche Feldbreite für Quests, Fakten, Lua oder Gegnerwissen")
-            required.add("ja2_save_sector_file")
-            sectors = counts["ja2_save_sector_file"]
-            require(sectors["aufrufe"] >= 256 * attempts * (1 if cold else 2) and sectors["status_abweichend"] == 0,
-                    "Fehlende oder abweichende Auswahl der Kartendateien")
-            required.add("ja2_save_restore_next")
-            restore = counts["ja2_save_restore_next"]
-            require(restore["aufrufe"] >= 8 * attempts and restore["status_abweichend"] == 0,
-                    "Fehlende oder falsche Abschlussfolge für eingebettete Dateien")
-            required.add("ja2_save_file_next")
-            transfers = counts["ja2_save_file_next"]
-            require(transfers["aufrufe"] == 5 * attempts and transfers["status_abweichend"] == 0,
-                    "Pro Ladung fünf erfolgreiche Dateiübernahmen in der vorgesehenen Reihenfolge erwartet")
-            required.add("ja2_save_embedded_step")
-            embedded = counts["ja2_save_embedded_step"]
-            require(embedded["status_abweichend"] == 0,
-                    "Fehlerhafte Schrittentscheidung bei einer eingebetteten Datei")
-            required.add("ja2_save_soldier_slot")
-            soldiers = counts["ja2_save_soldier_slot"]
-            keys = counts["ja2_save_soldier_keys"]
+            required.update(check_section_visits(counts, attempts))
+            required.update(check_mine_visits(counts, attempts))
+            required.update(check_general_visits(counts, attempts))
+            required.update(check_dealer_visits(counts, attempts))
+            required.update(check_table_visits(counts, attempts))
+            required.update(check_quote_visits(counts, attempts))
+            required.update(check_knowledge_visits(counts, attempts, cold=cold))
+            required.update(check_sector_file_visits(counts, attempts, cold=cold))
+            required.update(check_embedded_visits(counts, attempts))
+            required.update(check_transfer_visits(counts, attempts))
+            slot_call, keys_call = soldier_calls(counts)
+            required.add(slot_call)
+            soldiers = counts[slot_call]
+            keys = counts[keys_call]
             require(soldiers["aufrufe"] == 1284 * attempts and soldiers["status_abweichend"] == 0,
                     "Pro Ladung genau 1284 korrekte Soldatenplätze erwartet")
             minimum = (2 if run.args.team else 1) * attempts if run.args.hire else 0
             require(minimum <= keys["aufrufe"] <= soldiers["aufrufe"] and keys["status_abweichend"] == 0,
                     "Unerwartete Schlüsselbundprüfung beim Laden")
-            bodies = counts["ja2_save_soldier_body_187"]
+            check_soldier_visits(counts, attempts)
+            required.add("ja2_save_soldier_checked_prefix_187")
             if keys["aufrufe"]:
-                required.add("ja2_save_soldier_target_187")
-                required.add("ja2_save_soldier_body_187")
-            require(bodies["aufrufe"] == keys["aufrufe"] and bodies["status_abweichend"] == 0,
-                    "Pro aktivem Soldaten eine gültige Vorprüfung erwartet")
-            targets = counts["ja2_save_soldier_target_187"]
-            require(targets["aufrufe"] == 2 * keys["aufrufe"] and targets["status_abweichend"] == 0,
-                    "Pro aktivem Soldaten je eine Zielprüfung vor Abbau und vor Erzeugung erwartet")
-            required.add("ja2_save_soldier_span_187")
-            table = counts["ja2_save_soldier_span_187"]
-            require(table["aufrufe"] == attempts and table["status_abweichend"] == 0,
-                    "Pro Ladung eine Soldatentabelle innerhalb der Puffergrenzen erwartet")
-            required.add("ja2_save_file_mail_span_187")
-            table = counts["ja2_save_file_mail_span_187"]
+                required.add("ja2_save_soldier_target_187_checked")
+            require(counts["ja2_save_file_mail_span_187"]["aufrufe"] == 0, "Keine alte Blockpräfix-ABI im Normalpfad erwartet")
+            required.add("ja2_save_file_mail_prefix_checked_187")
+            table = counts["ja2_save_file_mail_prefix_checked_187"]
             require(table["aufrufe"] == attempts and table["status_abweichend"] == 0,
                     "Pro Ladung eine Datei- und Mailtabelle innerhalb der Puffergrenzen erwartet")
-            required.add("ja2_save_strategic_span_187")
-            table = counts["ja2_save_strategic_span_187"]
+            require(counts["ja2_save_strategic_span_187"]["aufrufe"] == 0, "Keine alte Blockpräfix-ABI im Normalpfad erwartet")
+            required.add("ja2_save_strategic_prefix_checked_187")
+            table = counts["ja2_save_strategic_prefix_checked_187"]
             require(table["aufrufe"] == attempts and table["status_abweichend"] == 0,
                     "Pro Ladung einen Strategieabschnitt innerhalb der Puffergrenzen erwartet")
-            required.add("ja2_save_map_knowledge_span_187")
-            table = counts["ja2_save_map_knowledge_span_187"]
+            required.add("ja2_save_map_knowledge_prefix_checked_187")
+            table = counts["ja2_save_map_knowledge_prefix_checked_187"]
             require(table["aufrufe"] == attempts and table["status_abweichend"] == 0,
                     "Pro Ladung Kartenblöcke und Spielwissen innerhalb der Puffergrenzen erwartet")
-            required.add("ja2_save_dialogue_span_187")
-            table = counts["ja2_save_dialogue_span_187"]
+            require(counts["ja2_save_dialogue_span_187"]["aufrufe"] == 0, "Keine alte Blockpräfix-ABI im Normalpfad erwartet")
+            required.add("ja2_save_dialogue_prefix_checked_187")
+            table = counts["ja2_save_dialogue_prefix_checked_187"]
             require(table["aufrufe"] == attempts and table["status_abweichend"] == 0,
                     "Pro Ladung Meldungen bis Zufallstabelle innerhalb der Puffergrenzen erwartet")
-            required.add("ja2_save_dealer_span_187")
-            table = counts["ja2_save_dealer_span_187"]
+            require(counts["ja2_save_dealer_span_187"]["aufrufe"] == 0, "Keine alte Objektpräfix-ABI im Normalpfad erwartet")
+            required.add("ja2_save_dealer_prefix_checked_187")
+            table = counts["ja2_save_dealer_prefix_checked_187"]
             require(table["aufrufe"] == attempts and table["status_abweichend"] == 0,
                     "Pro Ladung Händlerstatus und Inventarlisten innerhalb der Puffergrenzen erwartet")
-            required.add("ja2_save_general_span_187")
-            table = counts["ja2_save_general_span_187"]
+            require(counts["ja2_save_general_span_187"]["aufrufe"] == 0, "Keine alte Blockpräfix-ABI im Normalpfad erwartet")
+            required.add("ja2_save_general_prefix_checked_187")
+            table = counts["ja2_save_general_prefix_checked_187"]
             require(table["aufrufe"] == attempts and table["status_abweichend"] == 0,
                     "Pro Ladung allgemeine Daten bis Milizbewegung innerhalb der Puffergrenzen erwartet")
             required.add("ja2_save_physics_step")
             physics = counts["ja2_save_physics_step"]
             require(physics["aufrufe"] >= attempts and physics["status_abweichend"] == 0,
                     "Pro Ladung einen vollständigen Aufbau der Physiktabelle erwartet")
-            required.add("ja2_save_flight_span_187")
-            table = counts["ja2_save_flight_span_187"]
+            require(counts["ja2_save_flight_span_187"]["aufrufe"] == 0, "Keine alte Objektpräfix-ABI im Normalpfad erwartet")
+            required.add("ja2_save_flight_prefix_checked_187")
+            table = counts["ja2_save_flight_prefix_checked_187"]
             require(table["aufrufe"] == attempts and table["status_abweichend"] == 0,
                     "Pro Ladung Geschosse und Physikobjekte innerhalb der Puffergrenzen erwartet")
-            required.add("ja2_save_turn_span_187")
-            table = counts["ja2_save_turn_span_187"]
+            require(counts["ja2_save_turn_span_187"]["aufrufe"] == 0, "Keine alte Blockpräfix-ABI im Normalpfad erwartet")
+            required.add("ja2_save_turn_prefix_checked_187")
+            table = counts["ja2_save_turn_prefix_checked_187"]
             require(table["aufrufe"] == attempts and table["status_abweichend"] == 0,
                     "Pro Ladung Luftangriff und Unterbrechungsfolge innerhalb der Puffergrenzen erwartet")
-            required.add("ja2_save_explosion_span_187")
-            table = counts["ja2_save_explosion_span_187"]
+            require(counts["ja2_save_explosion_span_187"]["aufrufe"] == 0, "Keine alte Blockpräfix-ABI im Normalpfad erwartet")
+            required.add("ja2_save_explosion_prefix_checked_187")
+            table = counts["ja2_save_explosion_prefix_checked_187"]
             require(table["aufrufe"] == attempts and table["status_abweichend"] == 0,
                     "Pro Ladung Explosionswarteschlange und laufende Explosionen innerhalb der Puffergrenzen erwartet")
-            required.add("ja2_save_garrison_links")
-            links = counts["ja2_save_garrison_links"]
+            require(counts["ja2_save_garrison_links"]["aufrufe"] == 0, "Keine alte Verweis-ABI im Normalpfad")
+            required.add("ja2_save_garrison_links_checked")
+            links = counts["ja2_save_garrison_links_checked"]
             require(links["aufrufe"] == 2 * attempts and links["status_abweichend"] == 0,
                     "Pro Ladung gültige Garnisonsverweise in Vorprüfung und Leser erwartet")
-            required.add("ja2_save_garrison_count")
-            rows = counts["ja2_save_garrison_count"]
-            require(rows["aufrufe"] == 2 * attempts and rows["status_abweichend"] == 0,
-                    "Pro Ladung gültige Garnisonszahl in Vorprüfung und Leser erwartet")
-            required.add("ja2_save_strategic_ai_span_187")
-            table = counts["ja2_save_strategic_ai_span_187"]
+            require(counts["ja2_save_garrison_count"]["aufrufe"] == 0, "Keine alte Zähl-ABI im Normalpfad")
+            required.add("ja2_save_garrison_count_checked")
+            rows = counts["ja2_save_garrison_count_checked"]
+            require(rows["aufrufe"] == attempts and rows["status_abweichend"] == 0,
+                    "Pro Ladung eine gültige Garnisonszahl im späteren Leser erwartet")
+            for legacy in ("ja2_save_strategic_ai_span_187", "ja2_save_strategic_ai_prefix_recheck_187"):
+                require(counts[legacy]["aufrufe"] == 0, "Keine alte KI-Umfangs-ABI oder Nachprüfung im Normalpfad erwartet")
+            required.add("ja2_save_strategic_ai_prefix_checked_187")
+            table = counts["ja2_save_strategic_ai_prefix_checked_187"]
             require(table["aufrufe"] == attempts and table["status_abweichend"] == 0,
-                    "Pro Ladung Kreaturen, Status und strategische KI innerhalb der Puffergrenzen erwartet")
+                    "Pro Ladung geschütztes Paar aus KI-Umfang und Garnisonszahl erwartet")
             required.add("ja2_save_cursor_source")
             cursor = counts["ja2_save_cursor_source"]
             require(cursor["aufrufe"] == attempts and cursor["status_abweichend"] == 0,
                     "Pro Ladung eine gültige Herkunft des Gegenstands am Mauszeiger erwartet")
-            required.add("ja2_save_cursor_span_187")
-            table = counts["ja2_save_cursor_span_187"]
+            require(counts["ja2_save_cursor_span_187"]["aufrufe"] == 0, "Keine alte Objektpräfix-ABI im Normalpfad erwartet")
+            required.add("ja2_save_cursor_prefix_checked_187")
+            table = counts["ja2_save_cursor_prefix_checked_187"]
             require(table["aufrufe"] == attempts and table["status_abweichend"] == 0,
                     "Pro Ladung Beobachtungsfelder, Gegenstand am Mauszeiger und Zivilistenzitate innerhalb der Puffergrenzen erwartet")
-            required.add("ja2_save_backup_span_187")
-            table = counts["ja2_save_backup_span_187"]
+            required.add("ja2_save_backup_prefix_checked_187")
+            table = counts["ja2_save_backup_prefix_checked_187"]
             require(table["aufrufe"] == attempts and table["status_abweichend"] == 0,
                     "Pro Ladung NPC-Sicherungen, Zwischenszenen und Zeitpläne innerhalb der Puffergrenzen erwartet")
-            required.add("ja2_save_order_bytes")
-            rows = counts["ja2_save_order_bytes"]
-            require(rows["aufrufe"] == 2 * attempts and rows["status_abweichend"] == 0,
-                    "Pro Ladung gültige Bestellgröße in Vorprüfung und Leser erwartet")
-            required.add("ja2_save_renewal_count")
-            rows = counts["ja2_save_renewal_count"]
-            require(rows["aufrufe"] == 2 * attempts and rows["status_abweichend"] == 0,
-                    "Pro Ladung gültige Vertragsanzahl in Vorprüfung und Leser erwartet")
-            required.add("ja2_save_delivery_span_187")
-            table = counts["ja2_save_delivery_span_187"]
+            require(counts["ja2_save_order_bytes"]["aufrufe"] == 0, "Keine Nachprüfung im regulären Leser erwartet")
+            required.add("ja2_save_order_bytes_checked")
+            rows = counts["ja2_save_order_bytes_checked"]
+            require(rows["aufrufe"] == attempts and rows["status_abweichend"] == 0,
+                    "Pro Ladung gültige Bestellgröße im Leser erwartet")
+            require(counts["ja2_save_renewal_count"]["aufrufe"] == 0, "Keine Nachprüfung im regulären Leser erwartet")
+            required.add("ja2_save_renewal_count_checked")
+            rows = counts["ja2_save_renewal_count_checked"]
+            require(rows["aufrufe"] == attempts and rows["status_abweichend"] == 0,
+                    "Pro Ladung gültige Vertragsanzahl im Leser erwartet")
+            require(counts["ja2_save_delivery_span_187"]["aufrufe"] == 0, "Keine alte Objektpräfix-ABI im Normalpfad erwartet")
+            required.add("ja2_save_delivery_prefix_checked_187")
+            table = counts["ja2_save_delivery_prefix_checked_187"]
             require(table["aufrufe"] == attempts and table["status_abweichend"] == 0,
                     "Pro Ladung Fahrzeuggruppen bis Bestellungen innerhalb der Puffergrenzen erwartet")
-            required.add("ja2_save_postal_span_187")
-            table = counts["ja2_save_postal_span_187"]
+            required.add("ja2_save_postal_prefix_checked_187")
+            table = counts["ja2_save_postal_prefix_checked_187"]
             require(table["aufrufe"] == attempts and table["status_abweichend"] == 0,
                     "Pro Ladung Postsendungen innerhalb der Puffergrenzen erwartet")
-            required.add("ja2_save_campaign_span_187")
-            table = counts["ja2_save_campaign_span_187"]
+            required.add("ja2_save_campaign_prefix_checked_187")
+            table = counts["ja2_save_campaign_prefix_checked_187"]
             require(table["aufrufe"] == attempts and table["status_abweichend"] == 0,
                     "Pro Ladung MERC bis Enzyklopädie innerhalb der Puffergrenzen erwartet")
-            required.add("ja2_save_history_span_187")
-            table = counts["ja2_save_history_span_187"]
+            require(counts["ja2_save_history_span_187"]["aufrufe"] == 0, "Keine alte Blockpräfix-ABI im Normalpfad erwartet")
+            required.add("ja2_save_history_prefix_checked_187")
+            table = counts["ja2_save_history_prefix_checked_187"]
             require(table["aufrufe"] == attempts and table["status_abweichend"] == 0,
                     "Pro Ladung Statistik bis PMC innerhalb der Puffergrenzen erwartet")
-            required.add("ja2_save_division_span_187")
-            table = counts["ja2_save_division_span_187"]
+            require(counts["ja2_save_division_span_187"]["aufrufe"] == 0, "Keine alte Blockpräfix-ABI im Normalpfad erwartet")
+            required.add("ja2_save_division_prefix_checked_187")
+            table = counts["ja2_save_division_prefix_checked_187"]
             require(table["aufrufe"] == attempts and table["status_abweichend"] == 0,
                     "Pro Ladung ASD-Hubschrauber innerhalb der Puffergrenzen erwartet")
-            required.add("ja2_save_militia_span_187")
-            table = counts["ja2_save_militia_span_187"]
+            require(counts["ja2_save_militia_span_187"]["aufrufe"] == 0, "Keine alte Blockpräfix-ABI im Normalpfad erwartet")
+            required.add("ja2_save_militia_prefix_checked_187")
+            table = counts["ja2_save_militia_prefix_checked_187"]
             require(table["aufrufe"] == attempts and table["status_abweichend"] == 0,
                     "Pro Ladung Miliz und Chroniken innerhalb der Puffergrenzen erwartet")
-            required.add("ja2_save_rebel_events_187")
-            table = counts["ja2_save_rebel_events_187"]
+            require(counts["ja2_save_rebel_events_187"]["aufrufe"] == 0, "Keine reguläre Rebel-Nachprüfung erwartet")
+            required.add("ja2_save_rebel_events_prefix_checked_187")
+            table = counts["ja2_save_rebel_events_prefix_checked_187"]
             require(table["aufrufe"] == attempts and table["status_abweichend"] == 0,
                     "Pro Ladung eine vollständige Prüfung der Missionsereignisse erwartet")
-            required.add("ja2_save_rebel_span_187")
-            table = counts["ja2_save_rebel_span_187"]
+            require(counts["ja2_save_rebel_span_187"]["aufrufe"] == 0, "Keine reguläre Rebel-Nachprüfung erwartet")
+            required.add("ja2_save_rebel_prefix_checked_187")
+            table = counts["ja2_save_rebel_prefix_checked_187"]
             require(table["aufrufe"] == attempts and table["status_abweichend"] == 0,
                     "Pro Ladung Rebel Command innerhalb der Puffergrenzen erwartet")
             paths = counts["ja2_save_soldier_path_count"]
@@ -846,23 +839,22 @@ def launch(run, games, side, name, extra):
             nested = counts["ja2_save_nested_minimum"]
             require(nested["aufrufe"] >= keys["aufrufe"] and nested["status_abweichend"] == 0,
                     "Fehlende oder falsche Mengenprüfung beim Laden der Inventare")
-            for profile_symbol, per_load in (("ja2_save_profile_prefix", 1), ("ja2_save_profile_span", 255),
+            for legacy in ("ja2_save_profile_prefix", "ja2_save_profile_span"):
+                require(counts[legacy]["aufrufe"] == 0, f"Unerwarteter Profil-Altaufruf: {legacy}")
+            for profile_symbol, per_load in (("ja2_save_profile_prefix_checked", 1), ("ja2_save_profile_span_checked", 255),
                                              ("ja2_save_profile_checksum_187", 255)):
                 required.add(profile_symbol)
                 require(counts[profile_symbol]["aufrufe"] == per_load * attempts and counts[profile_symbol]["status_abweichend"] == 0,
                         f"Unvollständige Profilvorprüfung beim Laden: {profile_symbol}")
-            required.add("ja2_save_laptop_span")
-            require(counts["ja2_save_laptop_span"]["aufrufe"] == attempts,
-                    "Erwartet eine Laptop-Umfangsprüfung je Ladung")
+            required.add(check_laptop_visits(counts, attempts))
             require(all(row["status_abweichend"] == 0 for key, row in counts.items()
                         if key.startswith("ja2_save_schedule_")), "Tagesplanfelder abweichend")
             require(counts["ja2_save_sector_encode"]["aufrufe"] == (0 if cold else attempts)
                     and counts["ja2_save_sector_decode"]["aufrufe"] == attempts,
                     "Anzahl unterirdischer Sektortabellen abweichend")
-            require(counts["ja2_save_schedule_count"]["aufrufe"] == (0 if cold else attempts)
-                    and counts["ja2_save_schedule_publication"]["aufrufe"] == attempts
-                    and counts["ja2_save_schedule_load"]["aufrufe"] == attempts,
-                    "Anzahl gespeicherter oder geladener Tagesplantabellen abweichend")
+            required.update(check_schedule_visits(counts, attempts))
+            require(counts["ja2_save_schedule_count"]["aufrufe"] == (0 if cold else attempts),
+                    "Anzahl gespeicherter Tagesplantabellen abweichend")
             require(all(row["status_abweichend"] == 0 for key, row in counts.items()
                         if key.startswith("ja2_save_patrol_")), "Patrouillenfelder abweichend")
             for suffix, total in (("slots", attempts if cold else attempts * 2), ("encode", 0 if cold else attempts * 30),
@@ -1381,8 +1373,9 @@ def report(info):
         if info["profil"] == "gesamt":
             adapters = info["adapter"][next(k for k in info["adapter"] if k.endswith("rust"))]
             count = len(set().union(*adapters.values()))
+            exports = len(complete_exports(set().union(*adapters.values())))
             lines += [f"Alle {len(SWITCHES)} Schalter in C++ aus und in Rust an. "
-                      f"{len(adapters)} verlinkte Produktionsobjekte verweisen auf {count} Rust-Funktionen.", ""]
+                      f"{len(adapters)} verlinkte Produktionsobjekte verweisen auf {count} Rust-Aufruferziele; {exports} vollständige Rust-Exporte.", ""]
             if "rust_aufrufe" not in info:
                 lines += ["Die Linkprüfung erfasst keine Laufzeitaufrufe.", ""]
         lines += [f"{len(info['laeufe'])} gleiche Zustandsfolgen vom Hauptmenü bis zur Karte. "

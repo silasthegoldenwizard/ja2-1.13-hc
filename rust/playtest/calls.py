@@ -4,6 +4,7 @@ import re
 import subprocess
 
 from parity_cache import CACHE, RUST, require
+from playtest.backends import complete_exports
 
 
 FIELD_WRITES = {"ja2_text_native_wide_to_utf16le": 0, "ja2_text_utf16le_to_native_wide": 1}
@@ -25,6 +26,7 @@ XML_FIELDS = {XML_TABLE: ("absender", "verlauf", "abgelehnt"),
               XML_RECORD: ("ereignisse", "hinweise", "archiv", "stimmen", "ereignisse_geloescht",
                            "hinweise_geloescht", "ereignis_zu_lang", "hinweis_zu_lang", "unerwartet")}
 ACTION_FIELDS = {
+    "ja2_save_scan": ("liste", "existenz"),
     "ja2_audio_slots": ("platz", "grenze", "ein", "aus"),
     "ja2_audio_emitter": ("anlage", "pause", "kachel", "start", "pruefung", "mischen"),
     "ja2_audio_gain": ("sprache", "effekte", "sprachpegel", "effektpegel"),
@@ -1425,6 +1427,26 @@ def status_test(name):
     if name == "ja2_save_message_plan":
         return ("!route_calls::matches(channel, priority, disabled, compressed, filter, build, color, "
                 "debug_color, dialogue_color, beta_color, test_color, observed)")
+    if name == "ja2_save_object_read":
+        return "!object_read.valid(observed)"
+    if name == "ja2_save_object_write":
+        return "!object_write.valid(observed)"
+    if name == "ja2_save_world_io":
+        return "!world_io.valid(observed)"
+    if name == "ja2_save_pool_write":
+        return "!pool_write.valid(observed)"
+    if name == "ja2_save_pool_read":
+        return "!pool_read.valid(observed)"
+    if name == "ja2_save_late_pool":
+        return "!late_pool.valid(observed)"
+    if name == "ja2_save_held_pool":
+        return "!held_pool.valid(observed)"
+    if name == "ja2_save_pool_capture":
+        return "!pool_capture.valid(observed)"
+    if name == "ja2_save_read_header":
+        return "!read_header.valid(observed)"
+    if name == "ja2_save_scan":
+        return "!scan.matches(observed)"
     if name == "ja2_save_message_display":
         return "!display.matches(observed)"
     if name == "ja2_save_message_age_line":
@@ -1478,7 +1500,7 @@ def status_test(name):
                 "|| observed.present != bool(flags & mask)")
     if name == "ja2_save_sector_visit":
         return "observed.total != uint8_t(previous + 1) || observed.activity != (previous == 3)"
-    if name == "ja2_save_schedule_load":
+    if name in ("ja2_save_schedule_load", "ja2_save_schedule_load_retry"):
         return "observed != uint32_t(count) + (hosed ? 256u : 0u)"
     if name == "ja2_save_schedule_publication":
         return "expected > 511 || staged != expected || observed != uint8_t(staged + 1)"
@@ -1699,9 +1721,20 @@ def status_test(name):
             "if (observed.bytes[i] != expected) return true; "
             "} return false; }()"
         )
+    if name == "ja2_save_pool_prefix_checked_187":
+        return ("observed.complement != ~observed.length || "
+                "(observed.length != 0 && (observed.length < 108 || observed.length > input.len))")
     if name == "ja2_save_pool_span_187":
         return ("!input.data || !classes.data || classes.len != 16001 || capacity <= 0 || "
                 "observed < 108 || observed > input.len")
+    if name == "ja2_save_pool_extent":
+        return (
+            "[&] { const uint64_t end = modern ? std::min(size, uint64_t(INT32_MAX)) : size; "
+            "const uint64_t width = modern ? 27 : legacy_width; "
+            "const bool expected = count > 0 && (!modern || size <= UINT32_MAX) && "
+            "width != 0 && position <= end && uint64_t(count) <= (end-position)/width; "
+            "return observed != uint8_t(expected); }()"
+        )
     if name == "ja2_save_pool_read_plan":
         return (
             "[&] { "
@@ -1739,20 +1772,39 @@ def status_test(name):
                 "if (item >= 32768) { grid = 65536-item; expected[2] = expected[3] = 0; } "
                 "std::memcpy(expected+28, &grid, 4); std::memcpy(expected+32, &dest, 4); "
                 "return std::memcmp(observed.bytes, expected, 40) != 0; }()")
+    if name.endswith("_confirm") and name[:-8] in REPAIR_INPUTS:
+        inputs = REPAIR_INPUTS[name[:-8]]
+        tests = [f"repairInputs[{i}] != {arg}" for i, arg in enumerate(inputs)]
+        if name == "ja2_save_merc_index_confirm":
+            tests.append("std::memcmp(&repairOffers, &offers, sizeof offers)")
+        return "observed != 1 || savedTables == 256 || repairAction != action || " + " || ".join(tests)
     if name == "ja2_save_merc_intro":
-        return "observed != (all == 1 && day >= 3 && !bookmarked && !sent)"
+        return "savedTables == 256 || observed != (all == 1 && day >= 3 && !bookmarked && !sent)"
     if name == "ja2_save_cancel_orders":
-        return "observed != (version <= 40)"
+        return "savedTables == 256 || observed != (version <= 40)"
     if name == "ja2_save_tixa_map":
-        return "observed != (version < 122 && !(sci_fi && crepitus))"
+        return "savedTables == 256 || observed != (version < 122 && !(sci_fi && crepitus))"
     if name == "ja2_save_merc_day":
-        return "observed != (version < 123 && last_index <= 6)"
+        return "savedTables == 256 || observed != (version < 123 && last_index <= 6)"
     if name == "ja2_save_merc_index":
         return ("[&] { int n = 0; for (const auto& row : offers.rows) "
                 "n += row[0] && (row[1] == 1 || row[2] == 1); "
-                "return observed != (day < 30 ? 255 : n ? n-1 : 0); }()")
+                "return savedTables == 256 || observed != (day < 30 ? 255 : n ? n-1 : 0); }()")
+    if name == "ja2_save_pool_step":
+        return ("poolInvalid || field > 3 || observed != "
+                "(field == 0 ? value == 187 : field == 1 ? value == 0 : value != 0)")
+    if name == "ja2_save_pool_step_confirm":
+        return "poolInvalid || observed != 1"
+    if name.removesuffix("_confirm") in ENTRY_INPUTS:
+        expected = {
+            "ja2_save_entry_alternate": "(alternate != 0)",
+            "ja2_save_entry_world": "(world_loaded != 0 || version < 50)",
+            "ja2_save_entry_sector": "(x != 0 && y != 0)",
+            "ja2_save_entry_heli": "(coordinate == -1)",
+        }.get(name, "1")
+        return f"entryPhase == 256 || observed != {expected}"
     if name == "ja2_save_restore_sector":
-        return "observed != (world_loaded != 0 || version < 50)"
+        return "savedTables == 256 || observed != (world_loaded != 0 || version < 50)"
     if name == "ja2_save_restore_light":
         return "observed != (level == 0)"
     if name == "ja2_save_end_load":
@@ -1778,26 +1830,34 @@ def status_test(name):
     if name == "ja2_save_raid_start":
         return "observed != (version < 178 ? 420 : 65535)"
     if name == "ja2_save_resume_plan":
-        return ("phase < 1 || phase > 4 || observed != (phase == 1 ? 0x030201ULL : "
+        return ("savedTables == 256 || (phase == 1 && value) || observed != (phase == 1 ? 0x030201ULL : "
                 "phase == 2 ? (value == 5 ? 0x07060504ULL : 0x0706ULL) : "
                 "phase == 3 ? (value ? 8ULL : 9ULL) : "
                 "(value & 0x40000 ? 0x0e0d0c0bULL : 0x0e0d0c0b0aULL))")
+    if name == "ja2_save_resume_plan_confirm":
+        return "savedTables == 256 || observed != 1 || resumeValue != value || resumePlan != candidate"
+    if name.endswith("_confirm") and name.removesuffix("_confirm") in REINFORCE_INPUTS:
+        return "savedTables == 256 || observed != 1"
     if name == "ja2_save_inventory_load":
-        return "observed != (!enabled ? 0 : !completed ? 1 : result ? 0 : 2)"
+        return "savedTables == 256 || observed != (!enabled ? 0 : !completed ? 1 : result ? 0 : 2)"
     if name == "ja2_save_reinforcement_bound":
-        return "observed != (pending ? spread + 1u : 0u)"
+        return "savedTables == 256 || observed != (pending ? spread + 1u : 0u)"
     if name == "ja2_save_reinforcement_turn":
-        return "observed != turn + minimum / 2u + draw"
+        return "savedTables == 256 || observed != turn + minimum / 2u + draw"
     if name == "ja2_save_player_control":
-        return "observed != (boxing ? 0 : 0x100000000ULL + (status & 0xffffffdfu))"
+        return "savedTables == 256 || observed != (boxing ? 0 : 0x100000000ULL + (status & 0xffffffdfu))"
     if name == "ja2_save_drop_disguise":
-        return "observed != ((flags & 44u) && (!new_traits || (status & 0x9000u)))"
+        return "savedTables == 256 || observed != ((flags & 44u) && (!new_traits || (status & 0x9000u)))"
+    if name == "ja2_save_final_action_confirm":
+        return "observed != 1 || savedTables == 256 || finalVersion != version || finalAction != action"
     if name == "ja2_save_final_action":
-        return ("step < 1 || step > 3 || observed != (step == 2 ? (version < 168 ? 90 : 0) : "
+        return ("savedTables == 256 || step < 1 || step > 3 || observed != (step == 2 ? (version < 168 ? 90 : 0) : "
                 "version >= (step == 1 ? 164u : 166u))")
+    if name == "ja2_save_campaign_block_confirm":
+        return "observed != 1 || savedTables == 256 || campaignVersion != version || campaignAction != action"
     if name == "ja2_save_campaign_block":
         return ("[&] { static constexpr unsigned first[]{113,113,114,124,126,127,128,130,148,150,157}; "
-                "return block < 1 || block > 11 || observed != (version >= first[block-1] && "
+                "return savedTables == 256 || block < 1 || block > 11 || observed != (version >= first[block-1] && "
                 "(block!=2 || version<180) && (block!=4 || version<144)); }()")
     if name == "ja2_save_leave_action":
         return ("field < 1 || field > 3 || observed != (field == 1 ? (value <= 1 ? value + 1 : 0) : "
@@ -1813,6 +1873,9 @@ def status_test(name):
                 "bool checked = section==2 || section==3 || section==4 || section==5 || section==8 || section==11 || section==12 || section==14; "
                 "return observed != (version < first[section-1] ? (section==17 ? 3 : 0) : "
                 "section==18 ? 4 : checked ? 2 : 1); }()")
+    if name == "ja2_save_mine_records_confirm":
+        return ("observed != 1 || savedTables == 256 || mineCount != count || "
+                "mineRecords != records || mineWidth != width || mineNext != next")
     if name == "ja2_save_mine_records":
         return ("table < 1 || table > 3 || observed.count != (count < 0 ? 0u : unsigned(count)) || "
                 "observed.bytes_per_record != (table == 1 ? 52 : table == 2 ? 4 : 8) || "
@@ -1850,54 +1913,127 @@ def status_test(name):
     if name == "ja2_save_restore_next":
         return ("phase != restorePhase || phase > 3 || success != 1 || (phase && size != restoreSize) || "
                 "(phase == 0 && restoredFiles + 1 != embeddedPrefixes) || "
-                "observed != (!phase && !size ? 3 : phase + 1)")
+                "observed != (!phase && !size ? 3u : phase + 1u)")
     if name == "ja2_save_file_next":
-        return ("file != (calls_ja2_save_file_next.load() - 1) % 5 + 1 || restored != 1 || buffer_failed || "
+        return ("pendingFile || file != (calls_ja2_save_file_next.load() - 1) % 5 + 1 || restored != 1 || buffer_failed || "
                 "restorePhase || restoredFiles != embeddedPrefixes || "
                 "observed != (file < 3 ? file + 1 : 6)")
+    if name == "ja2_save_file_next_confirm":
+        return ("!pendingFile || pendingFile != file || restored != 1 || buffer_failed || "
+                "candidate != pendingAction || observed != 1 || restorePhase || restoredFiles != embeddedPrefixes")
     if name == "ja2_save_embedded_step":
         return ("observed != (event == 0 ? unsigned(size != 0) : "
                 "event == 1 && transferred != 4 ? 0u : event == 1 || event == 2 ? (size ? 2u : 4u) : "
                 "transferred != size ? 0u : event == 3 ? 3u : event == 4 ? 4u : 0u)")
+    if name == "ja2_save_section_action_confirm":
+        return ("observed != 1 || savedTables == 256 || sectionVersion != version || "
+                "sectionAction != candidate")
+    if name in ("ja2_save_schedule_load_confirm", "ja2_save_schedule_publication_confirm",
+                "ja2_save_sector_file_confirm", "ja2_save_knowledge_bytes_confirm",
+                "ja2_save_npc_quotes_confirm", "ja2_save_npc_replacement_confirm",
+                "ja2_save_table_layout_confirm", "ja2_save_dealer_item_confirm", "ja2_save_dealer_status_count_confirm",
+                "ja2_save_general_layout_confirm", "ja2_save_general_restore_confirm",
+                "ja2_save_tactical_teams_confirm", "ja2_save_option_source_confirm", "ja2_save_load_preflight_confirm",
+                "ja2_save_load_failure_message_confirm"):
+        expected = status_test(name.removesuffix("_confirm")).replace("observed", "candidate")
+        return "observed != 1 || " + expected
+    if name in ("ja2_save_fixed_span_confirm", "ja2_save_event_span_confirm"):
+        expected = status_test(name.removesuffix("_confirm")).replace("observed", "candidate")
+        return "observed != 1 || !candidate || " + expected
+    if name in ("ja2_save_option_source_checked", "ja2_save_load_preflight_checked",
+                "ja2_save_load_failure_message_checked",
+                "ja2_save_fixed_span_checked", "ja2_save_event_span_checked",
+                "ja2_save_laptop_span_checked",
+                "ja2_save_embedded_step_checked", "ja2_save_restore_next_checked",
+                "ja2_save_soldier_slot_checked", "ja2_save_soldier_keys_checked",
+                "ja2_save_profile_count_checked", "ja2_save_profile_action_checked"):
+        expected = status_test(name.removesuffix("_checked")).replace("observed", "observed.value")
+        return "observed.value != observed.copy || observed.complement != ~observed.value || " + expected
     if name == "ja2_save_soldier_slot":
         return "observed != (!active ? 0u : version < 83 ? 15u : version < 94 ? 13u : version < 99 ? 9u : 1u)"
     if name == "ja2_save_soldier_keys":
         return "observed != (!present ? 0u : version < 153 ? 64u : 255u)"
+    if name == "ja2_save_soldier_checked_prefix_187":
+        return ("soldierPreviousPending || !input.data || !classes.data || classes.len != 16001 || "
+                "observed.complement != ~observed.length || observed.length < 1284 || observed.length > input.len || "
+                "observed.checks_complement != ~observed.checks || (observed.checks >> 32) || "
+                "(observed.checks & 65535) > 1284 || "
+                "((observed.checks >> 16) & 65535) != (observed.checks & 65535)")
+    if name in {"ja2_save_soldier_prefix_187", "ja2_save_soldier_body_prefix_187"}:
+        return ("!input.data || !classes.data || classes.len != 16001 || "
+                "observed.complement != ~observed.length || !observed.length || observed.length > input.len")
     if name == "ja2_save_soldier_body_187":
         return ("!input.data || !classes.data || classes.len != 16001 || "
                 "observed < 5023 || observed > input.len")
     if name == "ja2_save_soldier_target_187":
         return "raw >= 1284 || observed != raw"
+    if name == "ja2_save_soldier_target_187_checked":
+        return ("observed.slot != raw || observed.slot >= 1284 || observed.copy != observed.slot || "
+                "observed.complement != uint16_t(~observed.slot)")
     if name == "ja2_save_soldier_span_187":
         return ("!input.data || !lbe_classes.data || lbe_classes.len != 16001 || "
                 "observed < 1284 || observed > input.len")
     if name == "ja2_save_file_mail_span_187":
         return "!input.data || observed < 16 || observed > input.len"
+    if name == "ja2_save_file_mail_prefix_checked_187":
+        return "observed.complement != ~observed.length || !input.data || observed.length < 16 || observed.length > input.len"
     if name == "ja2_save_strategic_span_187":
         return "!input.data || observed < 61717 || observed > input.len"
+    if name == "ja2_save_strategic_prefix_checked_187":
+        return "observed.complement != ~observed.length || !input.data || observed.length < 61717 || observed.length > input.len"
+    # Game success requires the preceding complete strategy. Isolated parser
+    # success at smaller offsets remains valid, but is not a regular load status.
+    if name == "ja2_save_map_knowledge_prefix_checked_187":
+        return "observed.complement != ~observed.length || !input.data || maps < 61717 || maps > input.len || observed.length < 4993117 || observed.length > input.len - maps"
     if name == "ja2_save_map_knowledge_span_187":
         return "!input.data || maps < 61717 || maps > input.len || observed < 4993117 || observed > input.len - maps"
     if name == "ja2_save_dialogue_span_187":
         return "!input.data || observed < 4374 || observed > input.len"
+    if name == "ja2_save_dialogue_prefix_checked_187":
+        return "observed.complement != ~observed.length || !input.data || observed.length < 4374 || observed.length > input.len"
     if name == "ja2_save_dealer_span_187":
         return "!input.data || !classes.data || classes.len != 16001 || observed < 3841604 || observed > input.len"
+    if name == "ja2_save_dealer_prefix_checked_187":
+        return "observed.complement != ~observed.length || !input.data || !classes.data || classes.len != 16001 || observed.length < 3841604 || observed.length > input.len"
     if name == "ja2_save_general_span_187":
         return "!input.data || observed < 4182 || observed > input.len"
+    if name == "ja2_save_general_prefix_checked_187":
+        return "observed.complement != ~observed.length || !input.data || observed.length < 4182 || observed.length > input.len"
     if name == "ja2_save_physics_step":
         return "savedTables != 13 || count > 50 || ready > count || observed != (ready == count ? 50 : ready)"
     if name == "ja2_save_flight_span_187":
         return "!input.data || !classes.data || classes.len != 16001 || observed < 8 || observed > input.len"
+    if name == "ja2_save_flight_prefix_checked_187":
+        return "observed.complement != ~observed.length || !input.data || !classes.data || classes.len != 16001 || observed.length < 8 || observed.length > input.len"
     if name == "ja2_save_turn_span_187":
         return "!input.data || observed != 2726 || observed > input.len"
+    if name == "ja2_save_turn_prefix_checked_187":
+        return "observed.complement != ~observed.length || !input.data || observed.length != 2726 || observed.length > input.len"
     if name == "ja2_save_explosion_span_187":
         return "!input.data || observed < 488 || observed > 4488 || (observed - 488) % 40 != 0 || observed > input.len"
+    if name == "ja2_save_explosion_prefix_checked_187":
+        return "observed.complement != ~observed.length || !input.data || observed.length < 488 || observed.length > 4488 || (observed.length - 488) % 40 != 0 || observed.length > input.len"
     if name == "ja2_save_garrison_links":
         return ("!links.data || links.len != 256 || !count || count > 256 || repair_n7 > 1 || observed != 256 || "
                 "(calls_ja2_save_garrison_links.load() % 2 ? savedTables != 0 || repair_n7 : savedTables != 19)")
     if name == "ja2_save_garrison_count":
         return ("saved < 0 || patrols < 0 || patrols > 50 || definitions > 60 || !observed || "
                 "observed != ((saved > initial ? saved : initial) > 256 ? 256 : (saved > initial ? saved : initial)) || "
-                "(calls_ja2_save_garrison_count.load() % 2 ? savedTables != 0 : savedTables != 19)")
+                "savedTables != 19")
+    if name == "ja2_save_garrison_links_checked":
+        return ("observed.complement != uint16_t(~observed.value) || !links.data || links.len != 256 || !count || count > 256 || repair_n7 > 1 || observed.value != 256 || "
+                "(calls_ja2_save_garrison_links_checked.load() % 2 ? savedTables != 0 || repair_n7 : savedTables != 19)")
+    if name == "ja2_save_garrison_count_checked":
+        return ("observed.complement != uint16_t(~observed.value) || saved < 0 || patrols < 0 || patrols > 50 || definitions > 60 || !observed.value || "
+                "observed.value != ((saved > initial ? saved : initial) > 256 ? 256 : (saved > initial ? saved : initial)) || "
+                "savedTables != 19")
+    if name in ("ja2_save_strategic_ai_prefix_checked_187", "ja2_save_strategic_ai_prefix_recheck_187"):
+        return ("savedTables != 0 || !input.data || definitions > 60 || "
+                "observed.length_complement != ~observed.length || "
+                "observed.garrison_count_complement != uint16_t(~observed.garrison_count) || "
+                "!observed.garrison_count || observed.garrison_count > 256 || "
+                "observed.length < 22069u + observed.garrison_count || "
+                "observed.length > 22119u + observed.garrison_count || observed.length > input.len")
     if name == "ja2_save_strategic_ai_span_187":
         return "!input.data || definitions > 60 || observed < 22070 || observed > 22375 || observed > input.len"
     if name == "ja2_save_cursor_source":
@@ -1905,26 +2041,54 @@ def status_test(name):
                 "!item || !number || observed != slot) : observed != 256)")
     if name == "ja2_save_cursor_span_187":
         return "!input.data || !classes.data || classes.len != 16001 || observed < 23437 || observed > input.len"
+    if name == "ja2_save_cursor_prefix_checked_187":
+        return "observed.complement != ~observed.length || !input.data || !classes.data || classes.len != 16001 || observed.length < 23437 || observed.length > input.len"
+    if name == "ja2_save_backup_prefix_checked_187":
+        return "observed.complement != ~observed.length || !input.data || observed.length % 8 || observed.length < (retry ? 16776u : 392u) || observed.length > (retry ? 543096u : 526712u) || observed.length > input.len"
     if name == "ja2_save_backup_span_187":
         return "!input.data || observed % 8 || observed < (retry ? 16776u : 392u) || observed > (retry ? 543096u : 526712u) || observed > input.len"
+    if name == "ja2_save_order_bytes_checked":
+        return ("observed.complement != ~observed.value || count < 0 || size_t(count) > SIZE_MAX / 824 || "
+                "observed.value != size_t(count) * 824 || savedTables != 33")
+    if name == "ja2_save_renewal_count_checked":
+        return ("observed.complement != uint16_t(~observed.value) || slots > capacity || active > slots || "
+                "observed.value != active || savedTables != 30")
     if name == "ja2_save_order_bytes":
         return ("count < 0 || size_t(count) > SIZE_MAX / 824 || observed != size_t(count) * 824 || "
-                "(calls_ja2_save_order_bytes.load() % 2 ? savedTables != 0 : savedTables != 33)")
+                "savedTables != 33")
     if name == "ja2_save_renewal_count":
         return ("slots > capacity || active > slots || observed != active || "
-                "(calls_ja2_save_renewal_count.load() % 2 ? savedTables != 0 : savedTables != 30)")
+                "savedTables != 30")
     if name == "ja2_save_delivery_span_187":
         return "!input.data || !classes.data || classes.len != 16001 || slots > capacity || observed < 1315u + 4u * slots || observed > input.len"
+    if name == "ja2_save_delivery_prefix_checked_187":
+        return "observed.complement != ~observed.length || !input.data || !classes.data || classes.len != 16001 || slots > capacity || observed.length < 1315u + 4u * slots || observed.length > input.len"
+    if name == "ja2_save_postal_prefix_checked_187":
+        return "observed.complement != ~observed.length || !input.data || !tables.data || tables.len != 9216 || observed.length < 12 || observed.length % 4 != 0 || observed.length > input.len"
     if name == "ja2_save_postal_span_187":
         return "!input.data || !tables.data || tables.len != 9216 || observed < 12 || observed % 4 != 0 || observed > input.len"
+    # Count successful game transitions, not parser correctness: a correct
+    # rejection of a short view must not count as a successful load.
+    if name == "ja2_save_campaign_prefix_checked_187":
+        return "observed.complement != ~observed.length || briefing > 1 || observed.length != (briefing ? 99696u : 75216u) || observed.length > remaining"
     if name == "ja2_save_campaign_span_187":
         return "briefing > 1 || observed != (briefing ? 99696u : 75216u) || observed > remaining"
     if name == "ja2_save_history_span_187":
         return "!input.data || observed < 528 || observed % 4 != 0 || observed > input.len"
+    if name == "ja2_save_history_prefix_checked_187":
+        return "observed.complement != ~observed.length || !input.data || observed.length < 528 || observed.length % 4 != 0 || observed.length > input.len"
     if name == "ja2_save_division_span_187":
         return "!input.data || observed < 56 || (observed - 56) % 12 != 0 || observed > 393272 || observed > input.len"
+    if name == "ja2_save_division_prefix_checked_187":
+        return "observed.complement != ~observed.length || !input.data || observed.length < 56 || (observed.length - 56) % 12 != 0 || observed.length > 393272 || observed.length > input.len"
     if name == "ja2_save_militia_span_187":
         return "!input.data || observed < 4 || (observed - 4) % 8 != 0 || observed > input.len"
+    if name == "ja2_save_militia_prefix_checked_187":
+        return "observed.complement != ~observed.length || !input.data || observed.length < 4 || (observed.length - 4) % 8 != 0 || observed.length > input.len"
+    if name == "ja2_save_rebel_events_prefix_checked_187":
+        return "observed.complement != ~observed.length || !input.data || observed.length != input.len || observed.length < 4 || (observed.length - 4) % 32 != 0"
+    if name == "ja2_save_rebel_prefix_checked_187":
+        return "observed.complement != ~observed.length || !input.data || observed.length != 1996 || observed.length > input.len"
     if name == "ja2_save_rebel_events_187":
         return "!input.data || observed != input.len || observed < 4 || (observed - 4) % 32 != 0"
     if name == "ja2_save_rebel_span_187":
@@ -1949,6 +2113,11 @@ def status_test(name):
     if name == "ja2_save_profile_checksum_187":
         return ("!input.data || input.len < 7429 || (input.len - 7429) % 12 || "
                 "[&] { uint32_t saved; std::memcpy(&saved, input.data + 900, 4); return observed != saved; }()")
+    if name == "ja2_save_profile_prefix_checked":
+        return "observed.copy != observed.value || observed.complement != ~observed.value || version != 187 || observed.value != 924"
+    if name == "ja2_save_profile_span_checked":
+        return ("observed.copy != observed.value || observed.complement != ~observed.value || version != 187 || count < 0 || available < 7429 || "
+                "size_t(count) > (available - 7429) / 12 || observed.value != 7429 + size_t(count) * 12")
     if name == "ja2_save_profile_prefix":
         return "version != 187 || observed != 924"
     if name == "ja2_save_profile_span":
@@ -2241,15 +2410,148 @@ def declarations(text):
         yield name, (result, params, ", ".join(args))
 
 
-def resume_steps(test_version):
+ENTRY_INPUTS = {
+    "ja2_save_entry_alternate": ("alternate",),
+    "ja2_save_entry_world": ("version", "world_loaded"),
+    "ja2_save_entry_sector": ("x", "y"),
+    "ja2_save_entry_heli": ("coordinate",),
+}
+
+
+def entry_steps(name):
+    plan = name.removesuffix("_confirm")
+    if plan not in ENTRY_INPUTS:
+        return []
+    kind = list(ENTRY_INPUTS).index(plan) + 1
+    inputs = [f"uint32_t({arg})" for arg in ENTRY_INPUTS[plan]]
+    if name == plan:
+        return [f"    if (entryPending || entryPhase != {kind}) entryPhase = 256;",
+                f"    entryPending = {kind}; entryCandidate = observed;",
+                *(f"    entryInputs[{i}] = {arg};" for i, arg in enumerate(inputs))]
+    changed = " || ".join(f"entryInputs[{i}] != {arg}" for i, arg in enumerate(inputs))
+    # A screen consumes X, then Y, then Z, ending at the first sentinel.
+    next_phase = ("2", "candidate ? 3 : 4", "1", "candidate || entryAxes == 3 ? 1 : 4")[kind - 1]
+    return [f"    if (entryPending != {kind} || entryCandidate != candidate || {changed}) entryPhase = 256;",
+            "    entryPending = 0;",
+            *(["    entryAxes = 0;"] if kind == 2 else []),
+            *(["    ++entryAxes;"] if kind == 4 else []),
+            f"    if (entryPhase != 256) entryPhase = {next_phase};"]
+
+
+REINFORCE_INPUTS = {
+    "ja2_save_inventory_load": ("enabled", "completed", "result"),
+    "ja2_save_reinforcement_bound": ("pending", "spread"),
+    "ja2_save_reinforcement_turn": ("turn", "minimum", "draw"),
+    "ja2_save_player_control": ("boxing", "status"),
+    "ja2_save_drop_disguise": ("status", "flags", "new_traits"),
+}
+
+
+def reinforce_steps(name):
+    plan = name.removesuffix("_confirm")
+    if plan not in REINFORCE_INPUTS:
+        return []
+    kind = list(REINFORCE_INPUTS).index(plan) + 1
+    inputs = [f"uint64_t({arg})" for arg in REINFORCE_INPUTS[plan]]
+    if name == plan:
+        return ["    if (reinforcePending) savedTables = 256;",
+                f"    reinforcePending = {kind}; reinforceCandidate = observed;",
+                *(f"    reinforceInputs[{i}] = {arg};" for i, arg in enumerate(inputs))]
+    changed = " || ".join(f"reinforceInputs[{i}] != {arg}" for i, arg in enumerate(inputs))
+    return [f"    if (reinforcePending != {kind} || reinforceCandidate != candidate || {changed}) savedTables = 256;",
+            "    reinforcePending = 0;",
+            # 73: awaiting IPQ, 74: continue, 69: rejected. Only the matching
+            # draw may finish a pending enemy (75) or militia (76) check.
+            *(["    ++inventoryCalls;",
+               "    savedTables = !completed && savedTables == 68 && !result ? (enabled ? 73 : 74) :",
+               "                  completed && enabled && savedTables == 73 ? (result ? 74 : 69) : 256;"]
+              if plan == "ja2_save_inventory_load" else []),
+            *(["    savedTables = savedTables == 74 ? (pending ? 75 : 70) :",
+               "                  savedTables == 70 ? (pending ? 76 : 71) : 256;"]
+              if plan == "ja2_save_reinforcement_bound" else []),
+            *(["    savedTables = savedTables == 75 ? 70 : savedTables == 76 ? 71 : 256;"]
+              if plan == "ja2_save_reinforcement_turn" else []),
+            *(["    savedTables = savedTables == 71 ? 72 : 256;"]
+              if plan == "ja2_save_player_control" else []),
+            *(["    savedTables = savedTables == 72 ? 71 : 256;"]
+              if plan == "ja2_save_drop_disguise" else []),
+            ]
+
+
+def resume_steps(name, test_version):
+    if name not in ("ja2_save_resume_plan", "ja2_save_resume_plan_confirm"):
+        return []
     # The observer's next table stays 68 even when the cheat phase is compiled out.
     phases = (1, 2, 4) if test_version else (1, 2, 3, 4)
-    tests = [f"savedTables == {64 + index} && phase == {phase} ? {64 + phase} : "
-             for index, phase in enumerate(phases)]
-    return ["    savedTables = " + "".join(tests) + "256;"]
+    confirm = name.endswith("_confirm")
+    lines = [] if confirm else ["    resumeValue = value; resumePlan = observed;"]
+    tests = []
+    for index, phase in enumerate(phases):
+        pending = 190 + phase
+        start, end = (pending, 64 + phase) if confirm else (64 + index, pending)
+        tests.append(f"savedTables == {start} && phase == {phase} ? {end} : ")
+    return lines + ["    savedTables = " + "".join(tests) + "256;"]
+
+
+POSTLOAD_INPUTS = {
+    "ja2_save_merc_intro": ("all", "day", "bookmarked", "sent"),
+    "ja2_save_cancel_orders": ("version",),
+    "ja2_save_tixa_map": ("version", "sci_fi", "crepitus"),
+    "ja2_save_merc_day": ("version", "last_index"),
+    "ja2_save_merc_index": ("day",),
+}
+
+
+WORLD_INPUTS = {
+    "ja2_save_restore_sector": ("version", "world_loaded"),
+    "ja2_save_restore_light": ("static_cast<unsigned>(level)",),
+    "ja2_save_end_load": ("flags",),
+    "ja2_save_restore_lock": ("attack_count",),
+    "ja2_save_restore_visibility": ("flags",),
+    "ja2_save_pending_teams": ("flags",),
+}
+PILOT_INPUTS = {
+    "ja2_save_relocate_pilot": ("version", "set_up"),
+    "ja2_save_pilot_location": ("draw",),
+    "ja2_save_legacy_mercs": ("version", "site_went_down"),
+    "ja2_save_refuel_sites": ("version",),
+    "ja2_save_speck_payments": ("version",),
+    "ja2_save_raid_start": ("version",),
+}
+REPAIR_INPUTS = POSTLOAD_INPUTS | WORLD_INPUTS | PILOT_INPUTS
+
+
+def postload_steps(name):
+    plan = name.removesuffix("_confirm")
+    if plan not in REPAIR_INPUTS:
+        return []
+    if plan in PILOT_INPUTS:
+        # A confirmed relocation requires a draw before the MERC decision.
+        step = (59, 185, 60, 61, 62, 63)[list(PILOT_INPUTS).index(plan)]
+    elif plan in WORLD_INPUTS:
+        step = 53 + list(WORLD_INPUTS).index(plan)
+    else:
+        step = 49 + list(POSTLOAD_INPUTS).index(plan)
+    pending = step + 120
+    if name != plan:
+        # Legacy index repair is optional after the day decision.
+        done = 53 if plan == "ja2_save_merc_index" else step + 1
+        if plan == "ja2_save_relocate_pilot":
+            done = "(action ? 185 : 60)"
+        elif plan == "ja2_save_pilot_location":
+            done = 60
+        return [f"    savedTables = savedTables == {pending} ? {done} : 256;"]
+    lines = [f"    repairInputs[{i}] = {arg};" for i, arg in enumerate(REPAIR_INPUTS[plan])]
+    if plan == "ja2_save_merc_index":
+        lines.append("    repairOffers = offers;")
+    return lines + ["    repairAction = observed;",
+                    f"    savedTables = savedTables == {step} ? {pending} : 256;"]
 
 
 def source(headers, names, *, subset=False, imp_page=False, test_version=False):
+    slot_call, keys_call = soldier_calls(names)
+    _, action_call = profile_calls(names)
+    embedded_call, restore_call = embedded_calls(names)
     lines = ["#include <algorithm>", "#include <atomic>", "#include <cstdio>", "#include <cstring>", "#include <type_traits>"]
     prototypes = {}
     for header in sorted(headers):
@@ -2397,6 +2699,27 @@ def source(headers, names, *, subset=False, imp_page=False, test_version=False):
         lines.append('#include "message_calls.h"')
     if "ja2_save_message_decode" in names:
         lines.append("static std::atomic<unsigned long long> messageTimes{0}, messagePadding{0};")
+    if "ja2_save_object_read" in names:
+        lines += ['#include "object_read_calls.h"']
+    if "ja2_save_object_write" in names:
+        lines += ['#include "object_write_calls.h"']
+    if "ja2_save_world_io" in names:
+        lines += ['#include "world_io_calls.h"']
+    if "ja2_save_pool_write" in names:
+        lines += ['#include "pool_write_calls.h"']
+    if "ja2_save_pool_read" in names:
+        lines += ['#include "pool_read_calls.h"']
+    if "ja2_save_late_pool" in names:
+        lines += ['#include "late_pool_calls.h"']
+    if "ja2_save_held_pool" in names:
+        lines += ['#include "held_pool_calls.h"']
+    if "ja2_save_pool_capture" in names:
+        lines += ['#include "pool_capture_calls.h"']
+    if "ja2_save_read_header" in names:
+        lines += ['#include "read_header_calls.h"',
+                  'static std::atomic<unsigned long long> headerValidations{0}, headerSuccesses{0};']
+    if "ja2_save_scan" in names:
+        lines.append('#include "scan_calls.h"')
     if "ja2_save_message_display" in names:
         lines += ['#include "display_calls.h"', "static std::atomic<unsigned long long> displayRows{0};"]
     if "ja2_save_message_plan" in names:
@@ -2407,16 +2730,32 @@ def source(headers, names, *, subset=False, imp_page=False, test_version=False):
         lines.append("static std::atomic<unsigned long long> wrapModes[3]{};")
     if "ja2_audio_button" in names:
         lines.append('#include "button_audio_calls.h"')
-    lines.append("thread_local unsigned inventoryCalls{};")
+    if "ja2_save_pool_step" in names or "ja2_save_pool_step_confirm" in names:
+        lines += ["thread_local unsigned poolField{}, poolValue{}, poolCandidate{};",
+                  "thread_local bool poolPending{}, poolInvalid{};",
+                  "static std::atomic<unsigned long long> poolStarts{}, poolSelections{};"]
+    lines.append("thread_local unsigned entryPhase{1}, entryPending{}, entryCandidate{}, entryInputs[2]{}, entryAxes{};")
+    lines.append("thread_local unsigned inventoryCalls{}, reinforcePending{};")
+    lines.append("thread_local unsigned long long reinforceInputs[3]{}, reinforceCandidate{};")
     # Per current active slot: inventory, its children, the path and finally keys.
     # A missing or duplicate inventory must survive all later slots and objects.
+    lines.append("static std::atomic<unsigned long long> earlySoldierTargets{}, earlySoldierBodies{}, pendingSoldierTargets{}, pendingSoldierBodies{};")
     lines.append("thread_local unsigned soldierStep{}; // 0 idle, 1 inventory, 2 children, 3 invalid, 4 path")
     lines.append("thread_local uint32_t profileSteps{};")
     lines.append("thread_local uint32_t soldierNodes{};")
     lines.append("thread_local unsigned long long utf16Writes[2]{};")
     lines.append("thread_local uint32_t restorePhase{}, restoreSize{};")
+    lines.append("thread_local uint8_t pendingFile{}, pendingAction{};")
     lines.append("thread_local unsigned long long restoredFiles{};")
     lines.append("thread_local unsigned long long soldierSlots{}, embeddedPrefixes{}, mailLists{}, mapFiles{}, knowledgeFields{}, npcLists{}, savedTables{};")
+    lines.append("thread_local unsigned sectionVersion{}, sectionAction{};")
+    lines.append("thread_local unsigned campaignVersion{}, campaignAction{};")
+    lines.append("thread_local unsigned repairInputs[4]{}, repairAction{};")
+    lines.append("thread_local unsigned long long resumeValue{}, resumePlan{};")
+    if "ja2_save_merc_index" in names or "ja2_save_merc_index_confirm" in names:
+        lines.append("thread_local Ja2MercOffers repairOffers{};")
+    lines.append("thread_local unsigned finalVersion{}, finalAction{};")
+    lines.append("thread_local int32_t mineCount{}; thread_local unsigned mineRecords{}, mineWidth{}, mineNext{};")
     if {"ja2_text_xml_faces", "ja2_text_xml_archive"} & names:
         lines.append('#include "xml_post_calls.h"')
     if {XML_LANGUAGE, XML_LOCALE} & names:
@@ -2458,6 +2797,46 @@ def source(headers, names, *, subset=False, imp_page=False, test_version=False):
         if sweeping:
             require(args == "depth, dispatch, host", "Unerwartete Aufrufe zur Schaltflächenfreigabe")
             args = "depth, dispatch, sweep.host()"
+        object_read = name == "ja2_save_object_read"
+        if object_read:
+            require(args == "host, kind", "Unerwartete Objektleser-Schnittstelle")
+            args = "object_read.host(), kind"
+        object_write = name == "ja2_save_object_write"
+        if object_write:
+            require(args == "host, kind, map", "Unerwartete Objektwriter-Schnittstelle")
+            args = "object_write.host(), kind, map"
+        world_io = name == "ja2_save_world_io"
+        if world_io:
+            require(args == "host, source", "Unerwartete Welt-I/O-Schnittstelle")
+            args = "world_io.host(), source"
+        writing_pool = name == "ja2_save_pool_write"
+        if writing_pool:
+            require(args == "host", "Unerwartete Pool-Schreibschnittstelle")
+            args = "pool_write.host()"
+        reading_pool = name == "ja2_save_pool_read"
+        if reading_pool:
+            require(args == "host", "Unerwartete Pool-Leseschnittstelle")
+            args = "pool_read.host()"
+        late_pool = name == "ja2_save_late_pool"
+        if late_pool:
+            require(args == "host", "Unerwartete späte Pool-Schnittstelle")
+            args = "late_pool.host()"
+        holding_pool = name == "ja2_save_held_pool"
+        if holding_pool:
+            require(args == "selected, version, empty, host", "Unerwartete Held-Schnittstelle")
+            args = "selected, version, empty, held_pool.host()"
+        capturing_pool = name == "ja2_save_pool_capture"
+        if capturing_pool:
+            require(args == "slot, host", "Unerwartete Pool-Aufnahmeschnittstelle")
+            args = "slot, pool_capture.host()"
+        reading_header = name == "ja2_save_read_header"
+        if reading_header:
+            require(args == "size, host", "Unerwartete Kopfleseschnittstelle")
+            args = "size, read_header.host()"
+        scanning = name == "ja2_save_scan"
+        if scanning:
+            require(args == "mode, start, rows, host", "Unerwartete Suchschnittstelle")
+            args = "mode, start, rows, scan.host()"
         displaying = name == "ja2_save_message_display"
         if displaying:
             require(args == "width, height, interface_width, wide, host", "Unerwartete Meldungsanzeige")
@@ -2483,6 +2862,16 @@ def source(headers, names, *, subset=False, imp_page=False, test_version=False):
             *(["    parts_calls::Trace parts(input, context, visit);"] if resource else []),
             *(["    canvas_calls::Trace canvas(context, visit);"] if drawing else []),
             *(["    sweep_calls::Trace sweep(depth, dispatch, host);"] if sweeping else []),
+            *(["    object_read_calls::Trace object_read(host, kind);"] if object_read else []),
+            *(["    object_write_calls::Trace object_write(host, kind, map);"] if object_write else []),
+            *(["    world_io_calls::Trace world_io(host, source);"] if world_io else []),
+            *(["    pool_write_calls::Trace pool_write(host);"] if writing_pool else []),
+            *(["    pool_read_calls::Trace pool_read(host);"] if reading_pool else []),
+            *(["    late_pool_calls::Trace late_pool(host);"] if late_pool else []),
+            *(["    held_pool_calls::Trace held_pool(selected, version, empty, host);"] if holding_pool else []),
+            *(["    pool_capture_calls::Trace pool_capture(slot, host);"] if capturing_pool else []),
+            *(["    read_header_calls::Trace read_header(size, host);"] if reading_header else []),
+            *(["    scan_calls::Trace scan(mode, start, rows, host);"] if scanning else []),
             *(["    display_calls::Trace display(width, height, interface_width, wide, host);"] if displaying else []),
             *(["    paint_calls::Trace paint(host);"] if painting else []),
             *(["    const key_calls::Before before(state, keys, num, down);"] if name == "ja2_input_key" else []),
@@ -2493,69 +2882,54 @@ def source(headers, names, *, subset=False, imp_page=False, test_version=False):
             *(["    const voice_check::History history_before(*state, operation, id, outcome);"]
               if name == "ja2_audio_history" else []),
             f"    auto observed = __real_{name}({args});",
+            *(["    const bool soldierPreviousPending = pendingSoldierTargets.load() || pendingSoldierBodies.load();",
+               "    pendingSoldierTargets.store(observed.checks & 65535);",
+               "    pendingSoldierBodies.store((observed.checks >> 16) & 65535);",
+               "    earlySoldierTargets.fetch_add(observed.checks & 65535);",
+               "    earlySoldierBodies.fetch_add((observed.checks >> 16) & 65535);"]
+              if name == "ja2_save_soldier_checked_prefix_187" else []),
             *(["    savedTables = savedTables == 2 ? 3 : 256;"]
               if name == "ja2_save_dealer_status_count" else []),
             *(["    savedTables = savedTables == 3 ? 4 : 256;"]
               if name == "ja2_save_general_layout" else []),
             *(["    savedTables = savedTables == 4 ? 5 : 256;"]
               if name == "ja2_save_general_restore" else []),
-            *(["    savedTables = table + 4u == savedTables ? savedTables + 1 : 256;"]
+            *(["    mineCount = count; mineRecords = observed.count;",
+               "    mineWidth = observed.bytes_per_record; mineNext = observed.next_table;",
+               "    savedTables = table + 4u == savedTables ? 120u + table : 256;"]
               if name == "ja2_save_mine_records" else []),
+            *(["    savedTables = table >= 1 && table <= 3 && 120u + table == savedTables ? table + 5u : 256;"]
+              if name == "ja2_save_mine_records_confirm" else []),
             *(["    savedTables = step + 26u == savedTables ? savedTables + 1 : 256;"]
               if name == "ja2_save_delivery_action" else []),
-            *(["    savedTables = block + 34u == savedTables ? savedTables + 1 : 256;"]
+            *(["    campaignVersion = version; campaignAction = observed;",
+               "    savedTables = block >= 1 && block <= 11 && block + 34u == savedTables ? 140u + block : 256;"]
               if name == "ja2_save_campaign_block" else []),
-            *(["    savedTables = step + 45u == savedTables ? savedTables + 1 : 256;"]
+            *(["    savedTables = block >= 1 && block <= 11 && 140u + block == savedTables ? block + 35u : 256;"]
+              if name == "ja2_save_campaign_block_confirm" else []),
+            *(["    finalVersion = version; finalAction = observed;",
+               "    savedTables = step >= 1 && step <= 3 && step + 45u == savedTables ? 160u + step : 256;"]
               if name == "ja2_save_final_action" else []),
-            *(["    savedTables = savedTables == 49 ? savedTables + 1 : 256;"]
-              if name == "ja2_save_merc_intro" else []),
-            *(["    savedTables = savedTables == 50 ? savedTables + 1 : 256;"]
-              if name == "ja2_save_cancel_orders" else []),
-            *(["    savedTables = savedTables == 51 ? savedTables + 1 : 256;"]
-              if name == "ja2_save_tixa_map" else []),
-            *(["    savedTables = savedTables == 52 ? savedTables + 1 : 256;"]
-              if name == "ja2_save_merc_day" else []),
-            *(["    savedTables = savedTables == 53 ? savedTables + 1 : 256;"]
-              if name == "ja2_save_restore_sector" else []),
-            *(["    savedTables = savedTables == 54 ? savedTables + 1 : 256;"]
-              if name == "ja2_save_restore_light" else []),
-            *(["    savedTables = savedTables == 55 ? savedTables + 1 : 256;"]
-              if name == "ja2_save_end_load" else []),
-            *(["    savedTables = savedTables == 56 ? savedTables + 1 : 256;"]
-              if name == "ja2_save_restore_lock" else []),
-            *(["    savedTables = savedTables == 57 ? savedTables + 1 : 256;"]
-              if name == "ja2_save_restore_visibility" else []),
-            *(["    savedTables = savedTables == 58 ? savedTables + 1 : 256;"]
-              if name == "ja2_save_pending_teams" else []),
-            *(["    savedTables = savedTables == 59 ? savedTables + 1 : 256;"]
-              if name == "ja2_save_relocate_pilot" else []),
-            *(["    savedTables = savedTables == 60 ? savedTables + 1 : 256;"]
-              if name == "ja2_save_legacy_mercs" else []),
-            *(["    savedTables = savedTables == 61 ? savedTables + 1 : 256;"]
-              if name == "ja2_save_refuel_sites" else []),
-            *(["    savedTables = savedTables == 62 ? savedTables + 1 : 256;"]
-              if name == "ja2_save_speck_payments" else []),
-            *(["    savedTables = savedTables == 63 ? savedTables + 1 : 256;"]
-              if name == "ja2_save_raid_start" else []),
-            *(resume_steps(test_version) if name == "ja2_save_resume_plan" else []),
-            # 73: awaiting IPQ, 74: continue, 69: rejected. Only the matching
-            # draw may finish a pending enemy (75) or militia (76) check.
-            *(["    ++inventoryCalls;",
-               "    savedTables = !completed && savedTables == 68 && !result ? (enabled ? 73 : 74) :",
-               "                  completed && enabled && savedTables == 73 ? (result ? 74 : 69) : 256;"]
-              if name == "ja2_save_inventory_load" else []),
-            *(["    savedTables = savedTables == 74 ? (pending ? 75 : 70) :",
-               "                  savedTables == 70 ? (pending ? 76 : 71) : 256;"]
-              if name == "ja2_save_reinforcement_bound" else []),
-            *(["    savedTables = savedTables == 75 ? 70 : savedTables == 76 ? 71 : 256;"]
-              if name == "ja2_save_reinforcement_turn" else []),
-            *(["    savedTables = savedTables == 71 ? 72 : 256;"]
-              if name == "ja2_save_player_control" else []),
-            *(["    savedTables = savedTables == 72 ? 71 : 256;"]
-              if name == "ja2_save_drop_disguise" else []),
+            *(["    savedTables = step >= 1 && step <= 3 && 160u + step == savedTables ? step + 46u : 256;"]
+              if name == "ja2_save_final_action_confirm" else []),
+            *postload_steps(name),
+            *resume_steps(name, test_version),
+            *(["    if (poolPending || field != poolField) poolInvalid = true;",
+               "    poolPending = true; poolValue = value; poolCandidate = observed;",
+               "    if (field == 0) ++poolStarts;"] if name == "ja2_save_pool_step" else []),
+            *(["    if (!poolPending || field != poolField || value != poolValue || candidate != poolCandidate) poolInvalid = true;",
+               "    if (field == 3 && candidate) ++poolSelections;",
+               "    poolPending = false; poolField = candidate && field < 3 ? field + 1u : 0u;"]
+              if name == "ja2_save_pool_step_confirm" else []),
+            *entry_steps(name),
+            *reinforce_steps(name),
             # The lights reader asks for table 2 between sections 12 and 13.
-            *(["    savedTables = section + (section <= 12 ? 7u : 8u) == savedTables ? savedTables + 1 : 256;"]
+            # Keep 101..118 pending until the same decision is confirmed.
+            *(["    sectionVersion = version; sectionAction = observed;",
+               "    savedTables = section + (section <= 12 ? 7u : 8u) == savedTables ? 100u + section : 256;"]
               if name == "ja2_save_section_action" else []),
+            *(["    savedTables = 100u + section == savedTables ? section + (section <= 12 ? 8u : 9u) : 256;"]
+              if name == "ja2_save_section_action_confirm" else []),
             *(["    savedTables = (table == 2 ? 20u : unsigned(table)) == savedTables ? savedTables + 1 : 256;"]
               if name == "ja2_save_table_layout" else []),
             *(["    npcLists = backup == npcLists ? npcLists + 1 : 256;"]
@@ -2571,10 +2945,10 @@ def source(headers, names, *, subset=False, imp_page=False, test_version=False):
             *(["    profileSteps = profileSteps == 2 && observed == 6 ? 1 : UINT32_MAX;"]
               if name == "ja2_save_opinion_columns" else []),
             *(["    profileSteps = profileSteps == 1 ? 0 : UINT32_MAX;"]
-              if name == "ja2_save_profile_action" else []),
+              if name == action_call else []),
             *(["    ++soldierSlots;",
                "    soldierStep = soldierStep ? 3 : active ? 1 : 0;"]
-              if name == "ja2_save_soldier_slot" else []),
+              if name == slot_call else []),
             *(["    if (soldierStep == 1) soldierStep = kind == 0 && !observed ? 2 : 3;",
                "    else if ((soldierStep == 2 && kind == 0) || soldierStep == 4) soldierStep = 3;"]
               if name == "ja2_save_nested_minimum" else []),
@@ -2583,18 +2957,24 @@ def source(headers, names, *, subset=False, imp_page=False, test_version=False):
             *(["    if (soldierStep == 4 && soldierNodes) --soldierNodes; else soldierStep = 3;"]
               if name == "ja2_save_soldier_waypoint" else []),
             *(["    soldierStep = soldierStep == 4 && !soldierNodes ? 0 : 3;"]
-              if name == "ja2_save_soldier_keys" else []),
-            *(["    if (event == 2) ++embeddedPrefixes;"] if name == "ja2_save_embedded_step" else []),
+              if name == keys_call else []),
+            *(["    if (event == 2) ++embeddedPrefixes;"] if name == embedded_call else []),
             *(["    ++mailLists;"] if name == "ja2_save_mail_count" else []),
             *(["    imp_calls::line.step(state.cursor, remaining, code, limit, measured, observed.action, "
                "observed.end, observed.next);"] if imp_page and name == "ja2_input_gui_wrap" else []),
             *(["    imp_calls::line.align(wrap, pixels, align, observed);"]
               if imp_page and name == "ja2_input_gui_line" else []),
+            *(["    headerValidations.fetch_add(read_header.validations());",
+               "    headerSuccesses.fetch_add(read_header.successes());"] if reading_header else []),
             *(["    displayRows.fetch_add(display.rows());"] if displaying else []),
+            *([f"    if (!pendingSoldierTargets.load()) ++other_{name}; else --pendingSoldierTargets;"]
+              if name == "ja2_save_soldier_target_187_checked" and "ja2_save_soldier_checked_prefix_187" in names else []),
+            *([f"    if (!pendingSoldierBodies.load()) ++other_{name}; else --pendingSoldierBodies;"]
+              if name == keys_call and "ja2_save_soldier_checked_prefix_187" in names else []),
             f"    {position}calls_{name}.fetch_add(1, std::memory_order_relaxed);",
         ]
         if name in ACTION_FIELDS:
-            index = {"ja2_platform_step": "previous",
+            index = {"ja2_save_scan": "mode", "ja2_platform_step": "previous",
                      "ja2_audio_slots": "operation",
                      "ja2_audio_emitter": "operation",
                      "ja2_audio_gain": "operation",
@@ -2738,10 +3118,15 @@ def source(headers, names, *, subset=False, imp_page=False, test_version=False):
             ]
         if condition:
             lines.append(f"    if ({condition}) other_{name}.fetch_add(1, std::memory_order_relaxed);")
-        if name == "ja2_save_restore_next":
+        if name == "ja2_save_file_next":
+            lines.append("    pendingFile = file; pendingAction = observed;")
+        if name == "ja2_save_file_next_confirm":
+            lines.append("    pendingFile = 0;")
+        if name == restore_call:
+            action = "observed.value" if name.endswith("_checked") else "observed"
             lines += ["    if (!phase) restoreSize = size;",
                       "    if (phase == 3) ++restoredFiles;",
-                      "    restorePhase = phase == 3 ? 0 : observed;"]
+                      f"    restorePhase = phase == 3 ? 0 : {action};"]
         if name == "ja2_audio_button":
             lines.append("    button_audio::begin(observed);")
         if name == "ja2_audio_button_result":
@@ -2793,6 +3178,12 @@ def source(headers, names, *, subset=False, imp_page=False, test_version=False):
         if name in ACTION_FIELDS:
             length = len(ACTION_FIELDS[name])
             extra, values = " %llu" * length, "".join(f", actions_{name}[{i}].load()" for i in range(length))
+        if name == "ja2_save_soldier_checked_prefix_187":
+            extra, values = " %llu %llu", ", earlySoldierTargets.load(), earlySoldierBodies.load()"
+        if name == "ja2_save_pool_step":
+            extra, values = " %llu %llu", ", poolStarts.load(), poolSelections.load()"
+        if name == "ja2_save_read_header":
+            extra, values = " %llu %llu", ", headerValidations.load(), headerSuccesses.load()"
         if name == "ja2_file_publish":
             extra, values = " %llu %llu %llu", ", publishedIds.load(), missingIds.load(), repeatedIds.load()"
         if name == "ja2_file_begin_io":
@@ -2860,6 +3251,15 @@ def source(headers, names, *, subset=False, imp_page=False, test_version=False):
         lines += ["unsigned long long eventRecordCalls(bool loading) {",
                   "    return loading ? calls_ja2_event_record_decode.load() : calls_ja2_event_record_encode.load();",
                   "}"]
+    if {"ja2_save_soldier_checked_prefix_187", "ja2_save_soldier_target_187_checked", keys_call} <= names:
+        rows.insert(0, "    if (pendingSoldierTargets.load() || pendingSoldierBodies.load()) ++other_ja2_save_soldier_checked_prefix_187;")
+    if "ja2_save_pool_step" in names:
+        rows.insert(0, "    if (!poolInvalid && (poolPending || poolField)) ++other_ja2_save_pool_step;")
+    if "ja2_save_entry_alternate" in names:
+        rows.insert(0, "    if (entryPhase != 256 && (entryPending || entryPhase != 1)) ++other_ja2_save_entry_alternate;")
+    for kind, plan in enumerate(REINFORCE_INPUTS, 1):
+        if plan in names:
+            rows.insert(0, f"    if (reinforcePending == {kind}) ++other_{plan};")
     lines += ["bool writeRustCalls() {", '    auto* file = std::fopen("rust-calls.dat", "wx");',
               "    if (!file) return false;", "    bool ok = true;", *rows,
               "    return std::fclose(file) == 0 && ok;", "}"]
@@ -2891,6 +3291,7 @@ def compile_counters(link, names, *, subset=False, imp_page=False):
 
 
 def parse(data, expected):
+    require(set(expected) == complete_exports(expected), "Unvollständige Exportmenge für die Aufrufzählung")
     counts = {}
     for line in data.splitlines():
         match = re.fullmatch(r"(ja2_\w+) ([0-9]+) ([0-9]+)((?: [0-9]+)*)", line)
@@ -2905,10 +3306,24 @@ def parse(data, expected):
         counts[name] = {"aufrufe": calls, "status_abweichend": other}
         fields = XML_FIELDS.get(name, ())
         values = [int(n) for n in match[4].split()]
+        if name == "ja2_save_soldier_checked_prefix_187":
+            require(len(values) == 2, "Fehlende tatsächliche Soldatenbesuche")
+            counts[name].update(zip(("ziele", "koerper"), values))
+            continue
         if name in ACTION_FIELDS:
             kinds = ACTION_FIELDS[name]
             require(len(values) == len(kinds) and sum(values) == calls, f"Ungültige Aktionszähler bei {name}")
             counts[name].update(zip(kinds, values))
+            continue
+        if name == "ja2_save_pool_step":
+            require(len(values) == 2 and 0 <= values[1] <= values[0] <= calls,
+                    "Ungültige Zähler der frühen IPQ-Wahl")
+            counts[name].update(zip(("starts", "auswahl"), values))
+            continue
+        if name == "ja2_save_read_header":
+            require(len(values) == 2 and 0 <= values[1] <= values[0] <= calls,
+                    "Ungültige Kopfprüfungszähler")
+            counts[name].update(zip(("validierungen", "erfolge"), values))
             continue
         if name == "ja2_file_publish":
             require(len(values) == 3 and sum(values) == calls, "Ungültige Kennungszähler")
@@ -2949,6 +3364,40 @@ def parse(data, expected):
             require(sum(values) <= calls - other, "Mehr XML-Ergebnisse als Aufrufe")
             counts[name].update(zip(fields, values))
     require(counts.keys() == expected, "Unvollständige Aufrufzählung")
+    if "ja2_save_read_header" in counts:
+        header = counts["ja2_save_read_header"]
+        require(header["status_abweichend"] == 0, "Abweichender Kopfleseablauf")
+        if "ja2_save_header" in counts:
+            require(header["validierungen"] == counts["ja2_save_header"]["aufrufe"],
+                    "Fehlender Kopflesepfad vor der Stringprüfung")
+    if "ja2_save_pool_capture" in counts:
+        require(counts["ja2_save_pool_capture"]["status_abweichend"] == 0,
+                "Abweichender Pool-Aufnahmeablauf")
+    pair = {"ja2_save_strategic_ai_prefix_checked_187", "ja2_save_strategic_ai_prefix_recheck_187"}
+    if pair <= counts.keys():
+        for name in ("ja2_save_strategic_ai_span_187", "ja2_save_strategic_ai_prefix_recheck_187"):
+            require(counts[name]["aufrufe"] == 0 and counts[name]["status_abweichend"] == 0,
+                    f"Unerwarteter regulärer KI-Alt-/Nachprüfaufruf: {name}")
+    for new, old in [("ja2_save_rebel_prefix_checked_187", "ja2_save_rebel_span_187"),
+                     ("ja2_save_rebel_events_prefix_checked_187", "ja2_save_rebel_events_187")]:
+        if new in counts:
+            require(counts[old]["aufrufe"] == 0 and counts[old]["status_abweichend"] == 0,
+                    f"Unerwarteter regulärer Rebel-Nachprüfaufruf: {old}")
+    for old in ("ja2_save_order_bytes", "ja2_save_renewal_count", "ja2_save_soldier_target_187",
+                    "ja2_save_soldier_slot", "ja2_save_soldier_keys",
+                    "ja2_save_profile_count", "ja2_save_profile_action",
+                    "ja2_save_option_source", "ja2_save_load_preflight", "ja2_save_load_failure_message",
+                    "ja2_save_fixed_span", "ja2_save_event_span",
+                    "ja2_save_laptop_span", "ja2_save_embedded_step", "ja2_save_restore_next",
+                    "ja2_save_profile_prefix", "ja2_save_profile_span"):
+        if old + "_checked" in counts:
+            require(old in counts and counts[old]["aufrufe"] == 0 and counts[old]["status_abweichend"] == 0,
+                    f"Unerwarteter Aufruf der Alt-ABI: {old}")
+    for new, old in [("ja2_save_garrison_count_checked", "ja2_save_garrison_count"),
+                     ("ja2_save_garrison_links_checked", "ja2_save_garrison_links")]:
+        if new in counts:
+            require(old in counts and counts[old]["aufrufe"] == 0 and counts[old]["status_abweichend"] == 0,
+                    f"Unerwarteter regulärer Garnisons-Nachprüfaufruf: {old}")
     return counts
 
 
@@ -3589,3 +4038,335 @@ def field_cycles(data, *, save, cold, sector_save=False, empty_messages=False, r
     expected = ["load"] * (1 + rejected_ipq) if cold else ["save", "load"] * pairs
     require([action for action, _, _ in cycles] == expected, "Abweichende UTF-16LE-Spielstandzyklen")
     return cycles
+
+
+def check_pool_steps(counts, attempts):
+    plan = "ja2_save_pool_step"
+    confirm = plan + "_confirm"
+    capture = "ja2_save_pool_capture"
+    require({plan, confirm, capture} <= counts.keys(), "Fehlende frühe IPQ-Wahl")
+    row = counts[plan]
+    require(row.get("starts") == attempts and row.get("auswahl") == counts[capture]["aufrufe"] and
+            attempts + 3 * row["auswahl"] <= row["aufrufe"] <= 4 * attempts and
+            counts[confirm]["aufrufe"] == row["aufrufe"] and
+            row["status_abweichend"] == counts[confirm]["status_abweichend"] == counts[capture]["status_abweichend"] == 0,
+            "Abweichende frühe IPQ-Wahl oder Aufnahme")
+    return {plan, confirm} | ({capture} if row["auswahl"] else set())
+
+
+def check_entry_visits(counts, attempts):
+    required = set()
+    for plan in ENTRY_INPUTS:
+        confirm = plan + "_confirm"
+        require(plan in counts and confirm in counts, f"Fehlende Weltwahl: {plan}")
+        n = counts[plan]["aufrufe"]
+        require(n >= 0 and counts[confirm]["aufrufe"] == n and
+                counts[confirm]["status_abweichend"] == counts[plan]["status_abweichend"] == 0,
+                f"Abweichende Weltwahl: {plan}")
+        if plan in ("ja2_save_entry_alternate", "ja2_save_entry_world"):
+            require(n == attempts, f"Erwartet {attempts} Aufrufe: {plan}")
+        if n:
+            required.update((plan, confirm))
+    screens = attempts - counts["ja2_save_entry_sector"]["aufrufe"]
+    require(screens <= counts["ja2_save_entry_heli"]["aufrufe"] <= 3 * screens,
+            "Unvollständige Sektor- oder Ladebildwahl")
+    return required
+
+
+def check_reinforce_visits(counts, loads, rejected=0, *, legacy=False):
+    required = set()
+    for plan in REINFORCE_INPUTS:
+        require(plan in counts, f"Fehlender Zähler: {plan}")
+        n = counts[plan]["aufrufe"]
+        if plan == "ja2_save_inventory_load":
+            require(loads <= n - 2 * rejected <= 2 * loads, f"IPQ-Aufrufe: {plan}")
+        elif plan == "ja2_save_reinforcement_bound":
+            require(n == 2 * loads, f"Gegner und Miliz: {plan}")
+        elif plan == "ja2_save_reinforcement_turn":
+            require(0 <= n <= 2 * loads, f"Verstärkungszüge: {plan}")
+        else:
+            require(n > 0 and n == counts["ja2_save_player_control"]["aufrufe"],
+                    "Unvollständige Prüfung: ja2_save_player_control / ja2_save_drop_disguise")
+        for name in ((plan,) if legacy else (plan, plan + "_confirm")):
+            require(name in counts and counts[name]["aufrufe"] == n and counts[name]["status_abweichend"] == 0,
+                    f"Erwartet {n} korrekte Aufrufe: {name}")
+            if n:
+                required.add(name)
+    return required
+
+
+def check_resume_visits(counts, expected, *, legacy=False):
+    plan = "ja2_save_resume_plan"
+    names = {plan} if legacy else {plan, plan + "_confirm"}
+    for name in names:
+        require(name in counts and counts[name]["aufrufe"] == expected
+                and counts[name]["status_abweichend"] == 0,
+                f"Erwartet {expected} korrekte Aufrufe: {name}")
+    return names
+
+
+def check_pilot_visits(counts, attempts, *, legacy=False):
+    required = set()
+    for plan in PILOT_INPUTS:
+        expected = 0 if plan == "ja2_save_pilot_location" else attempts
+        for name in ((plan,) if legacy else (plan, plan + "_confirm")):
+            require(name in counts and counts[name]["aufrufe"] == expected
+                    and counts[name]["status_abweichend"] == 0,
+                    f"Erwartet {expected} korrekte Aufrufe: {name}")
+            if expected:
+                required.add(name)
+    return required
+
+
+def check_world_visits(counts, attempts, *, legacy=False):
+    required = set()
+    for plan in WORLD_INPUTS:
+        for name in ((plan,) if legacy else (plan, plan + "_confirm")):
+            require(name in counts and counts[name]["aufrufe"] == attempts
+                    and counts[name]["status_abweichend"] == 0,
+                    f"Erwartet {attempts} korrekte Aufrufe: {name}")
+            required.add(name)
+    return required
+
+
+def check_postload_visits(counts, attempts, *, legacy=False):
+    required = set()
+    for suffix in ("merc_intro", "cancel_orders", "tixa_map", "merc_day", "merc_index"):
+        expected = 0 if suffix == "merc_index" else attempts
+        for ending in (("",) if legacy else ("", "_confirm")):
+            name = "ja2_save_" + suffix + ending
+            require(name in counts and counts[name]["aufrufe"] == expected
+                    and counts[name]["status_abweichend"] == 0,
+                    f"Erwartet {expected} korrekte Aufrufe: {name}")
+            if expected:
+                required.add(name)
+    return required
+
+
+def check_final_visits(counts, attempts, *, legacy=False):
+    name = "ja2_save_final_action"
+    names = (name,) if legacy else (name, name + "_confirm")
+    for symbol in names:
+        require(symbol in counts and counts[symbol]["aufrufe"] == 3 * attempts
+                and counts[symbol]["status_abweichend"] == 0,
+                f"Erwartet {3 * attempts} korrekte Abschlussaufrufe: {symbol}")
+    return names
+
+
+def check_campaign_visits(counts, attempts, *, legacy=False):
+    name = "ja2_save_campaign_block"
+    names = (name,) if legacy else (name, name + "_confirm")
+    for symbol in names:
+        require(symbol in counts and counts[symbol]["aufrufe"] == 11 * attempts
+                and counts[symbol]["status_abweichend"] == 0,
+                f"Erwartet {11 * attempts} korrekte Kampagnenaufrufe: {symbol}")
+    return names
+
+
+def check_transfer_visits(counts, attempts, *, legacy=False):
+    name = "ja2_save_file_next"
+    names = (name,) if legacy else (name, name + "_confirm")
+    for symbol in names:
+        require(symbol in counts and counts[symbol]["aufrufe"] == 5 * attempts
+                and counts[symbol]["status_abweichend"] == 0,
+                f"Erwartet {5 * attempts} korrekte Dateiübernahmen: {symbol}")
+    return names
+
+
+def check_mine_visits(counts, attempts, *, legacy=False):
+    name = "ja2_save_mine_records"
+    names = (name,) if legacy else (name, name + "_confirm")
+    for symbol in names:
+        require(symbol in counts and counts[symbol]["aufrufe"] == 3 * attempts
+                and counts[symbol]["status_abweichend"] == 0,
+                f"Erwartet {3 * attempts} korrekte Minenaufrufe: {symbol}")
+    return names
+
+
+def check_section_visits(counts, attempts, *, legacy=False):
+    name = "ja2_save_section_action"
+    names = (name,) if legacy else (name, name + "_confirm")
+    for symbol in names:
+        require(symbol in counts and counts[symbol]["aufrufe"] == 18 * attempts
+                and counts[symbol]["status_abweichend"] == 0,
+                f"Erwartet {18 * attempts} korrekte Abschnittsaufrufe: {symbol}")
+    return names
+
+
+def check_schedule_visits(counts, attempts, *, legacy=False):
+    names = ("ja2_save_schedule_load", "ja2_save_schedule_publication")
+    if not legacy:
+        names += tuple(name + "_confirm" for name in names)
+        retry = "ja2_save_schedule_load_retry"
+        require(retry in counts and counts[retry]["aufrufe"] == counts[retry]["status_abweichend"] == 0,
+                f"Unerwartete oder ungeprüfte Wiederholung: {retry}")
+    for name in names:
+        require(name in counts and counts[name]["aufrufe"] == attempts
+                and counts[name]["status_abweichend"] == 0,
+                f"Erwartet {attempts} korrekte Tagesplanaufrufe: {name}")
+    return names
+
+
+def check_sector_file_visits(counts, attempts, *, cold, legacy=False):
+    name = "ja2_save_sector_file"
+    names = (name,) if legacy else (name, name + "_confirm")
+    minimum = 256 * attempts * (1 if cold else 2)
+    for symbol in names:
+        require(symbol in counts and counts[symbol]["aufrufe"] >= minimum
+                and counts[symbol]["status_abweichend"] == 0,
+                f"Erwartet mindestens {minimum} korrekte Kartendateiaufrufe: {symbol}")
+    require(counts[name]["aufrufe"] == counts[names[-1]]["aufrufe"],
+            f"Abweichende Anzahl für {name} und {names[-1]}")
+    return names
+
+
+def check_knowledge_visits(counts, attempts, *, cold, legacy=False):
+    name = "ja2_save_knowledge_bytes"
+    names = (name,) if legacy else (name, name + "_confirm")
+    minimum = 11 * attempts * (1 if cold else 2)
+    for symbol in names:
+        require(symbol in counts and counts[symbol]["aufrufe"] >= minimum
+                and counts[symbol]["status_abweichend"] == 0,
+                f"Erwartet mindestens {minimum} korrekte Feldbreiten: {symbol}")
+    require(counts[name]["aufrufe"] == counts[names[-1]]["aufrufe"],
+            f"Abweichende Anzahl für {name} und {names[-1]}")
+    return names
+
+
+def check_quote_visits(counts, attempts, *, legacy=False):
+    names = ("ja2_save_npc_quotes", "ja2_save_npc_replacement")
+    if not legacy:
+        names += tuple(name + "_confirm" for name in names)
+    for symbol in names:
+        require(symbol in counts and counts[symbol]["aufrufe"] == 2 * attempts
+                and counts[symbol]["status_abweichend"] == 0,
+                f"Erwartet {2 * attempts} korrekte NPC-Aufrufe: {symbol}")
+    return names
+
+
+def check_table_visits(counts, attempts, *, legacy=False):
+    name = "ja2_save_table_layout"
+    names = (name,) if legacy else (name, name + "_confirm")
+    for symbol in names:
+        require(symbol in counts and counts[symbol]["aufrufe"] == 3 * attempts
+                and counts[symbol]["status_abweichend"] == 0,
+                f"Erwartet {3 * attempts} korrekte Tabellenaufrufe: {symbol}")
+    return names
+
+
+def check_dealer_visits(counts, attempts, *, legacy=False):
+    table, item = "ja2_save_dealer_status_count", "ja2_save_dealer_item"
+    names = (table, item)
+    if not legacy:
+        names += (table + "_confirm", item + "_confirm")
+    for symbol in names:
+        expected = attempts if symbol.startswith(table) else counts.get(item, {}).get("aufrufe", 0)
+        require(symbol in counts and expected > 0 and counts[symbol]["aufrufe"] == expected
+                and counts[symbol]["status_abweichend"] == 0,
+                f"Ungültige Händleraufrufe: {symbol} (Quelle {item if symbol.startswith(item) else table})")
+    return names
+
+
+def check_general_visits(counts, attempts, *, legacy=False):
+    names = ("ja2_save_general_layout", "ja2_save_general_restore")
+    if not legacy:
+        names += tuple(name + "_confirm" for name in names)
+    for symbol in names:
+        require(symbol in counts and counts[symbol]["aufrufe"] == attempts
+                and counts[symbol]["status_abweichend"] == 0,
+                f"Erwartet {attempts} korrekte Aufrufe: {symbol}")
+    return names
+
+
+def check_team_visits(counts, loads, rejected_ipq=0, *, legacy=False):
+    name = "ja2_save_tactical_teams"
+    names = (name,) if legacy else (name, name + "_confirm")
+    visits = 2 * loads + rejected_ipq
+    for symbol in names:
+        require(symbol in counts and counts[symbol]["aufrufe"] == visits
+                and counts[symbol]["status_abweichend"] == 0,
+                f"Erwartet {visits} korrekte Aufrufe: {symbol}")
+    return names
+
+
+def check_option_visits(counts, attempts, messages=0):
+    decisions = ("ja2_save_option_source", "ja2_save_load_preflight", "ja2_save_load_failure_message")
+    current = any(name + suffix in counts for name in decisions for suffix in ("_checked", "_confirm"))
+    required = set()
+    for name in decisions:
+        visits = messages if name == decisions[-1] else attempts
+        for suffix in (("", "_checked", "_confirm") if current else ("",)):
+            symbol = name + suffix
+            expected = 0 if current and not suffix else visits
+            require(symbol in counts and counts[symbol]["aufrufe"] == expected
+                    and counts[symbol]["status_abweichend"] == 0,
+                    f"Erwartet {expected} korrekte Aufrufe: {symbol}")
+            if expected:
+                required.add(symbol)
+    return required
+
+
+def check_prefix_visits(counts, attempts):
+    pair = ("ja2_save_fixed_span", "ja2_save_event_span")
+    current = tuple(old + suffix for old in pair for suffix in ("_checked", "_confirm"))
+    names = current if any(name in counts for name in current) else pair
+    for name in names:
+        require(name in counts and counts[name]["aufrufe"] == attempts and counts[name]["status_abweichend"] == 0,
+                f"Pro Ladeversuch genau eine korrekte Umfangsprüfung erwartet: {name}")
+    return names
+
+
+def check_laptop_visits(counts, attempts):
+    old = "ja2_save_laptop_span"
+    name = old + "_checked" if old + "_checked" in counts else old
+    require(name in counts and counts[name]["aufrufe"] == attempts and counts[name]["status_abweichend"] == 0,
+            "Erwartet eine korrekte Laptop-Umfangsprüfung je Ladung")
+    return name
+
+
+def embedded_calls(names):
+    pair = ("ja2_save_embedded_step", "ja2_save_restore_next")
+    checked = tuple(name + "_checked" for name in pair)
+    return checked if any(name in names for name in checked) else pair
+
+
+def check_embedded_visits(counts, attempts):
+    step, restore = embedded_calls(counts)
+    for name, minimum in ((step, 4 * attempts), (restore, 8 * attempts)):
+        require(name in counts and counts[name]["aufrufe"] >= minimum and counts[name]["status_abweichend"] == 0,
+                f"Fehlende oder falsche Schritte für eingebettete Dateien: {name}")
+    return step, restore
+
+
+def profile_calls(names):
+    suffix = "_checked" if any(key in names for key in ("ja2_save_profile_count_checked",
+                                                      "ja2_save_profile_action_checked")) else ""
+    return "ja2_save_profile_count" + suffix, "ja2_save_profile_action" + suffix
+
+
+def check_profile_visits(counts, attempts):
+    count, action = profile_calls(counts)
+    expected = {count: attempts, "ja2_save_profile_items": 255 * attempts, action: 255 * attempts}
+    for name, visits in expected.items():
+        require(name in counts and counts[name]["aufrufe"] == visits and counts[name]["status_abweichend"] == 0,
+                f"Unerwartete Profilübernahme beim Laden: {name}")
+    return expected.keys()
+
+
+def soldier_calls(names):
+    return tuple(old + "_checked" if old + "_checked" in names else old
+                 for old in ("ja2_save_soldier_slot", "ja2_save_soldier_keys"))
+
+
+def check_soldier_visits(counts, attempts):
+    table = counts["ja2_save_soldier_checked_prefix_187"]
+    keys = counts[soldier_calls(counts)[1]]
+    targets = counts["ja2_save_soldier_target_187_checked"]
+    require(table["aufrufe"] == attempts and table["status_abweichend"] == 0,
+            "Pro Ladung genau eine geprüfte Soldatentabelle erwartet")
+    require(table["ziele"] == table["koerper"] == keys["aufrufe"] and
+            targets["aufrufe"] == keys["aufrufe"] and targets["status_abweichend"] == 0,
+            "Frühe und späte Soldatenprüfungen stimmen nicht mit aktiven Plätzen überein")
+    for name in ("ja2_save_soldier_target_187", "ja2_save_soldier_body_187", "ja2_save_soldier_body_prefix_187",
+                 "ja2_save_soldier_span_187", "ja2_save_soldier_prefix_187"):
+        require(counts[name]["aufrufe"] == 0, "Unerwartete zusätzliche Soldatenrechnung")

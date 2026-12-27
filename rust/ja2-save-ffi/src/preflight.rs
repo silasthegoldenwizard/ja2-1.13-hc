@@ -31,21 +31,15 @@ pub extern "C" fn ja2_save_load_preflight(
     profile_available: u8,
     cheat_enabled: u8,
 ) -> u32 {
-    match preflight::validate(
+    load_preflight_code(
         inventory,
         attachment,
         squad,
         version,
         resolution,
-        profile_available == 1,
-        cheat_enabled == 1,
-    ) {
-        Ok(()) => 0,
-        Err(Rejection::Inventory) => 1,
-        Err(Rejection::Attachment) => 2,
-        Err(Rejection::Squad) => 3,
-        Err(Rejection::Version) => 4,
-    }
+        profile_available,
+        cheat_enabled,
+    )
 }
 
 #[no_mangle]
@@ -98,16 +92,24 @@ pub extern "C" fn ja2_save_load_failure_message(
     resolution: i32,
     profile_available: u8,
 ) -> u32 {
-    match preflight::failure_message(inventory, squad, resolution, profile_available == 1) {
-        FailureMessage::Generic => 0,
-        FailureMessage::InventoryResolution => 1,
-        FailureMessage::InventoryProfile => 2,
-        FailureMessage::SquadResolution => 3,
-    }
+    load_failure_message_code(inventory, squad, resolution, profile_available)
 }
 
 #[no_mangle]
 pub extern "C" fn ja2_save_tactical_teams(input: Ja2SaveTacticalTeams) -> Ja2SaveTacticalTeamPlan {
+    tactical_team_plan(input)
+}
+
+/// Recompute from the original values, including all IDs on rejection.
+#[no_mangle]
+pub extern "C" fn ja2_save_tactical_teams_confirm(
+    input: Ja2SaveTacticalTeams,
+    candidate: Ja2SaveTacticalTeamPlan,
+) -> u8 {
+    u8::from(input.reserved == 0 && input.networked <= 1 && candidate == tactical_team_plan(input))
+}
+
+fn tactical_team_plan(input: Ja2SaveTacticalTeams) -> Ja2SaveTacticalTeamPlan {
     let plan = preflight::tactical_teams(
         input.first,
         input.last,
@@ -125,12 +127,7 @@ pub extern "C" fn ja2_save_tactical_teams(input: Ja2SaveTacticalTeams) -> Ja2Sav
 /// 0: force old inventory, 1: take both header fields, 2: read full options next.
 #[no_mangle]
 pub extern "C" fn ja2_save_option_source(version: u32) -> u32 {
-    use preflight::OptionSource;
-    match preflight::option_source(version) {
-        OptionSource::OldInventory => 0,
-        OptionSource::Header => 1,
-        OptionSource::Front => 2,
-    }
+    option_source_code(version)
 }
 
 /// Positive physical prefix size for ValidateDataInBuffer, or zero on invalid sizes.
@@ -150,6 +147,198 @@ pub extern "C" fn ja2_save_event_span(available: usize, count: u32, width: usize
     preflight::event_span(available, count, width).unwrap_or(0)
 }
 
+/// The redundant fields protect the transfer. Confirm the selected offset
+/// separately against the original inputs, even when all three fields agree.
+#[no_mangle]
+pub extern "C" fn ja2_save_fixed_span_checked(
+    version: u32,
+    status: usize,
+    sector: usize,
+    clock: usize,
+) -> crate::Ja2SaveProfileExtent {
+    let span = preflight::fixed_span(version, status, sector, clock);
+    crate::Ja2SaveProfileExtent::new(span.unwrap_or(0) as usize)
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_fixed_span_confirm(
+    version: u32,
+    status: usize,
+    sector: usize,
+    clock: usize,
+    candidate: i32,
+) -> u8 {
+    u8::from(preflight::fixed_span(version, status, sector, clock) == Some(candidate))
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_event_span_checked(
+    available: usize,
+    count: u32,
+    width: usize,
+) -> crate::Ja2SaveProfileExtent {
+    crate::Ja2SaveProfileExtent::new(preflight::event_span(available, count, width).unwrap_or(0))
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_event_span_confirm(
+    available: usize,
+    count: u32,
+    width: usize,
+    candidate: usize,
+) -> u8 {
+    u8::from(preflight::event_span(available, count, width) == Some(candidate))
+}
+
+/// Independent of the scalar retry ABI. Zero is a valid result for all three decisions.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Ja2SaveLoadDecision {
+    pub value: u32,
+    pub complement: u32,
+    pub copy: u32,
+}
+
+fn decision(value: u32) -> Ja2SaveLoadDecision {
+    Ja2SaveLoadDecision {
+        value,
+        complement: !value,
+        copy: value,
+    }
+}
+
+fn option_source_code(version: u32) -> u32 {
+    use preflight::OptionSource;
+    match preflight::option_source(version) {
+        OptionSource::OldInventory => 0,
+        OptionSource::Header => 1,
+        OptionSource::Front => 2,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_option_source_checked(version: u32) -> Ja2SaveLoadDecision {
+    decision(option_source_code(version))
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_option_source_confirm(version: u32, candidate: u32) -> u8 {
+    u8::from(option_source_code(version) == candidate)
+}
+
+fn load_preflight_code(
+    inventory: u8,
+    attachment: u8,
+    squad: u8,
+    version: u32,
+    resolution: i32,
+    profile_available: u8,
+    cheat_enabled: u8,
+) -> u32 {
+    match preflight::validate(
+        inventory,
+        attachment,
+        squad,
+        version,
+        resolution,
+        profile_available == 1,
+        cheat_enabled == 1,
+    ) {
+        Ok(()) => 0,
+        Err(Rejection::Inventory) => 1,
+        Err(Rejection::Attachment) => 2,
+        Err(Rejection::Squad) => 3,
+        Err(Rejection::Version) => 4,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_load_preflight_checked(
+    inventory: u8,
+    attachment: u8,
+    squad: u8,
+    version: u32,
+    resolution: i32,
+    profile_available: u8,
+    cheat_enabled: u8,
+) -> Ja2SaveLoadDecision {
+    decision(load_preflight_code(
+        inventory,
+        attachment,
+        squad,
+        version,
+        resolution,
+        profile_available,
+        cheat_enabled,
+    ))
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_load_preflight_confirm(
+    inventory: u8,
+    attachment: u8,
+    squad: u8,
+    version: u32,
+    resolution: i32,
+    profile_available: u8,
+    cheat_enabled: u8,
+    candidate: u32,
+) -> u8 {
+    u8::from(
+        load_preflight_code(
+            inventory,
+            attachment,
+            squad,
+            version,
+            resolution,
+            profile_available,
+            cheat_enabled,
+        ) == candidate,
+    )
+}
+
+fn load_failure_message_code(
+    inventory: u8,
+    squad: u8,
+    resolution: i32,
+    profile_available: u8,
+) -> u32 {
+    match preflight::failure_message(inventory, squad, resolution, profile_available == 1) {
+        FailureMessage::Generic => 0,
+        FailureMessage::InventoryResolution => 1,
+        FailureMessage::InventoryProfile => 2,
+        FailureMessage::SquadResolution => 3,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_load_failure_message_checked(
+    inventory: u8,
+    squad: u8,
+    resolution: i32,
+    profile_available: u8,
+) -> Ja2SaveLoadDecision {
+    decision(load_failure_message_code(
+        inventory,
+        squad,
+        resolution,
+        profile_available,
+    ))
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_load_failure_message_confirm(
+    inventory: u8,
+    squad: u8,
+    resolution: i32,
+    profile_available: u8,
+    candidate: u32,
+) -> u8 {
+    u8::from(
+        load_failure_message_code(inventory, squad, resolution, profile_available) == candidate,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,6 +352,49 @@ mod tests {
         assert_eq!(source(119), 1);
         assert_eq!(source(120), 2);
         assert_eq!(source(65_536), 2);
+    }
+
+    #[test]
+    fn prefix_spans_check_dynamic_widths_and_candidates() {
+        let max = i32::MAX as usize;
+        for (version, status, sector, clock, expected) in [
+            (109, 757, 8, 63, 824),
+            (110, 757, 8, 63, 828),
+            (109, max, 1, 3, max),
+            (110, max, 1, 3, 0),
+            (110, usize::MAX, 1, 1, 0),
+            (109, 4, 1, 1, 0),
+        ] {
+            let a = ja2_save_fixed_span_checked(version, status, sector, clock);
+            assert_eq!(
+                (a.value, a.complement, a.copy),
+                (expected, !expected, expected)
+            );
+            let confirm = |v| ja2_save_fixed_span_confirm(version, status, sector, clock, v);
+            assert_eq!(confirm(expected as i32), u8::from(expected != 0));
+            assert_eq!(confirm(expected as i32 ^ 4), 0);
+            assert_eq!(confirm(-1), 0);
+        }
+        let m = usize::MAX;
+        for (available, count, width, expected) in [
+            (3, 0, 7, 0),
+            (4, 0, 7, 4),
+            (17, 2, 7, 0),
+            (18, 2, 7, 18),
+            (m, 1, m - 4, m),
+            (m, 1, m - 3, 0),
+            (m, 2, m / 2 + 1, 0),
+            (m, 0, 0, 0),
+        ] {
+            let a = ja2_save_event_span_checked(available, count, width);
+            assert_eq!(
+                (a.value, a.complement, a.copy),
+                (expected, !expected, expected)
+            );
+            let confirm = |v| ja2_save_event_span_confirm(available, count, width, v);
+            assert_eq!(confirm(expected), u8::from(expected != 0));
+            assert_eq!(confirm(expected ^ 1), 0);
+        }
     }
 
     #[test]
@@ -195,6 +427,55 @@ mod tests {
             assert_eq!((rc.resume, rc.source), (1, source));
         }
         assert_eq!(route(0, 1, 1, 0).source, 1);
+    }
+
+    #[test]
+    fn load_decisions_confirm_only_the_selected_code() {
+        assert_eq!(std::mem::size_of::<Ja2SaveLoadDecision>(), 12);
+        let check = |answer: Ja2SaveLoadDecision, expected: u32, confirm: &dyn Fn(u32) -> u8| {
+            assert_eq!(
+                (answer.value, answer.complement, answer.copy),
+                (expected, !expected, expected)
+            );
+            for other in [0, 1, 2, 3, 4, 5, u32::MAX] {
+                assert_eq!(confirm(other), u8::from(other == expected));
+            }
+        };
+        for (v, code) in [
+            (0, 0),
+            (101, 0),
+            (102, 1),
+            (119, 1),
+            (120, 2),
+            (u32::MAX, 2),
+        ] {
+            check(ja2_save_option_source_checked(v), code, &|c| {
+                ja2_save_option_source_confirm(v, c)
+            });
+        }
+        for (i, a, s, v, r, p, h, rejection, message) in [
+            (0, 0, 6, 64, 5, 1, 0, 4, 0),
+            (0, 0, 6, 65, 5, 1, 0, 0, 0),
+            (0, 0, 6, 64, 5, 1, 1, 0, 0),
+            (1, 1, 10, 64, 0, 0, 0, 1, 1),
+            (1, 1, 10, 64, 2, 0, 0, 1, 2),
+            (1, 1, 10, 64, -1, 1, 0, 3, 3),
+            (0, 1, 8, 64, 1, 1, 0, 2, 3),
+            (0, 0, 8, 64, 2, 1, 0, 4, 0),
+            (1, 1, 10, 120, 3, 1, 0, 3, 3),
+            (1, 1, 10, 120, 4, 1, 0, 0, 0),
+        ] {
+            check(
+                ja2_save_load_preflight_checked(i, a, s, v, r, p, h),
+                rejection,
+                &|c| ja2_save_load_preflight_confirm(i, a, s, v, r, p, h, c),
+            );
+            check(
+                ja2_save_load_failure_message_checked(i, s, r, p),
+                message,
+                &|c| ja2_save_load_failure_message_confirm(i, s, r, p, c),
+            );
+        }
     }
 
     #[test]
@@ -258,6 +539,28 @@ mod tests {
             networked: 0,
             reserved: 0,
         };
+        let confirm = ja2_save_tactical_teams_confirm;
+        let plan = call(input);
+        assert_eq!(confirm(input, plan), 1);
+        for i in 0..5 {
+            let mut bad = plan;
+            bad.last[i] ^= 1;
+            assert_eq!(confirm(input, bad), 0);
+        }
+        for i in 0..2 {
+            let mut bad = plan;
+            bad.reserved[i] = 1;
+            assert_eq!(confirm(input, bad), 0);
+        }
+        let mut bad = plan;
+        bad.status = 1;
+        assert_eq!(confirm(input, bad), 0);
+        let other = Ja2SaveTacticalTeams {
+            networked: 1,
+            ..input
+        };
+        assert_eq!(confirm(input, call(other)), 0);
+        assert_eq!(confirm(other, call(other)), 1);
         assert_eq!(
             call(input),
             Ja2SaveTacticalTeamPlan {

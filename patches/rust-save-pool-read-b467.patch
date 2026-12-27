@@ -1,0 +1,199 @@
+--- a/Strategic/Map Screen Interface Map Inventory.cpp
++++ b/Strategic/Map Screen Interface Map Inventory.cpp
+@@ -4109,6 +4109,73 @@
+     return ReadInventoryPoolItem(source, item);
+ }
+ 
++#ifdef P710_RUST_SAVE
++template<class Input> struct PoolReadHost {
++    Input& input;
++    std::exception_ptr exception;
++    static Ja2PoolReadReply Event(void* context, uint8_t action, uint8_t pool, int32_t value) noexcept {
++        auto& self = *static_cast<PoolReadHost*>(context);
++        Ja2PoolReadReply r{};
++        if (self.exception) { r.status = 1; return r; }
++        try {
++            if (action == 0) {
++                if (pool > 1) return r;
++                auto& pages = pool == 0 ? iCurrentInventoryPoolPageQ : iLastInventoryPoolPageQ;
++                UINT32 got = 0;
++                PoolRead(self.input, pages + 1, 9 * sizeof(INT32), &got);
++                if (got != 9 * sizeof(INT32)) return r;
++                DecodeInventoryPoolPages(pages);
++                r.success = 1;
++                return r;
++            }
++            if (pool < 1 || pool >= INVPOOLLISTNUM) return r;
++            switch (action) {
++            case 1: {
++                INT32 count;
++                UINT32 got = 0;
++                PoolRead(self.input, &count, sizeof count, &got);
++                if (got != sizeof count) return r;
++                Ja2SavePoolCount wire;
++                std::memcpy(wire.bytes, &count, sizeof count);
++                const auto plan = ja2_save_pool_read_plan(wire, iLastInventoryPoolPageQ[pool], MAP_INVENTORY_POOL_SLOT_COUNT);
++                r.success = plan.count == count;
++                r.count = count; r.action = plan.action; r.last = plan.last; r.slots = plan.slots;
++                break;
++            }
++            case 2:
++                iLastInventoryPoolPageQ[pool] = value;
++                iCurrentInventoryPoolPageQ[pool] = 0;
++                r.success = 1;
++                break;
++            case 3: {
++                fileman::ReadExtent range;
++                if (!PoolExtent(self.input, range)) return r;
++                r.success = ja2_save_pool_extent(value, guiCurrentSaveGameVersion >= NIV_SAVEGAME_DATATYPE_CHANGE,
++                    range.position, range.size, sizeof(OLD_WORLDITEM_101)) == 1;
++                break;
++            }
++            case 4:
++                if (value < 0 || static_cast<std::uint64_t>(value) > pInventoryPoolListQ[pool].max_size()) return r;
++                pInventoryPoolListQ[pool].resize(value);
++                r.success = 1;
++                break;
++            case 5:
++                if (value < 0 || static_cast<std::size_t>(value) >= pInventoryPoolListQ[pool].size()) return r;
++                r.success = PoolItem(self.input, pInventoryPoolListQ[pool][value]);
++                break;
++            }
++        } catch (...) { self.exception = std::current_exception(); r.status = 1; }
++        return r;
++    }
++};
++template<class Input>
++static BOOLEAN ReadInventoryPoolQ(Input& input) {
++    PoolReadHost<Input> host{input, {}};
++    const auto result = ja2_save_pool_read({&host, &PoolReadHost<Input>::Event});
++    if (host.exception) std::rethrow_exception(host.exception);
++    return result == 1;
++}
++#else
+ template<class Input>
+ static BOOLEAN ReadInventoryPoolQ(Input& hFile)
+ {
+@@ -4116,15 +4183,9 @@
+ 	PoolRead(hFile, iCurrentInventoryPoolPageQ+1, (INVPOOLLISTNUM-1)*sizeof(INT32), &uiNumBytesRead);
+ 	if(uiNumBytesRead != (INVPOOLLISTNUM-1)*sizeof(INT32))
+ 		return FALSE;
+-#ifdef P710_RUST_SAVE
+-	DecodeInventoryPoolPages(iCurrentInventoryPoolPageQ);
+-#endif
+ 	PoolRead(hFile, iLastInventoryPoolPageQ+1, (INVPOOLLISTNUM-1)*sizeof(INT32), &uiNumBytesRead);
+ 	if(uiNumBytesRead != (INVPOOLLISTNUM-1)*sizeof(INT32))
+ 		return FALSE;
+-#ifdef P710_RUST_SAVE
+-	DecodeInventoryPoolPages(iLastInventoryPoolPageQ);
+-#endif
+ 	for (INT32 i = 1; i < INVPOOLLISTNUM; ++i)
+ 	{
+ 		INT32 count;
+@@ -4132,30 +4193,9 @@
+ 		if (uiNumBytesRead != sizeof count) return FALSE;
+ 		const INT32 capacity = MAP_INVENTORY_POOL_SLOT_COUNT;
+ 		const INT32 last = iLastInventoryPoolPageQ[i];
+-#ifdef P710_RUST_SAVE
+-		Ja2SavePoolCount wire;
+-		std::memcpy(wire.bytes, &count, sizeof count);
+-		const auto result = ja2_save_pool_read_plan(wire, last, capacity);
+-		if (result.count != count || result.action > 3 || result.action == 0)
+-			return FALSE;
+-		if (result.action == 1) {
+-			if (count != 0 || result.last != 0 || result.slots != 0) return FALSE;
+-			continue;
+-		}
+-		if (count == 0) return FALSE;
+-		InventoryPagePlan plan{};
+-		if (result.action == 2) {
+-			if (count < 0 || result.last != 0 || result.slots != 0) return FALSE;
+-			plan = {count, last, false};
+-		} else {
+-			if (result.slots < 0 || (count > 0 && result.slots < count)) return FALSE;
+-			plan = {result.slots, result.last, true};
+-		}
+-#else
+ 		InventoryPagePlan plan;
+ 		if (!PlanInventoryPage(count, last, capacity, plan)) return FALSE;
+ 		if (!count) continue;
+-#endif
+ 		if (plan.repage) {
+ 			iLastInventoryPoolPageQ[i] = plan.last;
+ 			iCurrentInventoryPoolPageQ[i] = 0;
+@@ -4165,11 +4205,6 @@
+ 			fileman::ReadExtent range;
+ 			if (!PoolExtent(hFile, range))
+ 				return FALSE;
+-#ifdef P710_RUST_SAVE
+-			if (ja2_save_pool_extent(count, guiCurrentSaveGameVersion >= NIV_SAVEGAME_DATATYPE_CHANGE,
+-				range.position, range.size, sizeof(OLD_WORLDITEM_101)) != 1)
+-				return FALSE;
+-#else
+ 			const bool modern = guiCurrentSaveGameVersion >= NIV_SAVEGAME_DATATYPE_CHANGE;
+ 			constexpr std::size_t worldItemHeader = 18;
+ 			constexpr std::size_t objectHeader = 5;
+@@ -4180,11 +4215,7 @@
+ 			if ((modern && range.size > UINT32_MAX) || range.position > end
+ 				|| static_cast<UINT32>(count) > (end - range.position) / minimum)
+ 				return FALSE;
+-#endif
+-		}
+-#ifdef P710_RUST_SAVE
+-		if (static_cast<std::uint64_t>(plan.slots) > pInventoryPoolListQ[i].max_size()) return FALSE;
+-#endif
++		}
+ 		pInventoryPoolListQ[i].resize(plan.slots);
+ 		for (INT32 j = 0; j < count; ++j)
+ 			if (!PoolItem(hFile, pInventoryPoolListQ[i][j]))
+@@ -4192,6 +4223,7 @@
+ 	}
+ 	return TRUE;
+ }
++#endif
+ 
+ struct PoolLoad {
+ 	MapLBERollback lbe;
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1091,6 +1091,7 @@
+ add_test(NAME save.inventory_writer COMMAND p710_native_inventory_pool_save_tests --writer)
+ if(P710_RUST_SAVE)
+   target_include_directories(p710_native_inventory_pool_save_tests PRIVATE "${P710_RUST_WORKSPACE}/playtest")
++  target_link_options(p710_native_inventory_pool_save_tests PRIVATE "LINKER:--wrap=ja2_save_pool_read")
+   target_link_options(p710_native_inventory_pool_save_tests PRIVATE "LINKER:--wrap=ja2_save_late_pool")
+   add_dependencies(p710_native_inventory_pool_save_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_inventory_pool_save_tests PRIVATE P710_RUST_SAVE)
+--- a/tests/native-core/native_inventory_pool_save_tests.cpp
++++ b/tests/native-core/native_inventory_pool_save_tests.cpp
+@@ -342,6 +342,18 @@
+ }
+ 
+ #ifdef P710_RUST_SAVE
++#include "pool_read_calls.h"
++static unsigned poolReadCalls = 0;
++static bool poolReadMutation = false;
++extern "C" uint32_t __real_ja2_save_pool_read(Ja2PoolReadHost);
++extern "C" uint32_t __wrap_ja2_save_pool_read(Ja2PoolReadHost host) {
++    ++poolReadCalls;
++    pool_read_calls::Trace trace(host);
++    auto result = __real_ja2_save_pool_read(trace.host());
++    if (!trace.valid(result)) std::abort();
++    if (poolReadMutation && result == 1) { poolReadMutation = false; result = 0; }
++    return result;
++}
+ namespace {
+ unsigned headsWritten;
+ unsigned headsRead;
+@@ -777,6 +789,11 @@
+                           "single last field controls actual consumer");
+             check(consume() && iLastInventoryPoolPageQ[1] == 1 && pInventoryPoolListQ[1].size() == 6,
+                   "healthy page followup in same process");
++            const auto beforeRead = poolReadCalls;
++            poolReadMutation = true;
++            check(!consume() && !poolReadMutation && poolReadCalls == beforeRead + 1,
++                  "pool read dispatch result controls actual reader");
++            check(consume(), "pool read dispatch healthy followup");
+         }
+     }
+ #endif

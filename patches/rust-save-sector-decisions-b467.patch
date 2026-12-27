@@ -1,0 +1,261 @@
+--- a/Tactical/Tactical Save.cpp
++++ b/Tactical/Tactical Save.cpp
+@@ -1,7 +1,7 @@
+ 	#include "types.h"
+ #ifdef P710_RUST_SAVE
+ #include "ja2_save.h"
+-#include <array>
++#include <type_traits>
+ #endif
+ 	#include "MemMan.h"
+ 	#include "message.h"
+@@ -170,27 +170,25 @@
+ constexpr UINT32 MapFileCount = sizeof(MapFiles) / sizeof(MapFiles[0]);
+ 
+ #ifdef P710_RUST_SAVE
+-// Prefix masks validate the selected index without searching again.
+-constexpr auto MapFilePrefixes = [] {
+-	std::array<UINT32, MapFileCount + 1> masks{};
+-	for (UINT32 i = 0; i < MapFileCount; ++i)
+-		masks[i + 1] = masks[i] | MapFiles[i];
+-	return masks;
+-}();
++static_assert(std::is_same_v<decltype(&ja2_save_sector_file), UINT32 (*)(UINT32, UINT32)>);
++static_assert(std::is_same_v<decltype(&ja2_save_sector_file_confirm), UINT8 (*)(UINT32, UINT32, UINT32)>);
+ #endif
+ 
+ UINT32 NextMapFile(UINT32 flags, UINT32 first)
+ {
+ #ifdef P710_RUST_SAVE
+-	const auto next = ja2_save_sector_file(flags, first);
+-	if (next >= first && next <= MapFileCount &&
+-	    !(flags & (MapFilePrefixes[next] & ~MapFilePrefixes[first])) &&
+-	    (next == MapFileCount || (flags & MapFiles[next])))
+-		return next;
+-#endif
++	for (unsigned attempt = 0; attempt < 2; ++attempt)
++	{
++		const auto next = ja2_save_sector_file(flags, first);
++		const auto confirmed = ja2_save_sector_file_confirm(flags, first, next);
++		if (confirmed == 1 && next >= first && next <= MapFileCount) return next;
++	}
++	return MapFileCount + 1; // Unconfirmed, distinct from a confirmed end.
++#else
+ 	for (auto i = first; i < MapFileCount; ++i)
+ 		if (flags & MapFiles[i]) return i;
+ 	return MapFileCount;
++#endif
+ }
+ 
+ // Read flags again after every transfer: callbacks may change later files.
+@@ -201,6 +199,9 @@
+ 	{
+ 		const auto next = NextMapFile(flags(), first);
+ 		if (next == MapFileCount) break;
++#ifdef P710_RUST_SAVE
++		if (next > MapFileCount) return FALSE;
++#endif
+ 		if (!transfer(MapFiles[next])) return FALSE;
+ 		first = next + 1;
+ 	}
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1051,7 +1051,7 @@
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_map_file_save_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_map_file_save_tests PRIVATE P710_RUST_SAVE)
+-  target_link_options(p710_native_map_file_save_tests PRIVATE "LINKER:--wrap=ja2_save_sector_file")
++  target_link_options(p710_native_map_file_save_tests PRIVATE "LINKER:--wrap=ja2_save_sector_file" "LINKER:--wrap=ja2_save_sector_file_confirm")
+   target_link_options(p710_native_map_file_save_tests PRIVATE "LINKER:--wrap=ja2_save_map_knowledge_span_187" "LINKER:--wrap=ja2_save_map_knowledge_prefix_checked_187")
+   add_test(NAME save.map_knowledge_dispatch COMMAND p710_native_map_file_save_tests --map-knowledge-dispatch)
+   add_test(NAME save.mapfiles_dispatch COMMAND p710_native_map_file_save_tests --mapfiles-dispatch)
+--- a/tests/native-core/native_map_file_save_tests.cpp
++++ b/tests/native-core/native_map_file_save_tests.cpp
+@@ -40,22 +40,51 @@
+ }
+ #ifdef P710_RUST_SAVE
+ unsigned sectorIndex, firstIndex, decisions;
+-bool substitute;
+-UINT32 replacement;
+-void resetDecisions() { decisions=sectorIndex=firstIndex=0; }
+-extern "C" UINT32 __real_ja2_save_sector_file(UINT32, UINT32);
++enum class Fault { None, Candidate, Status };
++Fault fault;
++UINT32 replacement, proposed, snapshot, expected;
++unsigned confirmations, retries, injected, targetSector, targetFirst;
++bool persistent, revealNext;
++void resetDecisions() {
++    decisions=sectorIndex=firstIndex=confirmations=retries=injected=0;
++}
++extern "C" decltype(ja2_save_sector_file) __real_ja2_save_sector_file;
+ extern "C" UINT32 __wrap_ja2_save_sector_file(UINT32 value, UINT32 first) {
++    expect(decisions==confirmations && retries<2, "bounded paired attempts");
+     expect(sectorIndex<258 && firstIndex==first && first<10, "map file cursor");
+     const auto current=sectorIndex<256 ? SectorInfo[sectorIndex].uiFlags : underground[sectorIndex-256].uiFlags;
+-    expect(value==current, "fresh flags");
+-    unsigned next=first;
+-    while (next<10 && !(current & types[next])) ++next;
+-    const auto result=__real_ja2_save_sector_file(value, first);
+-    expect(result==next, "Rust file order");
++    expect(value==current && (!retries || value==snapshot), "fresh flags and stable retry");
++    snapshot=value;
++    expected=first;
++    while (expected<10 && !(current & types[expected])) ++expected;
++    proposed=__real_ja2_save_sector_file(value, first);
++    expect(proposed==expected, "Rust file order");
+     ++decisions;
+-    if (next>=9) { ++sectorIndex; firstIndex=0; }
+-    else firstIndex=next+1;
+-    return substitute ? replacement : result;
++    if (fault==Fault::Candidate && (!retries || persistent) &&
++        (!persistent || (sectorIndex==targetSector && first==targetFirst))) {
++        proposed=replacement;
++        ++injected;
++    }
++    return proposed;
++}
++extern "C" decltype(ja2_save_sector_file_confirm) __real_ja2_save_sector_file_confirm;
++extern "C" UINT8 __wrap_ja2_save_sector_file_confirm(UINT32 value, UINT32 first, UINT32 candidate) {
++    expect(++confirmations==decisions && value==snapshot && first==firstIndex && candidate==proposed,
++           "confirmation arguments");
++    auto status=__real_ja2_save_sector_file_confirm(value, first, candidate);
++    expect(status==unsigned(candidate==expected), "confirmation result");
++    if (fault==Fault::Status && (!retries || persistent) &&
++        (!persistent || (sectorIndex==targetSector && first==targetFirst))) {
++        status=UINT8(replacement);
++        ++injected;
++    }
++    if (status!=1) ++retries;
++    else {
++        retries=0;
++        if (expected>=9) { ++sectorIndex; firstIndex=0; }
++        else firstIndex=expected+1;
++    }
++    return status;
+ }
+ #endif
+ void record(UINT32 n) {
+@@ -186,6 +215,10 @@
+     expect(file.name == path, "order, coordinates or file type");
+     record(file.zone); record(file.index);
+     if (calls==stop) return FALSE;
++#ifdef P710_RUST_SAVE
++    // Expose one new file per callback, leaving earlier flags set.
++    if (revealNext && file.index<9) *flags[file.zone] |= types[file.index+1];
++#endif
+     if (mutate && file.index==0) {
+         *flags[file.zone] &= ~types[1];
+         *flags[file.zone] |= types[8];
+@@ -219,7 +252,7 @@
+     expect(loading && !bar && percent==++progress*100/255, "surface progress");
+ }
+ namespace {
+-void run(bool load, unsigned bits, unsigned version, bool restoring, unsigned fail, bool change) {
++void run(bool load, unsigned bits, unsigned version, bool restoring, unsigned fail, bool change, unsigned rejectedZone=4, unsigned completed=0) {
+     ++cases;
+     files.clear();
+     calls=progress=items=deletes=0;
+@@ -237,22 +270,30 @@
+     record(load); record(bits); record(version); record(restoring); record(fail); record(change);
+ #ifdef P710_RUST_SAVE
+     resetDecisions();
++    if (revealNext) for (auto* word : flags) *word=mask(1);
+ #endif
+     CHAR8* cursor=input;
+     const auto ok=load ? LoadMapTempFilesFromSavedGameFile(&cursor) : SaveMapTempFilesToSavedGameFile(stream);
+ #ifdef P710_RUST_SAVE
+-    expect(decisions && (fail || (sectorIndex==258 && firstIndex==0)), "map file dispatch");
+-#endif
+-    expect(bool(ok)==!fail && calls==(fail ? fail : files.size()), "result or transfer count");
+-    expect(cursor==input+(load ? calls-unsigned(!ok) : 0), "final cursor");
+-    const unsigned zone=fail ? files[fail-1].zone : 4;
++    expect(decisions && decisions==confirmations, "paired map file dispatch");
++    if (persistent)
++        expect(injected==2 && retries==2 && sectorIndex==targetSector && firstIndex==targetFirst,
++               "rejected twice at requested cursor");
++    else
++        expect(!retries && (fail || (sectorIndex==258 && firstIndex==0)), "map file dispatch");
++#endif
++    const bool rejected=rejectedZone<4;
++    expect(bool(ok)==(!fail && !rejected) && calls==(rejected ? completed : fail ? fail : files.size()),
++           "result or transfer count");
++    expect(cursor==input+(load ? calls-unsigned(fail!=0) : 0), "final cursor");
++    const unsigned zone=fail ? files[fail-1].zone : rejectedZone;
+     expect(progress==(!load || zone==0 ? 0u : zone==1 ? 255u : 256u), "last progress");
+     unsigned expectedItems=0, expectedDeletes=0;
+     int enemies[256], civilians[256];
+     for (auto& v : enemies) v=-1;
+     for (auto& v : civilians) v=-1;
+     std::array<UINT32,4> end; end.fill(mask(bits));
+-    for (unsigned j=0;j<calls-unsigned(!ok);++j) {
++    for (unsigned j=0;j<calls-unsigned(fail!=0);++j) {
+         const auto& file=files[j];
+         if (change && !file.index) end[file.zone]=(end[file.zone]&~types[1])|types[8];
+         if (!load) continue;
+@@ -302,7 +343,7 @@
+     CHAR8* cursor=input;
+     const auto ok=load ? LoadMapTempFilesFromSavedGameFile(&cursor) : SaveMapTempFilesToSavedGameFile(stream);
+ #ifdef P710_RUST_SAVE
+-    expect(decisions && sectorIndex==258 && firstIndex==0, "map file dispatch");
++    expect(decisions && decisions==confirmations && !retries && sectorIndex==258 && firstIndex==0, "map file dispatch");
+ #endif
+     expect(ok && calls==256 && cursor==input+(load ? 256 : 0), "surface traversal");
+     expect(items==(load ? 26u : 0u) && !deletes && progress==(load ? 256u : 0u), "surface effects");
+@@ -370,15 +411,53 @@
+     flags={&SectorInfo[0].uiFlags,&SectorInfo[255].uiFlags,&underground[0].uiFlags,&underground[1].uiFlags};
+ #ifdef P710_RUST_SAVE
+     if (dispatch) {
++        revealNext=true;
++        for (bool load : {false,true}) run(load,1023,81,true,0,false);
++        revealNext=false;
+         for (UINT32 step : {0u, 3u, 8u, 9u, 10u, 11u, UINT32_MAX}) {
+             replacement=step;
+-            substitute=true;
++            fault=Fault::Candidate;
+             matrix();
+-            substitute=false;
+-            matrix();
++        }
++        for (bool load : {false,true}) for (unsigned v : {77u,78u,80u,81u}) {
++            for (unsigned zone=0;zone<4;++zone) {
++                targetSector=zone ? 254+zone : 0;
++                // Item removes corpse, adds smoke. No lighting: first=9 must confirm end.
++                for (unsigned first : {0u,1u,6u,7u,8u,9u}) {
++                    targetFirst=first;
++                    const unsigned completed=zone*8+(first ? first-unsigned(first>1) : 0);
++                    for (unsigned kind=0;kind<5;++kind) {
++                        replacement=kind==0 ? (first==9 ? 0 : 10) : kind==1 ? 3 :
++                                    kind==2 ? UINT32_MAX : kind==3 ? 0 : 2;
++                        const auto error=kind<3 ? Fault::Candidate : Fault::Status;
++                        fault=error;
++                        run(load,255,v,true,0,true);
++                        persistent=true;
++                        run(load,255,v,true,0,true,zone,completed);
++                        persistent=false;
++                        fault=Fault::None;
++                        run(load,255,v,true,0,true);
++                    }
++                }
++            }
++        }
++        // The pre-81 Gabby adjustment precedes the first decision, even on rejection.
++        gMercProfiles[GABBY].bMercStatus=0;
++        targetSector=targetFirst=0;
++        for (unsigned v : {80u,81u}) {
++            gMercProfiles[GABBY].sSectorX=0;
++            fault=Fault::Status;
++            replacement=0;
++            persistent=true;
++            run(true,255,v,true,0,true,0,0);
++            const auto x=gMercProfiles[GABBY].sSectorX;
++            expect(v==80 ? x==11 || x==4 : x==0, "Gabby version boundary");
++            persistent=false;
++            fault=Fault::None;
++            run(true,255,v,true,0,true);
+         }
+         gpUndergroundSectorInfoHead=nullptr;
+-        std::puts("PASS: map file substitutions with clean follow-ups");
++        std::puts("PASS: confirmed map file retries, rejections and clean follow-ups");
+         return 0;
+     }
+ #endif

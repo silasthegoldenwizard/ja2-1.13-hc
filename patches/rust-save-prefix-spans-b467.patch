@@ -1,0 +1,294 @@
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -7216,56 +7216,6 @@
+ }
+ #endif
+ 
+-static INT32 SaveFixedSpan(UINT32 version)
+-{
+-    constexpr INT32 oldTacticalTailBytes =
+-        sizeof(gTacticalStatus.ubLastRequesterSurgeryTargetID) +
+-        sizeof(gTacticalStatus.ubInterruptPending) +
+-        sizeof(gTacticalStatus.ubDisablePlayerInterrupts);
+-    constexpr INT32 sectorBytes =
+-        sizeof(gWorldSectorX) + sizeof(gWorldSectorY) + sizeof(gbWorldSectorZ);
+-    constexpr INT32 modern = sizeof(TacticalStatusType) + sectorBytes + GAME_CLOCK_WIRE_BYTES;
+-    static_assert(BUGFIX_NPC_DATA_FOR_BIG_MAPS == 110 && oldTacticalTailBytes == 4);
+-    const INT32 expected = modern - (version < BUGFIX_NPC_DATA_FOR_BIG_MAPS ? oldTacticalTailBytes : 0);
+-#ifdef P710_RUST_SAVE
+-    const auto span = ja2_save_fixed_span(version, sizeof(TacticalStatusType),
+-        sectorBytes, GAME_CLOCK_WIRE_BYTES);
+-    // A valid width for the other version would shift every following reader.
+-    return span == expected ? span : 0;
+-#else
+-    return expected;
+-#endif
+-}
+-
+-#if defined(P710_NATIVE_HOST)
+-INT32 NativeTestSaveFixedSpan(UINT32 version)
+-{
+-    return SaveFixedSpan(version);
+-}
+-#endif
+-
+-static std::size_t SaveEventSpan(std::size_t available, UINT32 count)
+-{
+-#ifdef P710_RUST_SAVE
+-    const auto span = ja2_save_event_span(available, count, sizeof(STRATEGICEVENT));
+-    // Check the exact event count before using the offset for the laptop and profiles.
+-    if (span < sizeof(count) || span > available) return 0;
+-    const auto bytes = span - sizeof(count);
+-    return bytes % sizeof(STRATEGICEVENT) == 0 && bytes / sizeof(STRATEGICEVENT) == count ? span : 0;
+-#else
+-    if (available < sizeof(count) || count > (available - sizeof(count)) / sizeof(STRATEGICEVENT))
+-        return 0;
+-    return sizeof(count) + std::size_t{count} * sizeof(STRATEGICEVENT);
+-#endif
+-}
+-
+-#if defined(P710_NATIVE_HOST)
+-std::size_t NativeTestSaveEventSpan(std::size_t available, UINT32 count)
+-{
+-    return SaveEventSpan(available, count);
+-}
+-#endif
+-
+ #ifdef P710_RUST_SAVE
+ // A single damaged field leaves two witnesses. Only accept a scalar recheck
+ // if both agree with it; never pick either half of a mismatched pair alone.
+@@ -7276,6 +7226,63 @@
+     const unsigned matches = unsigned(answer.value == checked) + unsigned(answer.copy == checked) +
+                              unsigned(answer.complement == ~checked);
+     return matches >= 2 ? checked : 0;
++}
++#endif
++
++static INT32 SaveFixedSpan(UINT32 version)
++{
++    constexpr INT32 oldTacticalTailBytes =
++        sizeof(gTacticalStatus.ubLastRequesterSurgeryTargetID) +
++        sizeof(gTacticalStatus.ubInterruptPending) +
++        sizeof(gTacticalStatus.ubDisablePlayerInterrupts);
++    constexpr INT32 sectorBytes =
++        sizeof(gWorldSectorX) + sizeof(gWorldSectorY) + sizeof(gbWorldSectorZ);
++    static_assert(BUGFIX_NPC_DATA_FOR_BIG_MAPS == 110 && oldTacticalTailBytes == 4);
++#ifdef P710_RUST_SAVE
++    constexpr auto status = sizeof(TacticalStatusType);
++    const auto answer = ja2_save_fixed_span_checked(version, status, sectorBytes, GAME_CLOCK_WIRE_BYTES);
++    const auto span = ProfileExtent(answer, [=] {
++        return ja2_save_fixed_span(version, status, sectorBytes, GAME_CLOCK_WIRE_BYTES);
++    });
++    if (!span || span > INT32_MAX) return 0;
++    const auto bytes = static_cast<INT32>(span);
++    return ja2_save_fixed_span_confirm(version, status, sectorBytes, GAME_CLOCK_WIRE_BYTES, bytes) == 1
++        ? bytes : 0;
++#else
++    constexpr INT32 modern = sizeof(TacticalStatusType) + sectorBytes + GAME_CLOCK_WIRE_BYTES;
++    const INT32 expected = modern - (version < BUGFIX_NPC_DATA_FOR_BIG_MAPS ? oldTacticalTailBytes : 0);
++    return expected;
++#endif
++}
++
++#if defined(P710_NATIVE_HOST)
++INT32 NativeTestSaveFixedSpan(UINT32 version)
++{
++    return SaveFixedSpan(version);
++}
++#endif
++
++static std::size_t SaveEventSpan(std::size_t available, UINT32 count)
++{
++#ifdef P710_RUST_SAVE
++    constexpr auto width = sizeof(STRATEGICEVENT);
++    const auto answer = ja2_save_event_span_checked(available, count, width);
++    const auto span = ProfileExtent(answer, [=] {
++        return ja2_save_event_span(available, count, width);
++    });
++    if (span < sizeof(count) || span > available) return 0;
++    return ja2_save_event_span_confirm(available, count, width, span) == 1 ? span : 0;
++#else
++    if (available < sizeof(count) || count > (available - sizeof(count)) / sizeof(STRATEGICEVENT))
++        return 0;
++    return sizeof(count) + std::size_t{count} * sizeof(STRATEGICEVENT);
++#endif
++}
++
++#if defined(P710_NATIVE_HOST)
++std::size_t NativeTestSaveEventSpan(std::size_t available, UINT32 count)
++{
++    return SaveEventSpan(available, count);
+ }
+ #endif
+ 
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1297,7 +1297,9 @@
+     "LINKER:--wrap=ja2_save_load_slot"
+     "LINKER:--wrap=ja2_save_option_source"
+     "LINKER:--wrap=ja2_save_fixed_span"
++    "LINKER:--wrap=ja2_save_fixed_span_checked"
+     "LINKER:--wrap=ja2_save_event_span"
++    "LINKER:--wrap=ja2_save_event_span_checked"
+     "LINKER:--wrap=ja2_save_laptop_span"
+     "LINKER:--wrap=ja2_save_laptop_span_checked"
+     "LINKER:--wrap=ja2_save_profile_span_checked"
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -312,7 +312,17 @@
+ GAME_OPTIONS expectedOptions{}, frontOptions{};
+ bool legacyOptions() { return optionCommit && optionVersion < 120; }
+ bool sourceEffect;
+-unsigned fixedCalls;
++unsigned fixedCalls, fixedRetries, eventRetries;
++enum class PrefixFault { Consistent, BadRetry, Value, Copy, Complement, Clean };
++constexpr PrefixFault prefixFaults[] = {
++    PrefixFault::Consistent, PrefixFault::Clean, PrefixFault::BadRetry, PrefixFault::Clean,
++    PrefixFault::Value, PrefixFault::Copy, PrefixFault::Complement, PrefixFault::Clean
++};
++constexpr unsigned prefixRuns = sizeof prefixFaults / sizeof *prefixFaults;
++PrefixFault prefixFault;
++bool prefixRejected() {
++    return prefixFault == PrefixFault::Consistent || prefixFault == PrefixFault::BadRetry;
++}
+ bool fixedEffect, swapFixed;
+ UINT32 fixedVersion;
+ unsigned eventSpanCalls, eventEffect;
+@@ -958,8 +968,29 @@
+ extern "C" decltype(ja2_save_fixed_span) __wrap_ja2_save_fixed_span;
+ extern "C" int32_t __wrap_ja2_save_fixed_span(uint32_t version, std::size_t status,
+                                               std::size_t sector, std::size_t clock) {
++    check(fixedEffect && ++fixedRetries == 1 && !p.world && version == fixedVersion);
+     const auto span = __real_ja2_save_fixed_span(version, status, sector, clock);
+-    if (!p.active) return span;
++    return prefixFault == PrefixFault::BadRetry ? (span == 819 ? 823 : 819) : span;
++}
++Ja2SaveProfileExtent damagePrefix(Ja2SaveProfileExtent answer, std::size_t wrong) {
++    switch (prefixFault) {
++    case PrefixFault::Consistent: return {wrong, ~wrong, wrong};
++    case PrefixFault::BadRetry:
++    case PrefixFault::Value: answer.value = wrong; break;
++    case PrefixFault::Copy: answer.copy = wrong; break;
++    case PrefixFault::Complement: answer.complement = ~wrong; break;
++    case PrefixFault::Clean: break;
++    }
++    return answer;
++}
++extern "C" decltype(ja2_save_fixed_span_checked) __real_ja2_save_fixed_span_checked;
++extern "C" decltype(ja2_save_fixed_span_checked) __wrap_ja2_save_fixed_span_checked;
++extern "C" Ja2SaveProfileExtent __wrap_ja2_save_fixed_span_checked(
++    uint32_t version, std::size_t status, std::size_t sector, std::size_t clock) {
++    auto answer = __real_ja2_save_fixed_span_checked(version, status, sector, clock);
++    if (!p.active) return answer;
++    const auto span = answer.value;
++    check(answer.copy == span && answer.complement == ~span);
+     ++fixedCalls;
+     const UINT32 expected = optionCommit ? optionVersion : fixedEffect ? fixedVersion : scenario == Scenario::OldCommit ? 64 :
+         scenario == Scenario::TacticalShort109 || scenario == Scenario::ClockShort109 ? 109 :
+@@ -967,12 +998,28 @@
+     check(p.headerReached && gameStatePreserved() && p.world == 0 && !tacticalCalls);
+     check(version == expected && status == sizeof(TacticalStatusType) && sector == 5 && clock == 62);
+     check(span == (expected < 110 ? 819 : 823));
+-    return swapFixed ? (span == 819 ? 823 : 819) : span;
++    return fixedEffect ? damagePrefix(answer, span == 819 ? 823 : 819) : answer;
+ }
+ extern "C" decltype(ja2_save_event_span) __real_ja2_save_event_span;
+ extern "C" decltype(ja2_save_event_span) __wrap_ja2_save_event_span;
++std::size_t wrongEventSpan(std::size_t span) {
++    if (eventEffect == 1) return 0;
++    if (eventEffect == 2) return SIZE_MAX;
++    if (eventEffect == 3) return 3;
++    return span + 1;
++}
+ extern "C" std::size_t __wrap_ja2_save_event_span(std::size_t available, uint32_t count, std::size_t width) {
++    check(eventEffect && ++eventRetries == 1 && !p.world && count == 1 && available == p.logical - eventOffset);
+     const auto span = __real_ja2_save_event_span(available, count, width);
++    return prefixFault == PrefixFault::BadRetry ? wrongEventSpan(span) : span;
++}
++extern "C" decltype(ja2_save_event_span_checked) __real_ja2_save_event_span_checked;
++extern "C" decltype(ja2_save_event_span_checked) __wrap_ja2_save_event_span_checked;
++extern "C" Ja2SaveProfileExtent __wrap_ja2_save_event_span_checked(
++    std::size_t available, uint32_t count, std::size_t width) {
++    auto answer = __real_ja2_save_event_span_checked(available, count, width);
++    const auto span = answer.value;
++    if (p.active) check(answer.copy == span && answer.complement == ~span);
+     if (fixedEffect) {
+         ++eventSpanCalls;
+         check(p.active && !swapFixed && !p.world && tacticalCalls == 1 && count == 0 && span == 4);
+@@ -986,14 +1033,10 @@
+         check(span == (available < full ? 0u : full));
+         if (eventEffect) {
+             check(available == full + laptopHeader + profileFixtureBytes());
+-            if (eventEffect == 1) return 0;
+-            if (eventEffect == 2) return SIZE_MAX;
+-            if (eventEffect == 3) return 3;
+-            // In bounds, but would shift the laptop and all profile counts.
+-            return span + 1;
+-        }
+-    }
+-    return span;
++            return damagePrefix(answer, wrongEventSpan(span));
++        }
++    }
++    return answer;
+ }
+ extern "C" decltype(ja2_save_laptop_span_checked) __real_ja2_save_laptop_span_checked;
+ extern "C" decltype(ja2_save_laptop_span_checked) __wrap_ja2_save_laptop_span_checked;
+@@ -1974,9 +2017,9 @@
+     constexpr Scenario semanticScenarios[] = {
+         Scenario::Inventory, Scenario::Attachment, Scenario::Version, Scenario::OldCommit
+     };
+-    const unsigned runs = optionCommit ? 5u : fixedEffect ? 4u : semantic || semanticEffects
++    const unsigned runs = optionCommit ? 5u : fixedEffect ? 2 * prefixRuns : semantic || semanticEffects
+         ? sizeof semanticScenarios / sizeof *semanticScenarios
+-        : (eventCases ? (laptopEffect ? sizeof laptopFaults / sizeof *laptopFaults : laptopCases ? laptopAbsentCase + 1u : eventEffects ? 4u : 3u) : tacticalShort || clockShort ? 2u :
++        : (eventCases ? (laptopEffect ? sizeof laptopFaults / sizeof *laptopFaults : laptopCases ? laptopAbsentCase + 1u : eventEffects ? 4 * prefixRuns : 3u) : tacticalShort || clockShort ? 2u :
+             (headerReturns || preflight || commit || tacticalReject || tacticalTeamReject || tacticalEntry || clockEntry
+             ? 1u
+             : (effects ? sizeof targets / sizeof *targets : sizeof cases / sizeof *cases)));
+@@ -1989,11 +2032,12 @@
+                             (tacticalTeamReject ? Scenario::TacticalTeamReject :
+                             (tacticalEntry ? Scenario::TacticalEntry :
+                                 (clockEntry ? Scenario::ClockEntry : Scenario::Ordinary))))))));
++        prefixFault = prefixFaults[iCase % prefixRuns];
++        fixedRetries = eventRetries = 0;
+         if (fixedEffect) {
+-            // Same complete prefix twice per version, only the first ABI result is changed.
+             scenario = Scenario::OldCommit;
+-            fixedVersion = iCase < 2 ? 109 : 110;
+-            swapFixed = iCase % 2 == 0;
++            fixedVersion = iCase < prefixRuns ? 109 : 110;
++            swapFixed = prefixRejected();
+         }
+         if (optionCommit) {
+             constexpr UINT32 versions[] = {101, 102, 119, 120, 120};
+@@ -2006,9 +2050,10 @@
+         sourceCalls = 0;
+         fixedCalls = 0;
+         eventSpanCalls = 0;
+-        eventEffect = eventEffects ? iCase + 1 : 0;
++        eventEffect = eventEffects ? iCase / prefixRuns + 1 : 0;
+         laptopCase = laptopEffect ? 7u : iCase;
+         eventRead = eventCases && !eventEffects && (laptopCases ? (iCase & 1u) != 0 : iCase == 2);
++        if (eventEffects) eventRead = !prefixRejected();
+         laptopFault = laptopEffect ? laptopFaults[iCase] : LF::Clean;
+         if (laptopEffect)
+             eventRead = laptopFault == LF::Clean || laptopFault == LF::Shift ||
+@@ -2108,6 +2153,9 @@
+         const unsigned expectedMessageCalls = scenario == Scenario::Inventory ||
+             scenario == Scenario::Attachment || scenario == Scenario::Version ? 1u : 0u;
+         check(preflightCalls == expectedPreflightCalls && messageCalls == expectedMessageCalls);
++        const bool prefixRetry = prefixFault != PrefixFault::Consistent && prefixFault != PrefixFault::Clean;
++        check(fixedRetries == unsigned(fixedEffect && prefixRetry));
++        check(eventRetries == unsigned(eventEffects && prefixRetry));
+         if (fixedEffect)
+             check(eventSpanCalls == (swapFixed ? 0u : 1u) && laptopRustCalls == eventSpanCalls);
+         if (eventCases) {
+@@ -2125,6 +2173,7 @@
+             ? expectedPreflightCalls + expectedMessageCalls : 0u));
+ #else
+         check(sourceCalls == 0 && eventSpanCalls == 0 && laptopRustCalls == 0);
++        check(fixedRetries == 0 && eventRetries == 0);
+         check(preflightCalls == 0 && messageCalls == 0 && semanticInjections == 0);
+ #endif
+         if (record || !p.ok) {

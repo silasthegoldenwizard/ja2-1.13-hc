@@ -1,0 +1,304 @@
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -9662,33 +9662,52 @@
+ namespace {
+ constexpr UINT32 RestoreProfileBody = 1, VoiceFromSlot = 2, TypeFromTable = 4;
+ 
++#ifdef P710_RUST_SAVE
++// One damaged field leaves two independent witnesses for the legacy retry.
++// Never infer a decision from a split vote or pass the error sentinel to a reader.
++template<class Answer, class Retry, class Valid>
++UINT32 CheckedLoadDecision(Answer answer, Retry retry, Valid valid)
++{
++	const UINT32 a = answer.value, b = ~answer.complement, c = answer.copy;
++	if (a == b && b == c && valid(a)) return a;
++	const UINT32 value = retry();
++	if (valid(value) && (int(value == a) + int(value == b) + int(value == c) >= 2))
++		return value;
++	return UINT32_MAX;
++}
++
++#endif
++
+ UINT32 SavedProfileCount(UINT32 version)
+ {
+ 	static_assert(NUM_PROFILES_v111 <= NUM_PROFILES && NUM_PROFILES <= UINT16_MAX);
+-	const UINT32 expected = version < STOMP12_SAVEGAME_DATATYPE_CHANGE ? NUM_PROFILES_v111 : NUM_PROFILES;
+ #ifdef P710_RUST_SAVE
+ 	static_assert(STOMP12_SAVEGAME_DATATYPE_CHANGE == 111 && NUM_PROFILES_v111 == 170 && NUM_PROFILES == 255);
+-	const auto count = ja2_save_profile_count(version);
+-	// Even a smaller in-bounds value can shift every following reader.
+-	if (count == expected) return count;
+-#endif
+-	return expected;
++	return CheckedLoadDecision(ja2_save_profile_count_checked(version),
++		[=] { return ja2_save_profile_count(version); },
++		[](UINT32 count) { return count == NUM_PROFILES_v111 || count == NUM_PROFILES; });
++#else
++	return version < STOMP12_SAVEGAME_DATATYPE_CHANGE ? NUM_PROFILES_v111 : NUM_PROFILES;
++#endif
+ }
+ 
+ UINT32 LoadedProfileAction(UINT32 version, INT8 lifeMax)
+ {
+ #ifdef P710_RUST_SAVE
+ 	static_assert(SEPARATE_VOICESETS == 173 && PROFILETYPE_STORED == 180);
+-	const auto action = ja2_save_profile_action(version, lifeMax);
+-	if (!(action & ~(RestoreProfileBody | VoiceFromSlot | TypeFromTable)) &&
+-	    bool(action & RestoreProfileBody) == (lifeMax <= 0) &&
+-	    bool(action & VoiceFromSlot) == (version < SEPARATE_VOICESETS) &&
+-	    bool(action & TypeFromTable) == (version < PROFILETYPE_STORED)) return action;
+-#endif
++	return CheckedLoadDecision(ja2_save_profile_action_checked(version, lifeMax),
++		[=] { return ja2_save_profile_action(version, lifeMax); },
++		[=](UINT32 action) {
++			const auto extensions = action & ~RestoreProfileBody;
++			return bool(action & RestoreProfileBody) == (lifeMax <= 0) &&
++				(!extensions || extensions == TypeFromTable || extensions == (VoiceFromSlot | TypeFromTable));
++		});
++#else
+ 	UINT32 fallback = lifeMax <= 0 ? RestoreProfileBody : 0;
+ 	if (version < SEPARATE_VOICESETS) fallback |= VoiceFromSlot;
+ 	if (version < PROFILETYPE_STORED) fallback |= TypeFromTable;
+ 	return fallback;
++#endif
+ }
+ }
+ 
+@@ -9696,6 +9715,9 @@
+ {
+ 	MERCPROFILESTRUCT tempMercProfile;
+ 	const UINT32 count = SavedProfileCount(guiCurrentSaveGameVersion);
++#ifdef P710_RUST_SAVE
++	if (count == UINT32_MAX) return FALSE;
++#endif
+ 	for (UINT16 cnt = 0; cnt < count; ++cnt)
+ 	{
+ 		tempMercProfile = gMercProfiles[cnt];
+@@ -9706,6 +9728,9 @@
+ 
+ 		auto& profile = gMercProfiles[cnt];
+ 		const auto action = LoadedProfileAction(guiCurrentSaveGameVersion, profile.bLifeMax);
++#ifdef P710_RUST_SAVE
++		if (action == UINT32_MAX) return FALSE;
++#endif
+ 		// The legacy assignment restores only the POD and three inventory vectors.
+ 		if (action & RestoreProfileBody) profile = tempMercProfile;
+ 		if (action & VoiceFromSlot) profile.usVoiceIndex = cnt;
+@@ -9818,23 +9843,10 @@
+ constexpr UINT32 ReadSoldier = 1, RecoverCost = 2, FixGermanNeutral = 4, ResetAttacker = 8;
+ 
+ #ifdef P710_RUST_SAVE
+-// One damaged field leaves two independent witnesses for the legacy retry.
+-// Never infer a decision from a split vote or pass the error sentinel to a reader.
+-template<class Retry, class Valid>
+-UINT32 SoldierDecision(Ja2SaveSoldierDecision answer, Retry retry, Valid valid)
+-{
+-	const UINT32 a = answer.value, b = ~answer.complement, c = answer.copy;
+-	if (a == b && b == c && valid(a)) return a;
+-	const UINT32 value = retry();
+-	if (valid(value) && (int(value == a) + int(value == b) + int(value == c) >= 2))
+-		return value;
+-	return UINT32_MAX;
+-}
+-
+ UINT32 SavedSoldierSlot(UINT32 version, UINT8 active)
+ {
+ 	static_assert(TOTAL_SOLDIERS == 1284);
+-	return SoldierDecision(ja2_save_soldier_slot_checked(version, active),
++	return CheckedLoadDecision(ja2_save_soldier_slot_checked(version, active),
+ 		[=] { return ja2_save_soldier_slot(version, active); },
+ 		[=](UINT32 plan) {
+ 			return !active ? plan == 0 : plan == ReadSoldier || plan == (ReadSoldier | ResetAttacker) ||
+@@ -9846,7 +9858,7 @@
+ UINT32 SavedKeyCount(UINT32 version, UINT8 present)
+ {
+ 	static_assert(NUM_KEYS_OLD == 64 && NUM_KEYS == 255);
+-	return SoldierDecision(ja2_save_soldier_keys_checked(version, present),
++	return CheckedLoadDecision(ja2_save_soldier_keys_checked(version, present),
+ 		[=] { return ja2_save_soldier_keys(version, present); },
+ 		[=](UINT32 count) { return !present ? count == 0 : count == NUM_KEYS_OLD || count == NUM_KEYS; });
+ }
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1178,7 +1178,7 @@
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_save_header_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_save_header_tests PRIVATE P710_RUST_SAVE)
+-  foreach(symbol IN ITEMS embedded_step restore_next soldier_slot soldier_keys soldier_slot_checked soldier_keys_checked soldier_span_187 soldier_path_count soldier_waypoint profile_items profile_item opinion_columns expand_opinion profile_prefix profile_span profile_prefix_checked profile_span_checked profile_count profile_action header_route quick_load slot hint navigate shortcut turn layout select filename header version field read elements
++  foreach(symbol IN ITEMS embedded_step restore_next soldier_slot soldier_keys soldier_slot_checked soldier_keys_checked soldier_span_187 soldier_path_count soldier_waypoint profile_items profile_item opinion_columns expand_opinion profile_prefix profile_span profile_prefix_checked profile_span_checked profile_count profile_action profile_count_checked profile_action_checked header_route quick_load slot hint navigate shortcut turn layout select filename header version field read elements
+       history_encode history_decode finance_encode finance_decode
+       history_page finance_page ledger_count ledger_last
+       finance_scan finance_sum finance_debits posting cash_pack cash_unpack
+--- a/tests/native-core/native_save_header_tests.cpp
++++ b/tests/native-core/native_save_header_tests.cpp
+@@ -1521,31 +1521,61 @@
+ 
+ #ifdef P710_RUST_SAVE
+ struct ProfileProbe {
+-    UINT32 version, countResult, actionResult;
+-    int calls, index;
+-    bool active, replaceCount, replaceAction;
++    UINT32 version, substitute, original;
++    int calls, index, field, target, retries;
++    bool active, badRetry, currentBody, pending;
++
++    void disturb(Ja2SaveProfileDecision& answer, int slot) {
++        if (!field || slot != target) return;
++        original = answer.value;
++        if (substitute == original) throw std::runtime_error("ineffective profile fault");
++        if (field == 1) answer.value = substitute;
++        if (field == 2) answer.complement = ~substitute;
++        if (field == 3) answer.copy = substitute;
++        pending = true;
++    }
++    UINT32 retry(UINT32 value, int slot) {
++        if (!active || !pending || slot != target || value != original || ++retries != 1)
++            throw std::runtime_error("unexpected profile retry");
++        pending = false;
++        return badRetry ? substitute : value;
++    }
+ };
+ ProfileProbe profileProbe;
+ extern "C" UINT32 __real_ja2_save_profile_count(UINT32);
+ extern "C" UINT32 __wrap_ja2_save_profile_count(UINT32 version) {
+-    const auto count = __real_ja2_save_profile_count(version);
+-    auto& p = profileProbe;
+-    if (!p.active) return count;
+-    if (version != p.version || p.calls++ != 0 || p.index || count != (version < 111 ? 170u : 255u))
+-        throw std::runtime_error("profile count input or result");
+-    return p.replaceCount ? p.countResult : count;
++    if (version != profileProbe.version) throw std::runtime_error("profile count retry version");
++    return profileProbe.retry(__real_ja2_save_profile_count(version), -1);
+ }
+ extern "C" UINT32 __real_ja2_save_profile_action(UINT32, INT8);
+ extern "C" UINT32 __wrap_ja2_save_profile_action(UINT32 version, INT8 life) {
+-    const auto action = __real_ja2_save_profile_action(version, life);
+     auto& p = profileProbe;
+-    if (!p.active) return action;
++    if (version != p.version || life != fixtureLife(p.index - 1)) throw std::runtime_error("profile retry input");
++    return p.retry(__real_ja2_save_profile_action(version, life), p.index - 1);
++}
++extern "C" Ja2SaveProfileDecision __real_ja2_save_profile_count_checked(UINT32);
++extern "C" Ja2SaveProfileDecision __wrap_ja2_save_profile_count_checked(UINT32 version) {
++    auto answer = __real_ja2_save_profile_count_checked(version);
++    auto& p = profileProbe;
++    if (!p.active) return answer;
++    if (version != p.version || p.calls++ != 0 || p.index || answer.value != (version < 111 ? 170u : 255u))
++        throw std::runtime_error("profile count input or result");
++    p.disturb(answer, -1);
++    // Exercise the real loop with the historic count and current writer records.
++    if (p.currentBody) guiCurrentSaveGameVersion = SAVE_GAME_VERSION;
++    return answer;
++}
++extern "C" Ja2SaveProfileDecision __real_ja2_save_profile_action_checked(UINT32, INT8);
++extern "C" Ja2SaveProfileDecision __wrap_ja2_save_profile_action_checked(UINT32 version, INT8 life) {
++    auto answer = __real_ja2_save_profile_action_checked(version, life);
++    auto& p = profileProbe;
++    if (!p.active) return answer;
+     const UINT32 expected = (version < 173 ? 6u : version < 180 ? 4u : 0u) + unsigned(life <= 0);
+-    if (version != p.version || p.calls != 1 || p.index >= NUM_PROFILES || life != fixtureLife(p.index) ||
+-        life != gMercProfiles[p.index].bLifeMax || action != expected)
+-        throw std::runtime_error("profile action input or result");
+-    ++p.index;
+-    return p.replaceAction ? p.actionResult : action;
++    if (p.pending || version != (p.currentBody ? SAVE_GAME_VERSION : p.version) || p.calls != 1 ||
++        p.index >= NUM_PROFILES || life != fixtureLife(p.index) || life != gMercProfiles[p.index].bLifeMax ||
++        answer.value != expected) throw std::runtime_error("profile action input or result");
++    p.disturb(answer, p.index++);
++    return answer;
+ }
+ #endif
+ 
+@@ -1563,12 +1593,34 @@
+     auto& p = profileProbe;
+     p.active = true;
+     p.version = version;
+-    p.calls = p.index = 0;
++    p.calls = p.index = p.retries = 0;
++    p.pending = false;
+ #endif
+     const auto loaded = LoadSavedMercProfiles(&cursor);
+ #ifdef P710_RUST_SAVE
+     p.active = false;
+-    if (p.calls != 1 || p.index != (success ? NUM_PROFILES : broken))
++    if (p.calls != 1 || p.pending || p.retries != int(p.field != 0))
++        throw std::runtime_error("profile calls or retry count");
++    if (p.badRetry || p.currentBody) {
++        const int read = p.badRetry ? p.target + 1 : version < 111 ? 170 : 255;
++        check(bool(loaded) == !p.badRetry && !gfBufferLoadFailed && p.index == read &&
++              cursor == data.data() + stride * read, "profile stop position");
++        for (int i = 0; i < NUM_PROFILES; ++i) {
++            const auto& m = gMercProfiles[i];
++            const bool unread = i >= read;
++            const bool restored = !unread && !(p.badRetry && i == p.target) && fixtureLife(i) <= 0;
++            const bool live = unread || restored;
++            check(m.bLifeMax == (live ? 80 : fixtureLife(i)) && m.zName[0] == (live ? L'L' : L'S') &&
++                  m.inv == std::vector<int>{live ? 902 : 102, i} && m.bInvStatus == std::vector<int>{live ? 9 : 6, 3} &&
++                  m.bInvNumber == std::vector<int>{1, live ? 3 : 2} && m.usBackground == (unread ? 701 : 405) &&
++                  m.usVoiceIndex == (unread ? 0x21000000u : 0xf0000000u) + i &&
++                  m.Type == (unread ? 0x10000000u : 0xe0000000u) + i, "profile state at stop");
++        }
++        gpLoadBufferStart = nullptr;
++        giLoadBufferSize = 0;
++        return;
++    }
++    if (p.index != (success ? NUM_PROFILES : broken))
+         throw std::runtime_error("unexpected profile count or action after failed read");
+ #endif
+     const auto consumed = cursor - data.data();
+@@ -1611,21 +1663,39 @@
+ void profileDispatch() {
+     const auto source = saveProfiles();
+     auto& p = profileProbe;
+-    for (UINT32 count : {0u, 169u, 170u, 254u, 256u, UINT32_MAX}) {
+-        p.replaceCount = true;
+-        p.countResult = count;
+-        profileCase(source, -1);
+-        p.replaceCount = false;
+-        profileCase(source, -1);
+-    }
+-    for (UINT32 version : {172u, 173u, 179u, 180u, 187u}) {
+-        const auto block = version < 185 ? olderProfiles(source, version) : source;
+-        for (UINT32 mask : {0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, UINT32_MAX}) {
+-            p.replaceAction = true;
+-            p.actionResult = mask;
+-            profileCase(block, -1, version);
+-            p.replaceAction = false;
+-            profileCase(block, -1, version);
++    for (int field : {1, 2, 3}) {
++        for (UINT32 version : {110u, 111u, 187u, UINT32_MAX}) {
++            for (UINT32 count : {0u, 169u, 170u, 254u, 255u, 256u, UINT32_MAX}) {
++                if (count == (version < 111 ? 170u : 255u)) continue;
++                for (bool bad : {false, true}) {
++                    p.currentBody = version < 112;
++                    p.field = field;
++                    p.target = -1;
++                    p.substitute = count;
++                    p.badRetry = bad;
++                    profileCase(source, -1, version);
++                    p = {};
++                    profileCase(source, -1);
++                }
++            }
++        }
++        for (UINT32 version : {172u, 173u, 179u, 180u, 187u, UINT32_MAX}) {
++            const auto block = version < 185 ? olderProfiles(source, version) : source;
++            for (UINT32 mask : {0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, UINT32_MAX}) {
++                const int slot = 254;
++                if (mask == (version < 173 ? 7u : version < 180 ? 5u : 1u)) continue;
++                p.field = field;
++                p.target = slot;
++                p.substitute = mask;
++                profileCase(block, -1, version);
++                if (version >= 180) {
++                    p.target = 4;
++                    p.badRetry = true;
++                    profileCase(block, -1, version);
++                }
++                p = {};
++                profileCase(block, -1, version);
++            }
+         }
+     }
+ }

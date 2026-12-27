@@ -6,7 +6,7 @@ from pathlib import Path
 
 from game_probe import GameLink
 from parity_cache import CACHE, require
-from playtest.backends import all_adapters
+from playtest.backends import complete_exports, all_adapters
 from playtest.calls import parse
 
 
@@ -48,6 +48,6 @@ def surface_probe(run, profiles):
             run(side + "-flaechen", [game, link.work])
             results[side] = (link.work / "surface.bin").read_bytes()
             if counted:
-                counts = parse((link.work / "rust-calls.dat").read_text(), set().union(*adapters.values()))
+                counts = parse((link.work / "rust-calls.dat").read_text(), complete_exports(set().union(*adapters.values())))
                 run.info["flaechen_abi"] = verify_counts(counts)
         run.info["flaechen"] = compare_buffers(results["cpp"], results["rust"])

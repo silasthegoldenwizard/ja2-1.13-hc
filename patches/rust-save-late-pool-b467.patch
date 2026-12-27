@@ -1,0 +1,188 @@
+--- a/Strategic/Map Screen Interface Map Inventory.cpp
++++ b/Strategic/Map Screen Interface Map Inventory.cpp
+@@ -4240,8 +4240,54 @@
+ #endif
+ }
+ 
++#ifdef P710_RUST_SAVE
++struct LatePoolHost {
++    UINT8 slot;
++    CHAR8 path[1024];
++    HWFILE file = 0;
++    std::optional<PoolLoad> load;
++    std::exception_ptr error;
++    static Ja2LatePoolReply Event(void* opaque, std::uint8_t action) noexcept {
++        auto& self = *static_cast<LatePoolHost*>(opaque);
++        Ja2LatePoolReply reply{};
++        try {
++            switch (action) {
++            case 0: ResetMapInventoryOffsets(); break;
++            case 1:
++                CreateSavedGameFileNameFromNumber(self.slot, self.path);
++                strcat(self.path, ".IPQ"); break;
++            case 2:
++                if (FileExists(self.path))
++                    self.file = FileOpen(self.path, FILE_ACCESS_READ|FILE_OPEN_EXISTING, FALSE);
++                reply.success = self.file != 0; break;
++            case 3: MemFreeInventoryPoolQ(); break;
++            case 4: self.load.emplace(); break;
++            case 5: reply.success = ReadInventoryPoolQ(self.file) != FALSE; break;
++            case 6: FileClose(self.file); break;
++            case 7: self.load->lbe.committed = true; break;
++            default: throw std::logic_error("late pool action");
++            }
++        } catch (const std::bad_alloc&) {
++            self.error = std::current_exception();
++            reply.status = 1;
++        } catch (...) {
++            self.error = std::current_exception();
++            reply.status = 2;
++        }
++        return reply;
++    }
++};
++#endif
++
+ BOOLEAN	LoadInventoryPoolQ (UINT8 ubSaveGameID)
+ {
++#ifdef P710_RUST_SAVE
++    LatePoolHost host{};
++    host.slot = ubSaveGameID;
++    const auto result = ja2_save_late_pool({&host, LatePoolHost::Event});
++    if (result == UINT32_MAX && host.error) std::rethrow_exception(host.error);
++    return result == 1;
++#else
+ 	BOOLEAN ret;
+ 	CHAR8 tmpbuf[1024];
+ 	HWFILE hFile = 0;
+@@ -4290,6 +4336,7 @@
+ 	FileClose(hFile);
+ 	load.lbe.committed = ret != FALSE;
+ 	return(ret);
++#endif
+ }
+ 
+ BOOLEAN MemFreeInventoryPoolQ(void)
+--- a/tests/native-core/native_inventory_pool_save_tests.cpp
++++ b/tests/native-core/native_inventory_pool_save_tests.cpp
+@@ -39,6 +39,49 @@
+ #include "ja2_save.h"
+ #endif
+ 
++
++#ifdef P710_RUST_SAVE
++#include "late_pool_calls.h"
++static unsigned lateCalls=0, lateNullCalls=0;
++extern "C" uint32_t __real_ja2_save_late_pool(Ja2LatePoolHost);
++extern "C" uint32_t __wrap_ja2_save_late_pool(Ja2LatePoolHost host) {
++    ++lateCalls;
++    if(!host.context || !host.event) ++lateNullCalls;
++    late_pool_calls::Trace trace(host);
++    const auto result=__real_ja2_save_late_pool(trace.host());
++    if(!trace.valid(result) || trace.valid(result^1u)) std::abort();
++    return result;
++}
++static void lateAbiTests() {
++    static_assert(sizeof(Ja2LatePoolReply)==8 && offsetof(Ja2LatePoolReply,success)==4);
++    struct Mock {
++        unsigned read,close,next=0,calls=0;
++        static Ja2LatePoolReply event(void* p,uint8_t a) noexcept {
++            auto& m=*static_cast<Mock*>(p);
++            if(a!=m.next++) std::abort();
++            ++m.calls;
++            return {a==5?m.read:a==6?m.close:0,1};
++        }
++    };
++    unsigned before=lateCalls;
++    for(unsigned read=0;read<3;++read)for(unsigned close=0;close<3;++close) {
++        Mock m{read,close};
++        const auto result=ja2_save_late_pool({&m,Mock::event});
++        const auto expected=close||read==2?UINT32_MAX:read==1?0u:1u;
++        if(result!=expected || m.calls!=(expected==1?8u:7u)) std::abort();
++    }
++    if(lateCalls-before!=9)std::abort(); // Ausgelassener Dispatch wird erkannt.
++    Mock nullMock{0,0};
++    if(ja2_save_late_pool({&nullMock,nullptr})!=UINT32_MAX ||
++       ja2_save_late_pool({nullptr,nullptr})!=UINT32_MAX ||
++       ja2_save_late_pool({nullptr,Mock::event})!=UINT32_MAX ||
++       lateNullCalls!=3)std::abort();
++    // Auslassung und gestörtes Ergebnis müssen denselben Beobachter ablehnen.
++    Mock m{0,0}; late_pool_calls::Trace omitted({&m,Mock::event});
++    if(omitted.valid(1))std::abort();
++}
++#endif
++
+ namespace capture_test {
+ bool active=false;
+ int fault=0, step=0, reads=0, closes=0, opens=0;
+@@ -57,6 +100,8 @@
+ namespace {
+ enum class Fault { None, NoMemory, ReadError, CloseError };
+ Fault inject;
++int lateCloseOverride=0;
++struct LateCloseError {};
+ int nextPoolOffset = -1;
+ bool registered;
+ HWFILE faultFile;
+@@ -229,6 +274,8 @@
+     if (!enabled) {
+         if (h && h == faultFile) ++faultClose;
+         __real__Z9FileClosej(h);
++        if (h && h == faultFile && lateCloseOverride==1) throw LateCloseError{};
++        if (h && h == faultFile && lateCloseOverride==2) throw std::bad_alloc{};
+         if (inject == Fault::CloseError && h && h == faultFile) {
+             inject = Fault::None;
+             throw ReadError{};
+@@ -749,14 +796,41 @@
+         check(LBEArray.size() == 1 && &LBEArray.front() == previous && previous->uniqueID == 19 &&
+               gLastLBEUniqueID == 20, "Später Poolfehler muss LBE-Liste und ID zurücksetzen");
+     }
++#ifdef P710_RUST_SAVE
++    check(lateCalls==4, "Vier wirkliche späte Rust-Aufrufe");
++#endif
+     // Restore the final zero byte of the empty ninth pool count.
+     fs::resize_file(path, length);
++    for (auto read : {Fault::NoMemory, Fault::ReadError}) for (int close : {1,2}) {
++        inject=read; lateCloseOverride=close; faultClose=0; registered=false;
++        int caught=0;
++        try { (void)LoadInventoryPoolQ(slot); }
++        catch(const LateCloseError&) { caught=1; }
++        catch(const std::bad_alloc&) { caught=2; }
++        lateCloseOverride=0;
++        check(caught==close && registered && faultClose==1 && pool.empty() &&
++              LBEArray.size()==1 && &LBEArray.front()==previous && previous->uniqueID==19 &&
++              gLastLBEUniqueID==20, "Schlussausnahme vor Leseausnahme, Rollback mit alter Adresse und ID");
++    }
++    CHAR8 aliasPath[1024]{};
++    CreateSavedGameFileNameFromNumber(slot, aliasPath); std::strcat(aliasPath,".IPQ");
++    const auto alias=FileOpen(aliasPath, FILE_ACCESS_READ|FILE_OPEN_EXISTING, FALSE);
++    check(alias!=0, "Zweiter Besitzer derselben späten Datei");
+     registered = false;
+     faultClose = 0;
+     check(LoadInventoryPoolQ(slot) && registered && faultClose == 1 && !pool.empty() &&
+           LBEArray.size() == 2 && &LBEArray.front() == previous && previous->uniqueID == 19 &&
+           pool.front().object.GetLBEPointer(0) == &LBEArray.back() && LBEArray.back().uniqueID == 100 &&
+           gLastLBEUniqueID == 101, "Erfolgreiches Nachladen muss genau eine LBE übernehmen");
++    fileman::ReadExtent aliasExtent{};
++    check(fileman::QueryReadExtent(alias,aliasExtent) && aliasExtent.position==length,
++          "Schluss des späten Lesers erhält anderen Dateibesitzer");
++    FileClose(alias);
++    check(!fileman::QueryReadExtent(alias,aliasExtent), "Letzter Besitzer schließt Datei");
++#ifdef P710_RUST_SAVE
++    check(lateCalls==9, "Folgeladung erreicht späte Rust-ABI");
++    lateAbiTests();
++#endif
+ }
+ 
+ void writer(const fs::path& path, bool recordWriter) {
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1090,6 +1090,8 @@
+ add_test(NAME save.inventory_pool_wire COMMAND p710_native_inventory_pool_save_tests --wire)
+ add_test(NAME save.inventory_writer COMMAND p710_native_inventory_pool_save_tests --writer)
+ if(P710_RUST_SAVE)
++  target_include_directories(p710_native_inventory_pool_save_tests PRIVATE "${P710_RUST_WORKSPACE}/playtest")
++  target_link_options(p710_native_inventory_pool_save_tests PRIVATE "LINKER:--wrap=ja2_save_late_pool")
+   add_dependencies(p710_native_inventory_pool_save_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_inventory_pool_save_tests PRIVATE P710_RUST_SAVE)
+   target_link_options(p710_native_inventory_pool_save_tests PRIVATE

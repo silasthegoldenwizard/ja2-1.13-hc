@@ -1,0 +1,306 @@
+--- a/Ja2/SaveCampaignBlocks.inc
++++ b/Ja2/SaveCampaignBlocks.inc
+@@ -6,19 +6,39 @@
+ 	enum class Block : UINT8 { Profiles = 1, LegacyTypes, Lua, LegacyVehicles, Data, Email,
+ 	                           HiddenTowns, Briefing, Visibility, Statistics, Dialogue };
+ 	fallbacks = 0;
++#ifdef P710_RUST_SAVE
++	static_assert(std::is_same_v<decltype(&ja2_save_campaign_block), UINT8 (*)(UINT8, UINT32)>);
++	static_assert(std::is_same_v<decltype(&ja2_save_campaign_block_confirm), UINT8 (*)(UINT8, UINT32, UINT8)>);
++	bool present = false;
++	auto selectBlock = [&](Block block) {
++		const auto id = static_cast<UINT8>(block);
++		const UINT32 version = guiCurrentSaveGameVersion;
++		for (unsigned attempt = 0; attempt < 2; ++attempt)
++		{
++			const auto action = ja2_save_campaign_block(id, version);
++			if (ja2_save_campaign_block_confirm(id, version, action) == 1 && action <= 1)
++			{
++				present = action == 1;
++				return true;
++			}
++			fallbacks |= 1u << (id - 1);
++		}
++		saveInput.FreeBuffer();
++		return false;
++	};
++#else
+ 	auto present = [&]([[maybe_unused]] Block block, UINT32 first, UINT32 last = UINT32_MAX) {
+ 		const UINT32 version = guiCurrentSaveGameVersion;
+-#ifdef P710_RUST_SAVE
+-		const auto id = static_cast<UINT8>(block);
+-		const auto action = ja2_save_campaign_block(id, version);
+-		if (action == 1 && version >= first && version <= last) return true;
+-		if (action == 0 && (version < first || version > last)) return false;
+-		fallbacks |= 1u << (id - 1);
+-#endif
+ 		return version >= first && version <= last;
+ 	};
+-
++#endif
++
++#ifdef P710_RUST_SAVE
++	if (!selectBlock(Block::Profiles)) return FALSE;
++	if (present)
++#else
+ 	if (present(Block::Profiles, 113))
++#endif
+ 	{
+ 		ReportLoadProgress( L"Load New Mercs Profiles...", 1 );
+ 
+@@ -35,7 +55,12 @@
+ 	}
+ 
+ 	// Flugente: we don't need this data anymore, but need to account for older save files
++#ifdef P710_RUST_SAVE
++	if (!selectBlock(Block::LegacyTypes)) return FALSE;
++	if (present)
++#else
+ 	if (present(Block::LegacyTypes, 113, PROFILETYPE_STORED - 1))
++#endif
+ 	{
+ 		ReportLoadProgress( L"Load New System Mercs Profiles...", 1 );
+ 
+@@ -53,7 +78,12 @@
+ 
+ 	ReportLoadProgress( L"Final Checks...", 1 );
+ 
++#ifdef P710_RUST_SAVE
++	if (!selectBlock(Block::Lua)) return FALSE;
++	if (present)
++#else
+ 	if (present(Block::Lua, 114))
++#endif
+ 	{
+ 		ReportLoadProgress( L"Lua Global System...", 1 );
+ 
+@@ -73,7 +103,12 @@
+ 	TimingLog("LoadLuaGlobalFromLoadGameFile", 6);
+ #endif
+ 
++#ifdef P710_RUST_SAVE
++	if (!selectBlock(Block::LegacyVehicles)) return FALSE;
++	if (present)
++#else
+ 	if (present(Block::LegacyVehicles, VEHICLES_DATATYPE_CHANGE, NO_VEHICLE_SAVE - 1))
++#endif
+ 	{
+ 		ReportLoadProgress( L"Load New Vehicles...", 1 );
+ 
+@@ -88,7 +123,12 @@
+ 		#endif
+ 	}
+ 
++#ifdef P710_RUST_SAVE
++	if (!selectBlock(Block::Data)) return FALSE;
++	if (present)
++#else
+ 	if (present(Block::Data, NEW_SAVE_GAME_GENERAL_SAVE_INFO_DATA))
++#endif
+ 	{
+ 		ReportLoadProgress( L"Load Save Data...", 1 );
+ 
+@@ -104,7 +144,12 @@
+ 		#endif
+ 	}
+ 
++#ifdef P710_RUST_SAVE
++	if (!selectBlock(Block::Email)) return FALSE;
++	if (present)
++#else
+ 	if (present(Block::Email, NEW_EMAIL_SAVE_GAME))
++#endif
+ 	{
+ 		ReportLoadProgress( L"Load New Email Data...", 1 );
+ 
+@@ -120,7 +165,12 @@
+ 		#endif
+ 	}
+ 
++#ifdef P710_RUST_SAVE
++	if (!selectBlock(Block::HiddenTowns)) return FALSE;
++	if (present)
++#else
+ 	if (present(Block::HiddenTowns, HIDDENTOWN_DATATYPE_CHANGE))
++#endif
+ 	{
+ 		ReportLoadProgress( L"Load Hidden Towns...", 1 );
+ 
+@@ -136,7 +186,12 @@
+ 		#endif
+ 	}
+ 
++#ifdef P710_RUST_SAVE
++	if (!selectBlock(Block::Briefing)) return FALSE;
++	if (present)
++#else
+ 	if (present(Block::Briefing, ENCYCLOPEDIA_SAVEGAME_CHANGE + 1))
++#endif
+ 	{
+ 		ReportLoadProgress( L"Load Briefing Room...", 1 );
+ 
+@@ -152,7 +207,12 @@
+ 		#endif
+ 	}
+ 
++#ifdef P710_RUST_SAVE
++	if (!selectBlock(Block::Visibility)) return FALSE;
++	if (present)
++#else
+ 	if (present(Block::Visibility, ENCYCLOPEDIA_ITEM_VISIBILITY))
++#endif
+ 	{
+ 		// no progress bar change, loads these 16k way to fast to even notice
+ 		LoadEncyclopediaItemVisibility(&fileBuffer);
+@@ -171,7 +231,12 @@
+ 		EncyclopediaInitItemsVisibility();
+ #endif
+ 
++#ifdef P710_RUST_SAVE
++	if (!selectBlock(Block::Statistics)) return FALSE;
++	if (present)
++#else
+ 	if (present(Block::Statistics, CAMPAIGNSTATS))
++#endif
+ 	{
+ 		ReportLoadProgress( L"Load Campaign Stats...", 1 );
+ 
+@@ -199,7 +264,12 @@
+ 		#endif
+ 	}
+ 
++#ifdef P710_RUST_SAVE
++	if (!selectBlock(Block::Dialogue)) return FALSE;
++	if (present)
++#else
+ 	if (present(Block::Dialogue, DYNAMIC_DIALOGUE))
++#endif
+ 	{
+ 		ReportLoadProgress( L"Load Dynamic Dialogue...", 1 );
+ 
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -865,7 +865,8 @@
+   add_dependencies(p710_native_campaign_save_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_campaign_save_tests PRIVATE P710_RUST_SAVE)
+   target_link_options(p710_native_campaign_save_tests PRIVATE
+-    "LINKER:--wrap=ja2_save_campaign_block")
++    "LINKER:--wrap=ja2_save_campaign_block"
++    "LINKER:--wrap=ja2_save_campaign_block_confirm")
+   add_test(NAME save.campaign_dispatch COMMAND p710_native_campaign_save_tests --campaign-dispatch)
+ endif()
+ 
+--- a/tests/native-core/native_campaign_save_tests.cpp
++++ b/tests/native-core/native_campaign_save_tests.cpp
+@@ -57,23 +57,46 @@
+ }
+ #ifdef P710_RUST_SAVE
+ #include "ja2_save.h"
++#include <type_traits>
++#define ENCYCLOPEDIA_WORKS
+ namespace {
+-unsigned plans,substitute;
++unsigned plans, confirmations, substitute, persistent, initializations;
+ UINT16 rejected;
++UINT32 selectedVersion;
++UINT8 proposal;
++bool retry;
++Words prefix;
++unsigned prefixInits;
++void EncyclopediaInitItemsVisibility(){ ++initializations; }
+ }
+ extern "C" UINT8 __real_ja2_save_campaign_block(UINT8,UINT32);
++extern "C" UINT8 __real_ja2_save_campaign_block_confirm(UINT8,UINT32,UINT8);
+ extern "C" UINT8 __wrap_ja2_save_campaign_block(UINT8 id,UINT32 v){
++    check(plans==confirmations,"confirmation before next selection");
+     ++plans;
+-    check(id>=1 && id<=11 && id==plans && v==guiCurrentSaveGameVersion,"step and version");
++    if(!retry){
++        selectedVersion=guiCurrentSaveGameVersion;
++        if(id==persistent){prefix=actions;prefixInits=initializations;}
++    }
++    check(id>=1 && id<=11 && id==plans-__builtin_popcount(rejected) && v==selectedVersion,"step and version");
+     if(id==1)check(actions.empty(),"selection before progress");
+     if(id==3)check(!actions.empty() && actions[actions.size()-3]==5,"final checks before Lua");
+     static constexpr unsigned first[]={113,113,114,124,126,127,128,130,148,150,157};
+     const auto action=__real_ja2_save_campaign_block(id,v);
+     check(action==(v>=first[id-1] && (id!=2 || v<180) && (id!=4 || v<144)),"Rust selection");
+-    if(!substitute || (substitute==4 && id%2))return action;
+-    const auto proposed=UINT8(substitute==1?255:substitute==2?2:1-action);
+-    rejected|=1u<<(id-1);
+-    return proposed;
++    const unsigned fault=(!persistent && !retry) || id==persistent ? substitute : 0;
++    proposal=fault==1?255:fault==2?2:fault==3?1-action:action;
++    return proposal;
++}
++extern "C" UINT8 __wrap_ja2_save_campaign_block_confirm(UINT8 id,UINT32 v,UINT8 action){
++    check(++confirmations==plans && id==plans-__builtin_popcount(rejected) &&
++          v==selectedVersion && action==proposal,"confirmation arguments");
++    const auto accepted=__real_ja2_save_campaign_block_confirm(id,v,action);
++    check(accepted==(action==__real_ja2_save_campaign_block(id,v)),"confirmation result");
++    const unsigned fault=(!persistent && !retry) || id==persistent ? substitute : 0;
++    retry=fault!=0;
++    if(retry)rejected|=1u<<(id-1);
++    return fault==4?0:fault==5?2:accepted;
+ }
+ #endif
+ namespace {
+@@ -81,13 +104,24 @@
+ BOOLEAN isolated(CHAR8*& fileBuffer){
+     Cleanup saveInput;
+ #ifdef P710_RUST_SAVE
+-    plans=rejected=0;
++    plans=confirmations=rejected=initializations=0;retry=false;
+ #endif
+     UINT16 fallbacks=65535;
+     const bool ok=ReadCampaignBlocks(fileBuffer, saveInput, fallbacks);
+ #ifdef P710_RUST_SAVE
+     static constexpr unsigned blocks[]={0,0,1,0,2,0,0,3,0,4,0,5,0,6,0,7,0,8,9,0,10,10,0,11};
+-    check(plans==(ok?11u:blocks[target]),"plan count");
++    const unsigned reached=persistent?persistent:ok?11u:blocks[target];
++    check(plans==confirmations && plans==reached+__builtin_popcount(rejected),"plan count");
++    if(persistent){
++        check(!ok && rejected==(1u<<(persistent-1)),"persistent rejection");
++        prefix.push_back(0);
++        check(actions==prefix && initializations==prefixInits,"stop and free exactly once");
++    }else{
++        check(rejected==(substitute?(1u<<reached)-1:0),"bounded retry");
++        bool visibilityRead=false;
++        for(unsigned i=0;i+2<actions.size();i+=3)if(actions[i]==18)visibilityRead=true;
++        check(initializations==(reached>=9 && !visibilityRead),"visibility init");
++    }
+     check(fallbacks==rejected,"selected adapter branches");
+ #else
+     check(!fallbacks,"native selection");
+@@ -121,11 +155,29 @@
+ #ifdef P710_RUST_SAVE
+     if(argc==2 && !std::strcmp(argv[1],"--campaign-dispatch")){
+         matrix();const auto reference=trace;
+-        for(unsigned bad=1;bad<=4;bad++){
++        for(unsigned bad=1;bad<=5;bad++){
+             substitute=bad;matrix();check(trace==reference,"substitution trace");
++            for(unsigned id=1;id<=11;id++)for(UINT32 v:{0u,130u,179u}){
++                persistent=id;
++                CHAR8 bytes[256]{},*cursor=bytes;
++                actions.clear();target=changeAt=0;gfBufferLoadFailed=FALSE;guiCurrentSaveGameVersion=v;
++                check(!isolated(cursor),"persistent failure");
++                unsigned consumed=0;
++                for(unsigned i=0;i+2<prefix.size();i+=3){
++                    const auto step=prefix[i];
++                    if(step==2 || step==4 || step==7 || step==9 || step==11 || step==13 ||
++                       step==15 || step==17 || step==18 || step==20 || step==21 || step==23)
++                        consumed+=step;
++                }
++                check(cursor==bytes+consumed,"partial cursor");
++                persistent=substitute=0;
++                run(v);
++                check(actions[actions.size()-3]==24,"clean follow-up");
++                substitute=bad;
++            }
+             substitute=0;matrix();check(trace==reference,"follow-up trace");
+         }
+-        std::puts("PASS: campaign substitutions and clean follow-ups");
++        std::puts("PASS: campaign confirmations, 165 stops and clean follow-ups");
+         return 0;
+     }
+ #endif

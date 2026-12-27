@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path
 
 from parity_cache import BASE, CACHE, ENGINE, RUST, require
-from playtest.backends import caller_paths, check_archives, check_trace
+from playtest.backends import complete_exports, caller_paths, check_archives, check_trace
 from playtest.calls import compile_counters
 
 
@@ -124,7 +124,7 @@ class GameLink:
 
     def link(self, wrappers, *, adapters=None, counted=False, imp_page=False):
         executable = self.work / "p710_native_game"
-        symbols = sorted(set().union(*(adapters or {}).values()))
+        symbols = sorted(complete_exports(set().union(*(adapters or {}).values())))
         if adapters is not None:
             check_archives(self.inputs, self.build, bool(adapters))
         traced = symbols
@@ -147,6 +147,7 @@ class GameLink:
 
 
 def check_exports(run, label, game, expected, *, optional_groups=()):
+    expected = complete_exports(expected)
     output = run(label, ["nm", "-g", "--defined-only", game])
     symbols = set(re.findall(r"^[0-9a-f]+ T (ja2_\w+)$", output.decode(), re.M))
     for group in optional_groups:
