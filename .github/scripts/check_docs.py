@@ -2,6 +2,7 @@
 """Check local link targets in the public Markdown documentation."""
 
 import argparse
+import json
 import re
 import sys
 from pathlib import Path
@@ -47,6 +48,82 @@ def main():
         files += sorted(rust.glob('*.md')) + sorted(rust.glob('*/*.md'))
     errors = []
     checked = 0
+
+    versions_path = ROOT / 'docs' / 'VERSIONS.json'
+    try:
+        versions = json.loads(versions_path.read_text(encoding='utf-8'))
+    except (FileNotFoundError, json.JSONDecodeError) as exc:
+        errors.append(f'docs/VERSIONS.json: invalid versions file: {exc}')
+        versions = {}
+
+    patch = versions.get('patch')
+    release = versions.get('release')
+    output_files = versions.get('output_files')
+    if not isinstance(patch, int) or patch < 1:
+        errors.append('docs/VERSIONS.json: patch must be a positive integer')
+    if not isinstance(release, str) or not release:
+        errors.append('docs/VERSIONS.json: release must be a non-empty string')
+    if not isinstance(output_files, int) or output_files < 1:
+        errors.append('docs/VERSIONS.json: output_files must be a positive integer')
+
+    if isinstance(patch, int):
+        patch_list = ROOT / 'rust' / 'PATCHES.sha256'
+        try:
+            count = sum(
+                1 for line in patch_list.read_text(encoding='utf-8').splitlines()
+                if line.strip()
+            )
+            if count != patch:
+                errors.append(
+                    f'rust/PATCHES.sha256: has {count} patches, '
+                    f'docs/VERSIONS.json declares {patch}'
+                )
+        except FileNotFoundError:
+            errors.append('rust/PATCHES.sha256: missing patch list')
+
+        if isinstance(output_files, int):
+            prepare = ROOT / 'rust' / 'prepare-current-engine.py'
+            try:
+                match = re.search(
+                    r'^EXPECTED_FILE_COUNT\s*=\s*(\d+)\s*$',
+                    prepare.read_text(encoding='utf-8'),
+                    re.MULTILINE,
+                )
+                if not match:
+                    errors.append(
+                        'rust/prepare-current-engine.py: missing EXPECTED_FILE_COUNT'
+                    )
+                elif int(match.group(1)) != output_files:
+                    errors.append(
+                        'rust/prepare-current-engine.py: EXPECTED_FILE_COUNT '
+                        f'is {match.group(1)}, docs/VERSIONS.json declares '
+                        f'{output_files}'
+                    )
+            except FileNotFoundError:
+                errors.append('rust/prepare-current-engine.py: missing file')
+
+    release_label = release.rsplit('-', 1)[-1].title() if release else None
+    if release_label:
+        release_label = release_label.replace('Alpha.', 'Alpha.')
+    active_requirements = {
+        ROOT / 'README.md': (release_label,),
+        ROOT / 'docs' / 'STATUS.md': (f'Patch {patch}',),
+        ROOT / 'docs' / 'CHANGELOG.md': (f'Patch {patch}',),
+        ROOT / 'docs' / 'RUST-PORT.md': (f'{patch} patches', f'{output_files:,} output files'),
+        ROOT / 'rust' / 'WEITERARBEIT.md': (
+            f'{patch} Integrationspatches',
+            f'{output_files:,}'.replace(',', '.') + ' Dateien',
+        ),
+    }
+    for path, required in active_requirements.items():
+        if not path.exists():
+            errors.append(f'{path.relative_to(ROOT)}: missing active documentation')
+            continue
+        text = path.read_text(encoding='utf-8')
+        for value in required:
+            if value and value not in text:
+                errors.append(f'{path.relative_to(ROOT)}: missing current value {value}')
+
     for path in files:
         text = path.read_text(encoding='utf-8')
         body = prose(text)

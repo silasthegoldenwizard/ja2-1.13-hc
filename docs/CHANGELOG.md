@@ -1,5 +1,15 @@
 # What’s new in Hades Core?
 
+## Patch 390
+
+**December 27, 2026** · [Build instructions](STATUS.md#build-the-game) · [Test results](RUST-PORT.md#what-the-tests-established)
+
+The latest development snapshot contains 390 integration patches and
+2,046 reconstructed output files. It broadens the Rust integration while
+C++ and Rust continue to run alongside each other.
+
+Keep backups and [read the save warnings](STATUS.md#protect-your-saves).
+
 ## Patch 342
 
 **December 22, 2026** · [Build instructions](STATUS.md#build-the-game) · [Test results](RUST-PORT.md#what-the-tests-established)

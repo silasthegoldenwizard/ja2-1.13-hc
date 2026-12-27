@@ -1,6 +1,6 @@
 # Can I play Hades Core?
 
-**Linux x86-64 · Single-player · Source preview · December 22, 2026**
+**Linux x86-64 · Single-player · Source preview · December 27, 2026**
 
 Yes, if you build it from source. You’ll need Jagged Alliance 2, the v1.13
 data and X11 or XWayland. There’s no prebuilt game.
@@ -33,15 +33,15 @@ file missing or out of sync with its `.IPQ` companion. See the
 
 ## Source changes
 
-[Patch 342](CHANGELOG.md#patch-342) adds checks for damaged saves. An error
+[Patch 390](CHANGELOG.md#patch-390) is the latest development snapshot. An error
 late in loading can still change the running game or its temporary files.
 If a load fails, restart before continuing with a known good backup.
 
 ## What we tested
 
-The development build at patch 342 reached the main menu. The A9 and
-mailbox tests loaded saves in both directions between fresh C++ and
-Rust-enabled games. See the [developer results](RUST-PORT.md#what-the-tests-established).
+The development snapshot at patch 390 contains 390 integration patches and
+2,046 reconstructed output files. Both languages still run in the game.
+The earlier patch-342 test results below are retained for comparison.
 
 The Alpha.4 build reached the main menu. We ran three save/load cycles in
 both the C++ reference and the Rust-enabled build, then loaded each build’s

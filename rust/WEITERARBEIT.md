@@ -1,9 +1,8 @@
 # Hades Core auf Linux x86-64
 
-Der [Entwicklungsstand vom 22. Dezember 2026](../docs/RUST-PORT.md)
-umfasst [342 Integrationspatches](PATCHES.sha256). Der integrierte Baum
-enthält 2.044 Dateien, SHA-256
-`acf8e19892fec2c36c2e572e97ac3c71187e3df449b6c6ed3faa3913524c4537`.
+Der [Entwicklungsstand vom 27. Dezember 2026](../docs/RUST-PORT.md)
+umfasst [390 Integrationspatches](PATCHES.sha256). Der integrierte Baum
+enthält 2.046 Dateien. Der exakte Baum-Hash steht im aktuellen Release-Manifest.
 Beim Laden prüft Rust weitere Datenblöcke und steuert den Abschluss
 eingebetteter Dateien. C++ führt die Dateioperationen weiterhin aus.
 
