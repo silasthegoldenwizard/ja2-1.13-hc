@@ -46,7 +46,7 @@ wc -l < rust/PATCHES.sha256
 grep '^EXPECTED_FILE_COUNT =' rust/prepare-current-engine.py
 ```
 
-The December 22 snapshot has 342 patches and 2,044 output files. This is
+The December 27 snapshot has 390 patches and 2,046 output files. This is
 not a count of migrated functions. Both languages still run in the game.
 
 If you have the reference, follow the German [build guide](../rust/README.md)
@@ -54,7 +54,7 @@ and [comparison guide](../rust/PARITAET.md).
 
 ## What the tests established
 
-**Development snapshot, patch 342:** 1,758 Cargo tests, two separate fixture
+**Historical development snapshot, patch 342:** 1,758 Cargo tests, two separate fixture
 tests and 285 Python checks passed. The milestone ran 657 C++ tests,
 765 Rust-enabled tests and 237 sanitizer tests. The release build reached
 the menu. On both the A9 and mailbox routes, the observed state after a
