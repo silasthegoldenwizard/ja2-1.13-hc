@@ -20,6 +20,9 @@ pub mod messages;
 pub mod militia_span;
 pub mod movement;
 mod object_span;
+pub mod pool_capture;
+pub mod read_header;
+pub mod scan;
 pub use object_span::{
     dealer_condition, dealer_span_187, flight_span_187, physics_step, DealerItemId, PhysicsStep,
 };
@@ -40,6 +43,10 @@ pub mod strategic_span;
 pub mod turn_span;
 pub mod vehicle;
 pub mod world_item;
+
+/// Abbruch durch ungültige Eingaben oder einen Fehler des Hosts.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct IoAbort;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FileName {
@@ -386,6 +393,31 @@ pub fn repaired_merc_index(day: u32, offers: &[[u8; 3]; 255]) -> Option<u8> {
         .filter(|&&[id, new, initial]| id != 0 && (new == 1 || initial == 1))
         .count();
     Some((count as u8).saturating_sub(1))
+}
+
+pub fn entry_alternate(alternate: u8) -> bool {
+    alternate != 0
+}
+
+pub fn entry_sector(x: i16, y: i16) -> bool {
+    x != 0 && y != 0
+}
+
+pub fn entry_heli(coordinate: i16) -> bool {
+    coordinate == -1
+}
+
+#[test]
+fn world_entry() {
+    assert!(entry_alternate(255));
+    assert!(!entry_alternate(0));
+    assert!(restore_sector(49, false));
+    assert!(!restore_sector(50, false));
+    assert!(entry_sector(i16::MIN, -1));
+    assert!(!entry_sector(256, 0));
+    for value in [i16::MIN, -257, -2, -1, 0, 255, i16::MAX] {
+        assert_eq!(entry_heli(value), value == -1);
+    }
 }
 
 /// Apply temporary sector files after the payload and post-load repairs.
@@ -1985,3 +2017,14 @@ mod tests {
         assert_eq!(version(0, 0, &actual, &full), 2);
     }
 }
+pub mod held_pool;
+
+pub mod late_pool;
+
+pub mod pool_read;
+
+pub mod pool_write;
+
+pub mod object_write;
+
+pub mod object_read;

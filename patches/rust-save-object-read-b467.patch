@@ -1,0 +1,222 @@
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -1,3 +1,5 @@
++#include <stdexcept>
++#include <optional>
+ #include <cstddef>
+ #include <climits>
+ #include <cstdint>
+@@ -704,7 +706,60 @@
+ 	}
+ };
+ 
++#ifdef P710_RUST_SAVE
++// Each nested reader keeps its native exception until its own Rust frame returns.
++template<class Action> struct ObjectReadHost {
++ Action& action; std::exception_ptr exception; bool finished = false; bool failed = false;
++ static Ja2ObjectReadReply Event(void* context, uint8_t op, uint32_t index) noexcept {
++  auto& self = *static_cast<ObjectReadHost*>(context);
++  if (self.finished) self.failed = true;
++  if (self.exception || self.failed) return {1, 0};
++  try { auto value = self.action(op, index); if (!value && op != 1 && op != 5 && op != 8 && op != 7 && op != 14 && op != 15 && op != 20 && op != 21 && op != 22) self.failed = true; if (op == 19 && value) self.finished = true; return {0, value}; }
++  catch (...) { self.exception = std::current_exception(); return {1, 0}; }
++ }
++};
++template<class Action> static bool RunObjectRead(Action& action, uint8_t kind) {
++ ObjectReadHost<Action> host{action, {}};
++ const auto result = ja2_save_object_read({&host, ObjectReadHost<Action>::Event}, kind);
++ if (host.exception) std::rethrow_exception(host.exception);
++ return result == 1 && host.finished && !host.failed;
++}
++#endif
++
+ BOOLEAN LoadSaveLBE(SaveReadCursor& input, LBENODE& destination) {
++#ifdef P710_RUST_SAVE
++struct Frame { MapLBERollback rollback; LBENODE loaded; };
++ std::optional<Frame> frame;
++ int count = 0;
++ uint32_t index = 0;
++ uint8_t expected = 1;
++ bool complete = false;
++ decltype(frame->loaded.inv.begin()) iter;
++ auto action = [&](uint8_t op, uint32_t value) -> uint32_t {
++  if (op != expected) throw std::logic_error("invalid object reader state");
++  switch(op) {
++ case 1: expected = 2; return guiCurrentSaveGameVersion;
++ case 2: frame.emplace(); expected=3; return input.read(&frame->loaded, SIZEOF_LBENODE_POD);
++ case 3: expected=4; return input.read(&count, sizeof(count));
++ case 4: expected=15; return input.fits(SaveList::Lbe, count);
++ case 15: expected=5; return static_cast<uint32_t>(frame->loaded.uniqueID);
++ case 5: {
++ frame->loaded.inv.resize(count); iter=frame->loaded.inv.begin();
++ expected=count ? 6 : 19; return count; }
++ case 6: if (value != index || index >= static_cast<uint32_t>(count) || iter == frame->loaded.inv.end()) throw std::logic_error("invalid child index"); expected=18; return input.load(*iter);
++ case 18: if (value != index || index >= static_cast<uint32_t>(count)) throw std::logic_error("invalid child advance");
++ ++iter;
++ ++index; expected=index < static_cast<uint32_t>(count) ? 6 : 19; return 1;
++ case 19: complete=true; expected=255; return 1;
++ }
++ throw std::logic_error("invalid reader action");
++ };
++ if (!RunObjectRead(action, 3) || !complete) return FALSE;
++ if (frame->loaded.uniqueID >= gLastLBEUniqueID) gLastLBEUniqueID=frame->loaded.uniqueID+1;
++ memcpy(&destination, &frame->loaded, SIZEOF_LBENODE_POD); destination.inv.swap(frame->loaded.inv);
++ input.commit(); frame->rollback.committed=true; return TRUE;
++#else
++
+ 	if (guiCurrentSaveGameVersion < NIV_SAVEGAME_DATATYPE_CHANGE) return FALSE;
+ 	MapLBERollback rollback;
+ 	LBENODE loaded;
+@@ -720,9 +775,41 @@
+ 	input.commit();
+ 	rollback.committed = true;
+ 	return TRUE;
++#endif
+ }
+ 
+ BOOLEAN LoadSaveStack(SaveReadCursor& input, StackedObjectData& destination) {
++#ifdef P710_RUST_SAVE
++struct Frame { MapLBERollback rollback; StackedObjectData loaded; };
++ std::optional<Frame> frame;
++ int count = 0;
++ uint32_t index = 0;
++ uint8_t expected = 1;
++ bool complete = false;
++ decltype(frame->loaded.attachments.begin()) iter;
++ auto action = [&](uint8_t op, uint32_t value) -> uint32_t {
++  if (op != expected) throw std::logic_error("invalid object reader state");
++  switch(op) {
++ case 1: expected = 2; return guiCurrentSaveGameVersion;
++ case 2: frame.emplace(); expected=3; return input.read(&frame->loaded.data, sizeof(ObjectData));
++ case 3: expected=4; return input.read(&count, sizeof(count));
++ case 4: expected=5; return input.fits(SaveList::Attachments, count);
++ case 5: {
++ frame->loaded.attachments.resize(count); iter=frame->loaded.attachments.begin();
++ expected=count ? 6 : 19; return count; }
++ case 6: if (value != index || index >= static_cast<uint32_t>(count) || iter == frame->loaded.attachments.end()) throw std::logic_error("invalid child index"); expected=18; return input.load(*iter);
++ case 18: if (value != index || index >= static_cast<uint32_t>(count)) throw std::logic_error("invalid child advance");
++ ++iter;
++ ++index; expected=index < static_cast<uint32_t>(count) ? 6 : 19; return 1;
++ case 19: complete=true; expected=255; return 1;
++ }
++ throw std::logic_error("invalid reader action");
++ };
++ if (!RunObjectRead(action, 2) || !complete) return FALSE;
++ destination.data=frame->loaded.data; destination.attachments.swap(frame->loaded.attachments);
++ input.commit(); frame->rollback.committed=true; return TRUE;
++#else
++
+ 	if (guiCurrentSaveGameVersion < NIV_SAVEGAME_DATATYPE_CHANGE) return FALSE;
+ 	MapLBERollback rollback;
+ 	StackedObjectData loaded;
+@@ -736,9 +823,60 @@
+ 	input.commit();
+ 	rollback.committed = true;
+ 	return TRUE;
++#endif
+ }
+ 
+ BOOLEAN LoadSaveObject(SaveReadCursor& input, OBJECTTYPE& destination) {
++#ifdef P710_RUST_SAVE
++MapObjectDepth depth;
++ struct Frame { MapLBERollback rollback; OBJECTTYPE loaded; };
++ std::optional<Frame> frame;
++ int count = 0;
++ uint32_t index = 0;
++ uint8_t expected = 0;
++ bool complete = false;
++ decltype(frame->loaded.objectStack.begin()) iter;
++ uint32_t fields = 0;
++ OLD_OBJECTTYPE_101 oldObject;
++ auto action = [&](uint8_t op, uint32_t value) -> uint32_t {
++  if (op != expected) throw std::logic_error("invalid object reader state");
++  switch(op) {
++ case 0: expected=1; if (MapObjectDepth::depth > 64) return 0; frame.emplace(); return 1;
++ case 1: expected = guiCurrentSaveGameVersion < NIV_SAVEGAME_DATATYPE_CHANGE ? 10 : 2; return guiCurrentSaveGameVersion;
++ case 2: expected=14; return input.read(&frame->loaded, SIZEOF_OBJECTTYPE_POD);
++ case 14: expected=20; return frame->loaded.usItem;
++ case 20: expected=3; return MAXITEMS;
++ case 3: expected=4; return input.read(&count, sizeof(count));
++ case 4: expected=5; return input.fits(SaveList::Object, count, frame->loaded.usItem, frame->loaded.ubNumberOfObjects);
++ case 5: {
++ frame->loaded.objectStack.resize(count); iter=frame->loaded.objectStack.begin();
++ expected=count ? 6 : 13; return count; }
++ case 6: if (value != index || index >= static_cast<uint32_t>(count) || iter == frame->loaded.objectStack.end()) throw std::logic_error("invalid child index"); expected=7; return input.load(*iter);
++ case 7:
++   if (frame->loaded.usItem >= MAXITEMS) throw std::logic_error("invalid item access");
++   fields = ((Item[frame->loaded.usItem].usItemClass & (IC_GUN | IC_LAUNCHER)) ? 1u : 0u) |
++    ((frame->loaded.usItem == ACTION_ITEM && iter->data.misc.bActionValue == ACTION_ITEM_BLOW_UP) ? 2u : 0u);
++   expected=(fields & 1) ? 21 : (fields & 2) ? 22 : 8; return fields;
++ case 21: expected=(fields & 2) ? 22 : 8; return iter->data.gun.usGunAmmoItem;
++ case 22: expected=8; return iter->data.misc.usBombItem;
++ case 8: { const bool active=frame->loaded.IsActiveLBE(index); expected=active ? 9 : 18; return active; }
++ case 9: expected=18; LBEArray.push_back(LBENODE()); return input.load(LBEArray.back());
++ case 10: expected=11; return input.read(&oldObject, sizeof(oldObject));
++ case 11: expected=12; return ValidOldObject101(oldObject);
++ case 12: expected=13; frame->loaded=oldObject; return 1;
++ case 13: if (frame->loaded.usItem >= MAXITEMS) throw std::logic_error("invalid attachment item access"); expected=19; RemoveProhibitedAttachments(NULL, &frame->loaded, frame->loaded.usItem); return 1;
++ case 18: if (value != index || index >= static_cast<uint32_t>(count)) throw std::logic_error("invalid child advance");
++ ++iter;
++ ++index; expected=index < static_cast<uint32_t>(count) ? 6 : 13; return 1;
++ case 19: complete=true; expected=255; return 1;
++ }
++ throw std::logic_error("invalid reader action");
++ };
++ if (!RunObjectRead(action, 1) || !complete) return FALSE;
++ memcpy(&destination, &frame->loaded, SIZEOF_OBJECTTYPE_POD); destination.objectStack.swap(frame->loaded.objectStack);
++ input.commit(); frame->rollback.committed=true; return TRUE;
++#else
++
+ 	MapObjectDepth depth;
+ 	if (MapObjectDepth::depth > 64) return FALSE;
+ 	MapLBERollback rollback;
+@@ -773,10 +911,41 @@
+ 	input.commit();
+ 	rollback.committed = true;
+ 	return TRUE;
++#endif
+ }
+ 
+ BOOLEAN LoadSaveInventory(SaveReadCursor& input, std::vector<OBJECTTYPE>& destination,
+ 	std::vector<int>& itemCounts, std::vector<int>& cycleCounts) {
++#ifdef P710_RUST_SAVE
++MapLBERollback rollback;
++ std::vector<OBJECTTYPE> loaded;
++ int count = 0;
++ uint32_t index = 0;
++ uint8_t expected = 3;
++ bool complete = false;
++ std::vector<int> newCounts, newCycles;
++ auto action = [&](uint8_t op, uint32_t value) -> uint32_t {
++  if (op != expected) throw std::logic_error("invalid object reader state");
++  switch(op) {
++ case 3: expected=4; return input.read(&count, sizeof(count));
++ case 4: expected=5; return input.fits(SaveList::Inventory, count);
++ case 5: {
++ loaded.resize(count); newCounts.resize(count); newCycles.resize(count);
++ expected=count ? 6 : 19; return count; }
++ case 6: if (value != index || index >= static_cast<uint32_t>(count)) throw std::logic_error("invalid child index"); expected=16; return input.load(loaded[index]);
++ case 16: expected=17; return input.read(&newCounts[index], sizeof(int));
++ case 17: expected=18; return input.read(&newCycles[index], sizeof(int));
++ case 18: if (value != index || index >= static_cast<uint32_t>(count)) throw std::logic_error("invalid child advance");
++ ++index; expected=index < static_cast<uint32_t>(count) ? 6 : 19; return 1;
++ case 19: complete=true; expected=255; return 1;
++ }
++ throw std::logic_error("invalid reader action");
++ };
++ if (!RunObjectRead(action, 0) || !complete) return FALSE;
++ destination.swap(loaded); itemCounts.swap(newCounts); cycleCounts.swap(newCycles);
++ input.commit(); rollback.committed=true; return TRUE;
++#else
++
+ 	MapLBERollback rollback;
+ 	int count = 0;
+ 	if (!input.read(&count, sizeof(count)) || !input.fits(SaveList::Inventory, count)) return FALSE;
+@@ -793,6 +962,7 @@
+ 	input.commit();
+ 	rollback.committed = true;
+ 	return TRUE;
++#endif
+ }
+ }
+ 

@@ -1,0 +1,177 @@
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -7086,6 +7086,7 @@
+         }
+         return true;
+     }
++#ifndef P710_RUST_SAVE
+     bool pool(INT32 capacity) {
+         INT32 last[INVPOOLLISTNUM - 1];
+         if (!skip(sizeof(last)) || !read(last)) return false;
+@@ -7099,6 +7100,7 @@
+         }
+         return true;
+     }
++#endif
+     bool postal(const PostalSaveTables& tables) {
+         using Row = ShipmentSaveFileDataStruct;
+         static_assert(sizeof(ShipmentListSaveFileDataHeaderStruct) == 12 && sizeof(Row) == 24 &&
+@@ -7854,15 +7856,24 @@
+ std::size_t InventoryPoolSpan187(const UINT8* data, std::size_t length, INT32 capacity) {
+     static_assert(INVPOOLLISTNUM == 10 && sizeof(INT32) == 4 && WorldItemHeaderSize == 18);
+     if (!data || !length || length > INT32_MAX || capacity <= 0) return 0;
++#ifdef P710_RUST_SAVE
++    static_assert(sizeof(Ja2SavePoolPrefix187) == 16 &&
++                  offsetof(Ja2SavePoolPrefix187, length) == 0 &&
++                  offsetof(Ja2SavePoolPrefix187, complement) == 8);
++    UINT8 classes[MAXITEMS];
++    SaveItemClasses187(classes);
++    // Both views remain initialized and live throughout each synchronous call.
++    const auto answer = ja2_save_pool_prefix_checked_187({data, length}, {classes, sizeof(classes)}, capacity);
++    const auto valid = [length](UINT64 used) { return used == 0 || (used >= 108 && used <= length); };
++    if (answer.complement == ~answer.length && valid(answer.length))
++        return static_cast<size_t>(answer.length);
++    const auto retry = ja2_save_pool_span_187({data, length}, {classes, sizeof(classes)}, capacity);
++    return valid(retry) ? retry : 0;
++#else
+     SaveSpan187 cursor{reinterpret_cast<const CHAR8*>(data), length};
+     const size_t native = cursor.pool(capacity) ? length - cursor.left : 0;
+-#ifdef P710_RUST_SAVE
+-    UINT8 classes[MAXITEMS];
+-    SaveItemClasses187(classes);
+-    const auto used = ja2_save_pool_span_187({data, length}, {classes, sizeof(classes)}, capacity);
+-    if (used == native) return used;
+-#endif
+     return native;
++#endif
+ }
+ 
+ #if defined(P710_NATIVE_HOST)
+--- a/tests/native-core/native_inventory_pool_save_tests.cpp
++++ b/tests/native-core/native_inventory_pool_save_tests.cpp
+@@ -1412,22 +1412,43 @@
+ const PoolBytes* expectedPool;
+ std::size_t expectedUsed;
+ INT32 expectedCapacity;
+-unsigned poolCalls, poolFault;
+-extern "C" decltype(ja2_save_pool_span_187) __real_ja2_save_pool_span_187;
+-extern "C" size_t __wrap_ja2_save_pool_span_187(Ja2SaveBytes input, Ja2SaveBytes classes, INT32 capacity) {
+-    ++poolCalls;
++unsigned poolCalls, poolRetries, poolFault;
++void checkPoolArguments(Ja2SaveBytes input, Ja2SaveBytes classes, INT32 capacity) {
+     check(expectedPool && input.data && input.len == expectedPool->size() &&
+           !std::memcmp(input.data, expectedPool->data(), input.len) && capacity == expectedCapacity &&
+           classes.data && classes.len == 16001 && classes.data[7] == 1 && classes.data[8] == 2,
+           "IPQ arguments");
++    for (size_t i = 0; i < classes.len; ++i) {
++        const auto type = Item[i].usItemClass;
++        const UINT8 flags = (type == IC_LBEGEAR ? 1 : 0) | (type & (IC_GUN | IC_LAUNCHER) ? 2 : 0);
++        check(classes.data[i] == flags, "IPQ complete class view");
++    }
++}
++extern "C" decltype(ja2_save_pool_span_187) __real_ja2_save_pool_span_187;
++extern "C" size_t __wrap_ja2_save_pool_span_187(Ja2SaveBytes input, Ja2SaveBytes classes, INT32 capacity) {
++    ++poolRetries;
++    checkPoolArguments(input, classes, capacity);
+     const auto used = __real_ja2_save_pool_span_187(input, classes, capacity);
+-    check(used == expectedUsed, "IPQ Rust extent");
++    check(used == expectedUsed, "IPQ retry extent");
++    if (poolFault == 5) return SIZE_MAX;
++    if (poolFault == 6) return 1;
++    return used;
++}
++extern "C" decltype(ja2_save_pool_prefix_checked_187) __real_ja2_save_pool_prefix_checked_187;
++extern "C" Ja2SavePoolPrefix187 __wrap_ja2_save_pool_prefix_checked_187(
++        Ja2SaveBytes input, Ja2SaveBytes classes, INT32 capacity) {
++    ++poolCalls;
++    checkPoolArguments(input, classes, capacity);
++    auto answer = __real_ja2_save_pool_prefix_checked_187(input, classes, capacity);
++    check(answer.length == expectedUsed && answer.complement == ~answer.length, "IPQ checked extent");
+     switch (poolFault) {
+-        case 1: return used ? 0 : input.len;
+-        case 2: return used + 1;
+-        case 3: return SIZE_MAX;
+-        default: return used;
+-    }
++        case 1: answer.length = answer.length ? 0 : input.len; break;
++        case 2: ++answer.length; break;
++        case 3: answer.length = SIZE_MAX; break;
++        case 4: answer.complement ^= 1; break;
++        case 5: case 6: answer.length = 1; answer.complement = ~answer.length; break;
++    }
++    return answer;
+ }
+ #endif
+ 
+@@ -1457,20 +1478,31 @@
+         expectedPool = &data;
+         expectedUsed = expected;
+         expectedCapacity = modes[mode].slots;
+-        poolCalls = 0;
++        poolCalls = poolRetries = 0;
+ #endif
+         InventoryPoolSnapshot pool;
+         bool ok = false;
+-        for (unsigned attempt = 0; attempt < (fault ? 3u : 1u); ++attempt) {
++        for (unsigned attempt = 0; attempt < (fault ? 4u : 1u); ++attempt) {
+ #ifdef P710_RUST_SAVE
+             poolFault = fault + attempt;
+ #endif
+             ok = CaptureInventoryPool(slot, pool);
+             check(ok == (expected != 0) && pool.selected == ok, "IPQ acceptance");
+             if (ok) check(pool.bytes.size() == expected, "IPQ extent");
+-        }
+-#ifdef P710_RUST_SAVE
+-        check(poolCalls == (data.empty() ? 0u : fault ? 3u : 1u), "IPQ call count");
++#ifdef P710_RUST_SAVE
++            if (fault) {
++                poolFault = 0;
++                InventoryPoolSnapshot following;
++                check(CaptureInventoryPool(slot, following) == (expected != 0) &&
++                      following.selected == (expected != 0), "IPQ healthy follow");
++                if (expected) check(following.bytes.size() == expected &&
++                    !std::memcmp(following.bytes.data(), data.data(), expected), "IPQ follow prefix");
++            }
++#endif
++        }
++#ifdef P710_RUST_SAVE
++        check(poolCalls == (data.empty() ? 0u : fault ? 8u : 1u), "IPQ call count");
++        check(poolRetries == (data.empty() || !fault ? 0u : 4u), "IPQ fallback count");
+         expectedPool = nullptr;
+ #endif
+         check(iCurrentInventoryPoolPageQ[1] == 7 && iLastInventoryPoolPageQ[1] == 9 &&
+@@ -1516,6 +1548,23 @@
+     });
+     if (fault) sample(3, poolFile(0, 0, 0), 108);
+     check(rows == 2483 + unsigned(fault != 0), "snapshot matrix size");
++#ifdef P710_RUST_SAVE
++    if (fault) {
++        const auto data = poolFile(0, 0, 0);
++        expectedPool = &data; expectedUsed = 108; expectedCapacity = modes[3].slots;
++        poolCalls = poolRetries = 0;
++        for (unsigned f : {5u, 6u}) {
++            poolFault = f;
++            check(InventoryPoolSpan187(data.data(), data.size(), expectedCapacity) == 0,
++                  "IPQ invalid fallback range rejected");
++            poolFault = 0;
++            check(InventoryPoolSpan187(data.data(), data.size(), expectedCapacity) == 108,
++                  "IPQ healthy follow after invalid fallback");
++        }
++        check(poolCalls == 4 && poolRetries == 2, "IPQ range dispatch counts");
++        expectedPool = nullptr;
++    }
++#endif
+ }
+ }
+ 
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1101,7 +1101,7 @@
+     "LINKER:--wrap=ja2_save_pool_pages_encode" "LINKER:--wrap=ja2_save_pool_pages_decode"
+     "LINKER:--wrap=ja2_save_pool_count_encode" "LINKER:--wrap=ja2_save_world_item_encode"
+     "LINKER:--wrap=ja2_save_world_item_decode")
+-  target_link_options(p710_native_inventory_pool_save_tests PRIVATE "LINKER:--wrap=ja2_save_pool_span_187")
++  target_link_options(p710_native_inventory_pool_save_tests PRIVATE "LINKER:--wrap=ja2_save_pool_span_187" "LINKER:--wrap=ja2_save_pool_prefix_checked_187")
+   add_test(NAME save.pool_span_dispatch COMMAND p710_native_inventory_pool_save_tests --pool-span-dispatch)
+   add_test(NAME save.inventory_writer_dispatch COMMAND p710_native_inventory_pool_save_tests --writer-dispatch)
+   add_test(NAME save.inventory_pool_wire_dispatch COMMAND p710_native_inventory_pool_save_tests --wire-dispatch)

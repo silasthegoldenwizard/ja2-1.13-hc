@@ -1,0 +1,251 @@
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -8749,6 +8749,9 @@
+ #include "SaveCampaignBlocks.inc"
+ #include "SaveFinalBlocks.inc"
+ #include "SavePostLoadRepairs.inc"
++#if defined(P710_NATIVE_HOST)
++#include "SavePoolSelection.inc"
++#endif
+ #include "SaveWorldEntry.inc"
+ #include "SaveWorldRestore.inc"
+ #include "SavePilotRepairs.inc"
+@@ -9027,9 +9030,9 @@
+ #if defined(P710_NATIVE_HOST)
+ 	// No sector exit-dialog shortcut, and SaveFeatureFlags won't reload the
+ 	// external options on this path. Other loads retain the late selection.
+-	if (SaveGameHeader.uiSavedGameVersion == 187 && !SaveGameHeader.fWorldLoaded &&
+-		gGameSettings.fFeatures[FF_FEATURES_SCREEN] && gGameExternalOptions.fEnableInventoryPoolQ &&
+-		!CaptureInventoryPool(static_cast<UINT8>(ubSavedGameID), pool))
++	if (!SelectEarlyPool(SaveGameHeader, gGameSettings, gGameExternalOptions, [&] {
++		return CaptureInventoryPool(static_cast<UINT8>(ubSavedGameID), pool);
++	}))
+ 	{
+ 		saveInput.FreeBuffer();
+ 		return FALSE;
+--- /dev/null
++++ b/Ja2/SavePoolSelection.inc
+@@ -0,0 +1,40 @@
++#ifdef P710_RUST_SAVE
++static_assert(std::is_same_v<decltype(&ja2_save_pool_step), UINT8 (*)(UINT8, UINT32)>);
++static_assert(std::is_same_v<decltype(&ja2_save_pool_step_confirm), UINT8 (*)(UINT8, UINT32, UINT8)>);
++#endif
++
++// Keep the short circuit: each field is read once, only after its predecessor.
++template<class Header, class Settings, class Options, class Capture>
++static bool SelectEarlyPool(const Header& header, const Settings& settings,
++                            const Options& options, Capture capture)
++{
++#ifdef P710_RUST_SAVE
++    for (UINT8 field = 0; field < 4; ++field)
++    {
++        UINT32 value;
++        switch (field)
++        {
++            case 0: value = header.uiSavedGameVersion; break;
++            case 1: value = header.fWorldLoaded; break;
++            case 2: value = settings.fFeatures[FF_FEATURES_SCREEN]; break;
++            default: value = options.fEnableInventoryPoolQ; break;
++        }
++        for (unsigned attempt = 0; ; ++attempt)
++        {
++            const UINT8 candidate = ja2_save_pool_step(field, value);
++            if (ja2_save_pool_step_confirm(field, value, candidate) == 1 && candidate <= 1)
++            {
++                if (!candidate) return true;
++                break;
++            }
++            if (attempt) return false;
++        }
++    }
++    return capture();
++#else
++    if (header.uiSavedGameVersion == 187 && !header.fWorldLoaded &&
++        settings.fFeatures[FF_FEATURES_SCREEN] && options.fEnableInventoryPoolQ)
++        return capture();
++    return true;
++#endif
++}
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1121,11 +1121,15 @@
+   "LINKER:--wrap=_Z8FileReadjPvjPj" "LINKER:--wrap=_Z9FileClosej")
+ add_test(NAME save.inventory_pool_matrix COMMAND p710_native_inventory_pool_save_tests)
+ add_test(NAME save.pool_span_matrix COMMAND p710_native_inventory_pool_save_tests --pool-span)
++add_test(NAME save.pool_selection_matrix COMMAND p710_native_inventory_pool_save_tests --selection)
+ add_test(NAME save.pool_capture_matrix COMMAND p710_native_inventory_pool_save_tests --capture)
+ add_test(NAME save.pool_capture_exceptions COMMAND p710_native_inventory_pool_save_tests --capture-exceptions)
+ target_link_options(p710_native_inventory_pool_save_tests PRIVATE "LINKER:--wrap=_Z20CaptureInventoryPoolhR21InventoryPoolSnapshot")
+ if(P710_RUST_SAVE)
+   target_link_options(p710_native_inventory_pool_save_tests PRIVATE "LINKER:--wrap=ja2_save_pool_capture")
++  target_link_options(p710_native_inventory_pool_save_tests PRIVATE
++    "LINKER:--wrap=ja2_save_pool_step" "LINKER:--wrap=ja2_save_pool_step_confirm")
++  add_test(NAME save.pool_selection_dispatch COMMAND p710_native_inventory_pool_save_tests --selection-dispatch)
+   add_test(NAME save.pool_capture_dispatch COMMAND p710_native_inventory_pool_save_tests --capture-dispatch)
+ endif()
+ target_link_options(p710_native_inventory_pool_save_tests PRIVATE "LINKER:--wrap=_ZN7fileman15QueryReadExtentEjRNS_10ReadExtentE")
+@@ -1339,6 +1343,7 @@
+     "LINKER:--wrap=ja2_save_retry_schedules"
+     "LINKER:--wrap=ja2_save_failure_route"
+     "LINKER:--wrap=ja2_save_completion"
++    "LINKER:--wrap=ja2_save_pool_step"
+     "LINKER:--wrap=ja2_save_load_slot"
+     "LINKER:--wrap=ja2_save_option_source"
+     "LINKER:--wrap=ja2_save_option_source_checked"
+--- a/tests/native-core/native_inventory_pool_save_tests.cpp
++++ b/tests/native-core/native_inventory_pool_save_tests.cpp
+@@ -2002,6 +2002,82 @@
+ 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+ };
+ 
++#include "SavePoolSelection.inc"
++namespace selection {
++unsigned trace;
++struct Field {
++    UINT32 value, id;
++    operator UINT32() const { trace = trace * 10 + id; return value; }
++};
++struct Header { Field uiSavedGameVersion, fWorldLoaded; };
++struct Settings { Field fFeatures[FF_FEATURES_SCREEN + 1]; };
++struct Options { Field fEnableInventoryPoolQ; };
++#ifdef P710_RUST_SAVE
++unsigned target, fault, hits, plans, confirms;
++bool permanent;
++extern "C" decltype(ja2_save_pool_step) __real_ja2_save_pool_step;
++extern "C" decltype(ja2_save_pool_step_confirm) __real_ja2_save_pool_step_confirm;
++extern "C" UINT8 __wrap_ja2_save_pool_step(UINT8 field, UINT32 value) {
++    ++plans;
++    const auto answer = __real_ja2_save_pool_step(field, value);
++    if (field == target && fault && (++hits == 1 || permanent)) {
++        if (fault == 1) return answer ^ 1;
++        if (fault == 2) return 255;
++    }
++    return answer;
++}
++extern "C" UINT8 __wrap_ja2_save_pool_step_confirm(UINT8 field, UINT32 value, UINT8 candidate) {
++    ++confirms;
++    const auto answer = __real_ja2_save_pool_step_confirm(field, value, candidate);
++    if (field == target && (hits == 1 || permanent) && fault >= 3) return fault == 3 ? 0 : 2;
++    return answer;
++}
++#endif
++template<class Capture>
++bool choose(UINT32 version, UINT8 world, UINT8 features, UINT8 enabled, Capture capture) {
++    trace = 0;
++    Settings settings{};
++    settings.fFeatures[FF_FEATURES_SCREEN] = {features, 3};
++    return SelectEarlyPool(Header{{version, 1}, {world, 2}}, settings, Options{{enabled, 4}}, capture);
++}
++int matrix(bool recordSelection) {
++    const UINT8 values[] = {0, 1, 2, 128, 255};
++    for (UINT32 v : {0u, 186u, 187u, 188u, 443u, UINT32_MAX})
++    for (unsigned a : values) for (unsigned b : values) for (unsigned c : values)
++    for (unsigned mode = 0; mode < 3; ++mode) {
++        unsigned calls = 0;
++        const bool ok = choose(v, a, b, c, [&] { ++calls; return mode != 0; });
++        const unsigned expected = v != 187 ? 1 : a ? 12 : !b ? 123 : 1234;
++        check(trace == expected && calls == unsigned(expected == 1234 && c) &&
++              ok == (!calls || mode != 0), "early selection sequence");
++        if (recordSelection) std::printf("%u %u %u %u %u %u %u %u\n", v,a,b,c,mode,trace,calls,unsigned(ok));
++    }
++    if (!recordSelection) std::puts("PASS: 2250 early pool selections");
++    return 0;
++}
++#ifdef P710_RUST_SAVE
++int dispatch() {
++    for (target = 0; target < 4; ++target) for (unsigned kind : {1u,2u,3u,4u})
++    for (bool persist : {false,true}) for (bool skip : {false,true}) {
++        permanent = persist;
++        fault = kind;
++        hits = plans = confirms = 0;
++        unsigned calls = 0;
++        const bool ok = choose(skip && !target ? 188 : 187, skip && target == 1,
++            skip && target == 2 ? 0 : 255, skip && target == 3 ? 0 : 2, [&] { ++calls; return false; });
++        check(hits == 2 && plans == confirms && plans == (skip || persist ? target + 2 : 5) &&
++              calls == unsigned(!skip && !persist) && ok == (skip && !persist), "bounded pool retry");
++        fault = 0;
++        calls = 0;
++        check(choose(187,0,128,255,[&] { ++calls; return true; }) && calls == 1 && trace == 1234,
++              "clean selection followup");
++    }
++    std::puts("PASS: bounded pool selection retries and clean followups");
++    return 0;
++}
++#endif
++}
++
+ namespace capture_dispatch {
+ unsigned mutation=0, abiCalls=0, entryCalls=0, altered=0;
+ #ifdef P710_RUST_SAVE
+@@ -2119,10 +2195,14 @@
+ #endif
+         active=true;
+         int caught=0;bool ok=false;
+-        try { ok=CaptureInventoryPool(slot,pool); }
++        capture_dispatch::entryCalls = 0;
++        try {
++            ok = selection::choose(187, 0, 255, 2, [&] { return CaptureInventoryPool(slot, pool); });
++        }
+         catch(ReadFault&) {caught=1;}
+         catch(CloseFault&) {caught=2;}
+         active=false;
++        check(capture_dispatch::entryCalls == 1 && selection::trace == 1234, "single selected reader");
+         const bool expected=f==1 || f==10 || f==11 || (!f && !data.empty());
+         const unsigned total=(data.size()+16383)/16384;
+         check(ok==expected && pool.selected==(expected && f!=10 && f!=11),"capture acceptance");
+@@ -2181,6 +2261,11 @@
+ 
+ int main(int argc, char** argv) {
+     try {
++        if (argc == 2 && !std::strcmp(argv[1], "--selection")) return selection::matrix(false);
++        if (argc == 2 && !std::strcmp(argv[1], "--selection-record")) return selection::matrix(true);
++#ifdef P710_RUST_SAVE
++        if (argc == 2 && !std::strcmp(argv[1], "--selection-dispatch")) return selection::dispatch();
++#endif
+         recording = argc == 2 && std::strcmp(argv[1], "--inventory-record") == 0;
+         const bool snapshotRecord = argc == 2 && std::strcmp(argv[1], "--pool-span-record") == 0;
+         const bool captureExceptionMode = argc == 2 && std::strcmp(argv[1], "--capture-exceptions") == 0;
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -351,6 +351,9 @@
+ unsigned laptopRetries, laptopProfiles;
+ constexpr unsigned fixtureProfiles = 255;
+ unsigned entryPhase;
++#ifdef P710_RUST_SAVE
++unsigned poolSteps;
++#endif
+ bool eventShort, eventHeaderShort, eventRead;
+ constexpr std::size_t eventOffset = headerBytes + sizeof(GAME_OPTIONS) + sizeof(TacticalStatusType)
+     + 2 * sizeof(INT16) + sizeof(INT8) + GAME_CLOCK_WIRE_BYTES;
+@@ -1240,7 +1243,20 @@
+     return scenario == Scenario::TacticalReject ? FALSE : result;
+ }
+ 
+-extern "C" void __wrap__Z16TrashAllSoldiersv() { world(1); }
++#ifdef P710_RUST_SAVE
++extern "C" decltype(ja2_save_pool_step) __real_ja2_save_pool_step;
++extern "C" UINT8 __wrap_ja2_save_pool_step(UINT8 field, UINT32 value) {
++    check(p.active && !p.world && LastLoadAttemptPreservedCurrentState() && field == poolSteps);
++    ++poolSteps;
++    return __real_ja2_save_pool_step(field, value);
++}
++#endif
++extern "C" void __wrap__Z16TrashAllSoldiersv() {
++#ifdef P710_RUST_SAVE
++    check(poolSteps && !LastLoadAttemptPreservedCurrentState());
++#endif
++    world(1);
++}
+ extern "C" void __wrap__Z18EmptyDialogueQueuev() { world(p.world == 1 ? 2 : 12); }
+ extern "C" void __wrap__Z29StopAnyCurrentlyTalkingSpeechv() { world(3); }
+ extern "C" void __wrap__Z21ZeroAnimSurfaceCountsv() { world(4); }
+@@ -2172,6 +2188,9 @@
+         if (laptopEffect)
+             eventRead = laptopFault == LF::Clean || laptopFault == LF::Shift ||
+                         laptopFault == LF::Complement || laptopFault == LF::Copy;
++#ifdef P710_RUST_SAVE
++        poolSteps = 0;
++#endif
+         entryPhase = 0;
+         if (eventRead) scenario = Scenario::ClockEntry;
+         optionsPasses = scenario != Scenario::InvalidOptions;

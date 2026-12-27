@@ -1,4 +1,5 @@
 use ja2_core::save::world_item;
+use ja2_core::save::IoAbort;
 use std::mem::{align_of, offset_of, size_of};
 
 #[repr(C)]
@@ -118,5 +119,69 @@ mod tests {
             assert_eq!(fields.non_exist_chance, 0xF1);
             assert_eq!(fields.soldier_id_le, soldier_id_le);
         }
+    }
+}
+
+#[repr(C)]
+pub struct Ja2WorldIoReply {
+    pub status: u32,
+    pub success: u32,
+    pub value: u32,
+}
+#[repr(C)]
+pub struct Ja2WorldIoHost {
+    pub context: *mut core::ffi::c_void,
+    pub event: Option<unsafe extern "C" fn(*mut core::ffi::c_void, u8) -> Ja2WorldIoReply>,
+}
+struct IoCallback(Ja2WorldIoHost);
+impl world_item::IoHost for IoCallback {
+    fn event(&mut self, action: u8) -> Result<(bool, u32), IoAbort> {
+        // SAFETY: Validierter exklusiver Kontext; Host fängt Ausnahmen synchron ab.
+        let reply = unsafe { (self.0.event.ok_or(IoAbort)?)(self.0.context, action) };
+        if reply.status != 0 {
+            return Err(IoAbort);
+        }
+        Ok((reply.success != 0, reply.value))
+    }
+}
+/// Steuert Weltgegenstand-I/O ohne Speicherung von Hostleihen.
+/// # Safety
+/// Kontext und Callback müssen exklusiv bis zur Rückkehr gültig bleiben.
+/// Hostausnahmen dürfen die ABI nicht überschreiten.
+#[no_mangle]
+pub unsafe extern "C" fn ja2_save_world_io(host: Ja2WorldIoHost, source: u8) -> u32 {
+    if host.context.is_null() || host.event.is_none() || source > 2 {
+        return u32::MAX;
+    }
+    world_item::io(&mut IoCallback(host), source).map_or(u32::MAX, u32::from)
+}
+
+#[cfg(test)]
+mod io_ffi_tests {
+    use super::*;
+    #[test]
+    fn io_null_hosts_and_invalid_source() {
+        unsafe extern "C" fn never(_: *mut core::ffi::c_void, _: u8) -> Ja2WorldIoReply {
+            unreachable!("invalid host must not be called")
+        }
+        let mut byte = 0u8;
+        let context = (&mut byte as *mut u8).cast();
+        for (context, event, source) in [
+            (
+                core::ptr::null_mut(),
+                Some(never as unsafe extern "C" fn(_, _) -> _),
+                0,
+            ),
+            (context, None, 1),
+            (context, Some(never as unsafe extern "C" fn(_, _) -> _), 3),
+        ] {
+            // SAFETY: Invalid arguments are rejected without dereferencing context.
+            assert_eq!(
+                unsafe { ja2_save_world_io(Ja2WorldIoHost { context, event }, source) },
+                u32::MAX
+            );
+        }
+        assert_eq!(size_of::<Ja2WorldIoReply>(), 12);
+        assert_eq!(offset_of!(Ja2WorldIoReply, value), 8);
     }
 }

@@ -98,6 +98,23 @@ pub fn plan_pool(count: i32, last: i32, capacity: i32) -> Option<PoolPlan> {
     })
 }
 
+/// Positive pool counts are bounded before allocation, after page effects.
+/// Legacy record width is supplied by the host ABI, independent of Rust layout.
+pub fn pool_extent(count: i32, modern: bool, position: u64, size: u64, legacy_width: u64) -> bool {
+    if count <= 0 {
+        return false;
+    }
+    let (end, width) = if modern {
+        if size > u64::from(u32::MAX) {
+            return false;
+        }
+        (size.min(i32::MAX as u64), 27)
+    } else {
+        (size, legacy_width)
+    };
+    width != 0 && position <= end && count as u64 <= (end - position) / width
+}
+
 // Pool 0 liegt ausschließlich im Speicher. In der Datei stehen die neun übrigen Pools.
 pub const SAVED_POOLS: usize = 9;
 pub const PAGE_BLOCK_BYTES: usize = SAVED_POOLS * 4;
@@ -163,6 +180,36 @@ pub fn pool_span_187(input: &[u8], classes: &[u8], capacity: i32) -> Option<usiz
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn consuming_extent_boundaries() {
+        for modern in [false, true] {
+            let width = if modern { 27 } else { 52 };
+            assert!(pool_extent(2, modern, 76, 76 + 2 * width, 52));
+            assert!(!pool_extent(2, modern, 76, 75 + 2 * width, 52));
+            assert!(!pool_extent(1, modern, u64::MAX, 0, 52));
+            for count in [i32::MIN, -1, 0] {
+                assert!(!pool_extent(count, modern, 0, 100, 52));
+            }
+        }
+        assert!(pool_extent(1, false, u64::MAX - 52, u64::MAX, 52));
+        assert!(!pool_extent(1, false, 0, 100, 0));
+        assert!(!pool_extent(1, true, 0, u32::MAX as u64 + 1, 52));
+        assert!(!pool_extent(
+            1,
+            true,
+            i32::MAX as u64 - 26,
+            u32::MAX as u64,
+            52
+        ));
+        assert!(pool_extent(
+            1,
+            true,
+            i32::MAX as u64 - 27,
+            u32::MAX as u64,
+            52
+        ));
+    }
 
     #[test]
     fn pool_file_uses_nine_sequential_counts_and_flagged_objects() {

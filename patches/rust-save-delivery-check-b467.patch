@@ -1,0 +1,287 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -8295,24 +8295,44 @@
+ 
+ UINT16 SavedRenewalCount(UINT16 slots, std::size_t capacity, UINT8 active)
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(sizeof(Ja2SaveRenewalCount) == 4 && offsetof(Ja2SaveRenewalCount, complement) == 2);
++    // Only the saved byte itself may be published, and only within both tables.
++    const auto valid = [=](UINT16 value) {
++        if (value == UINT16_MAX) return slots > capacity || active > slots;
++        return value == active && value <= slots && slots <= capacity;
++    };
++    const auto answer = ja2_save_renewal_count_checked(slots, capacity, active);
++    if (answer.complement == static_cast<UINT16>(~answer.value) && valid(answer.value))
++        return answer.value;
++    const auto retry = ja2_save_renewal_count(slots, capacity, active);
++    return valid(retry) ? retry : UINT16_MAX;
++#else
+     const UINT16 native = slots <= capacity && active <= slots ? active : UINT16_MAX;
++    return native;
++#endif
++}
++
++std::size_t SavedOrderBytes(INT32 count)
++{
++    constexpr std::size_t width = sizeof(NewBobbyRayOrderStruct);
+ #ifdef P710_RUST_SAVE
+-    const auto count = ja2_save_renewal_count(slots, capacity, active);
+-    if (count == native) return count;
+-#endif
+-    return native;
+-}
+-
+-std::size_t SavedOrderBytes(INT32 count)
+-{
+-    constexpr std::size_t width = sizeof(NewBobbyRayOrderStruct);
++    static_assert(width == 824 && sizeof(Ja2SaveOrderBytes) == 2 * sizeof(size_t) &&
++                  offsetof(Ja2SaveOrderBytes, complement) == sizeof(size_t));
++    // The reader writes exactly count whole rows, including after a retry.
++    const auto valid = [=](size_t bytes) {
++        if (bytes == SIZE_MAX) return count < 0 || size_t(count) > SIZE_MAX / width;
++        return count >= 0 && bytes % width == 0 && bytes / width == size_t(count);
++    };
++    const auto answer = ja2_save_order_bytes_checked(count);
++    if (answer.complement == ~answer.value && valid(answer.value)) return answer.value;
++    const auto retry = ja2_save_order_bytes(count);
++    return valid(retry) ? retry : SIZE_MAX;
++#else
+     const std::size_t native = count < 0 || static_cast<std::size_t>(count) > SIZE_MAX / width ?
+         SIZE_MAX : static_cast<std::size_t>(count) * width;
+-#ifdef P710_RUST_SAVE
+-    const auto bytes = ja2_save_order_bytes(count);
+-    if (bytes == native) return bytes;
+-#endif
+     return native;
++#endif
+ }
+ 
+ UINT16 SavedGarrisonCount(INT32 saved, INT32 initial, INT32 patrols, UINT8 definitions)
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1900,7 +1900,9 @@
+   target_link_options(p710_native_leave_item_save_tests PRIVATE "LINKER:--wrap=ja2_save_delivery_span_187" "LINKER:--wrap=ja2_save_delivery_prefix_checked_187")
+   target_link_options(p710_native_leave_item_save_tests PRIVATE "LINKER:--wrap=ja2_save_leave_action")
+   target_link_options(p710_native_leave_item_save_tests PRIVATE "LINKER:--wrap=ja2_save_order_bytes")
++  target_link_options(p710_native_leave_item_save_tests PRIVATE "LINKER:--wrap=ja2_save_order_bytes_checked")
+   target_link_options(p710_native_leave_item_save_tests PRIVATE "LINKER:--wrap=ja2_save_renewal_count")
++  target_link_options(p710_native_leave_item_save_tests PRIVATE "LINKER:--wrap=ja2_save_renewal_count_checked")
+   add_test(NAME save.renewal_commit_dispatch COMMAND p710_native_leave_item_save_tests --renewal-commit-dispatch)
+   add_test(NAME save.delivery_commit_dispatch COMMAND p710_native_leave_item_save_tests --delivery-commit-dispatch)
+   add_test(NAME save.leave_replace_dispatch COMMAND p710_native_leave_item_save_tests --leave-replace-dispatch)
+diff --git a/tests/native-core/native_leave_item_save_tests.cpp b/tests/native-core/native_leave_item_save_tests.cpp
+--- a/tests/native-core/native_leave_item_save_tests.cpp
++++ b/tests/native-core/native_leave_item_save_tests.cpp
+@@ -737,19 +737,42 @@
+     return __real_malloc(size);
+ }
+ #ifdef P710_RUST_SAVE
++namespace {
++unsigned orderRetries, orderMode;
++size_t wrongOrder(size_t value, unsigned fault) {
++    switch (fault) {
++        case 3: return value == SIZE_MAX ? 0 : SIZE_MAX;
++        case 4: return value ? 0 : 824;
++        case 5: return value >= 824 ? value - 824 : 1648;
++        case 6: return value == SIZE_MAX ? 1 : value + 1;
++        case 7: return value ? value - 1 : 1;
++        default: return value == SIZE_MAX ? 824 : value + 824;
++    }
++}
++}
+ extern "C" decltype(ja2_save_order_bytes) __real_ja2_save_order_bytes;
+ extern "C" size_t __wrap_ja2_save_order_bytes(INT32 count) {
+-    const auto bytes = __real_ja2_save_order_bytes(count);
+-    if (!observeOrders) return bytes;
++    const auto value = __real_ja2_save_order_bytes(count);
++    if (!observeOrders) return value;
++    ++orderRetries;
++    check(count == expectedOrders, "order retry inputs");
++    check(value == (count < 0 || size_t(count) > SIZE_MAX / 824 ? SIZE_MAX : size_t(count) * 824), "order retry answer");
++    return orderMode > 8 ? wrongOrder(value, orderMode - 6) : value;
++}
++extern "C" decltype(ja2_save_order_bytes_checked) __real_ja2_save_order_bytes_checked;
++extern "C" Ja2SaveOrderBytes __wrap_ja2_save_order_bytes_checked(INT32 count) {
++    auto answer = __real_ja2_save_order_bytes_checked(count);
++    if (!observeOrders) return answer;
+     ++orderCalls;
+-    const auto expected = count < 0 || size_t(count) > SIZE_MAX / 824 ? SIZE_MAX : size_t(count) * 824;
+-    check(count == expectedOrders && bytes == expected, "signed order count and body");
+-    switch (orderFault) {
+-        case 1: return bytes ? 0 : SIZE_MAX;
+-        case 2: return bytes == SIZE_MAX ? 824 : bytes + 824;
+-        case 3: return bytes == SIZE_MAX ? 1 : SIZE_MAX;
+-        default: return bytes;
+-    }
++    check(count == expectedOrders, "order checked inputs");
++    check(answer.value == (count < 0 || size_t(count) > SIZE_MAX / 824 ? SIZE_MAX : size_t(count) * 824) && answer.complement == size_t(~answer.value), "order checked answer");
++    if (orderMode == 1) answer.value ^= 1;
++    else if (orderMode == 2) answer.complement ^= 1;
++    else if (orderMode) {
++        answer.value = wrongOrder(answer.value, orderMode > 8 ? orderMode - 6 : orderMode);
++        answer.complement = size_t(~answer.value);
++    }
++    return answer;
+ }
+ #endif
+ #include "MemMan.h"
+@@ -800,17 +823,26 @@
+         const bool full = n >= 0 && n <= 2 && limitNow >= end;
+ #ifdef P710_RUST_SAVE
+         observeOrders = true;
+-        orderCalls = 0;
++        orderMode = pass ? 0 : orderFault;
++        orderCalls = orderRetries = 0;
+         expectedOrders = n;
+ #endif
+         const bool recording = record;
+         record = false;
+         region(bytes, limitNow, 4, full ? end : 0);
++#ifdef P710_RUST_SAVE
++        check(!orderCalls && !orderRetries, "no order reader calls in preflight");
++#endif
+         record = recording;
+         denyOrders = !pass && mode == 3;
+         bool ok=ReadDeliverySteps(cursor,cleanup,187,bits);
+ #ifdef P710_RUST_SAVE
+         observeOrders = false;
++        check(orderRetries == (orderMode ? orderCalls : 0), "one order retry only on fault");
++        if (orderMode > 8 || (orderCalls && !full))
++            check(!ok && cursor == gpLoadBufferStart + start + 4 &&
++                  bool(gfBufferLoadFailed) == (n >= 0 && !full), "order rejection and buffer flag");
++        if (full && limitNow == bytes.size() && (pass || mode == 0)) check(ok == (orderMode <= 8), "order recovery");
+         check(orderCalls == (limitNow >= start + 4 ? 1u : 0u), "order decision only in reader");
+ #endif
+         check(!denyOrders, "order reservation reached");
+@@ -860,20 +892,42 @@
+ bool observeRenewals;
+ UINT8 expectedActive;
+ }
++namespace {
++unsigned renewalRetries, renewalMode;
++UINT16 wrongRenewal(UINT16 value, unsigned fault) {
++    switch (fault) {
++        case 3: return value == UINT16_MAX ? 0 : UINT16_MAX;
++        case 4: return value ? 0 : 1;
++        case 5: return 256;
++        case 6: return value == 255 ? 254 : 255;
++        case 7: return value == 1 ? 2 : 1;
++        default: return 260;
++    }
++}
++}
+ extern "C" decltype(ja2_save_renewal_count) __real_ja2_save_renewal_count;
+ extern "C" UINT16 __wrap_ja2_save_renewal_count(UINT16 slots, size_t capacity, UINT8 active) {
+-    const auto count = __real_ja2_save_renewal_count(slots,capacity,active);
+-    if (!observeRenewals) return count;
++    const auto value = __real_ja2_save_renewal_count(slots, capacity, active);
++    if (!observeRenewals) return value;
++    ++renewalRetries;
++    check(slots == giMAXIMUM_NUMBER_OF_PLAYER_SLOTS && capacity == 260 && active == expectedActive, "renewal retry inputs");
++    check(value == (slots <= capacity && active <= slots ? active : UINT16_MAX), "renewal retry answer");
++    return renewalMode > 8 ? wrongRenewal(value, renewalMode - 6) : value;
++}
++extern "C" decltype(ja2_save_renewal_count_checked) __real_ja2_save_renewal_count_checked;
++extern "C" Ja2SaveRenewalCount __wrap_ja2_save_renewal_count_checked(UINT16 slots, size_t capacity, UINT8 active) {
++    auto answer = __real_ja2_save_renewal_count_checked(slots, capacity, active);
++    if (!observeRenewals) return answer;
+     ++renewalCalls;
+-    check(slots == giMAXIMUM_NUMBER_OF_PLAYER_SLOTS && capacity == 260 && active == expectedActive,
+-          "renewal table bounds and count");
+-    check(count == (slots <= capacity && active <= slots ? active : UINT16_MAX), "renewal prefix");
+-    switch (renewalFault) {
+-        case 1: return count ? 0 : 1;
+-        case 2: return count == UINT16_MAX ? 255 : UINT16_MAX;
+-        case 3: return 256;
+-        default: return count;
+-    }
++    check(slots == giMAXIMUM_NUMBER_OF_PLAYER_SLOTS && capacity == 260 && active == expectedActive, "renewal checked inputs");
++    check(answer.value == (slots <= capacity && active <= slots ? active : UINT16_MAX) && answer.complement == UINT16(~answer.value), "renewal checked answer");
++    if (renewalMode == 1) answer.value ^= 1;
++    else if (renewalMode == 2) answer.complement ^= 1;
++    else if (renewalMode) {
++        answer.value = wrongRenewal(answer.value, renewalMode > 8 ? renewalMode - 6 : renewalMode);
++        answer.complement = UINT16(~answer.value);
++    }
++    return answer;
+ }
+ #endif
+ extern UINT8 ubNumContractRenewals;
+@@ -920,12 +974,16 @@
+         const bool valid = n <= 260 && active <= n;
+         const bool recording = record;
+ #ifdef P710_RUST_SAVE
+-        renewalCalls = 0;
++        renewalMode = pass ? 0 : renewalFault;
++        renewalCalls = renewalRetries = 0;
+         expectedActive = active;
+         observeRenewals = true;
+ #endif
+         record = false;
+         region(bytes, size, n, valid && size >= body ? body : 0);
++#ifdef P710_RUST_SAVE
++        check(!renewalCalls && !renewalRetries, "no renewal reader calls in preflight");
++#endif
+         record = recording;
+         denyVector = pass ? 0 : refuse;
+         bool ok = false, threw = false;
+@@ -936,11 +994,17 @@
+         const bool nodes = ContractRenewalList.data()!=priorNodes;
+ #ifdef P710_RUST_SAVE
+         observeRenewals = false;
++        check(renewalRetries == (renewalMode ? renewalCalls : 0), "one renewal retry only on fault");
++        if (renewalMode > 8) check(!ok && size_t(used) == leaveOffset(n), "bad renewal retry stops reader");
+         const bool reachesCount = n <= 260 && size >= leaveOffset(n);
+         check(renewalCalls == (reachesCount ? (pass || !refuse ? 1u : 0u) : 0u),
+               "renewal decision only in reader");
+ #endif
+-        check(ok == (valid && size == bytes.size() && (pass || !refuse)) && !threw &&
++        bool accepted = valid;
++#ifdef P710_RUST_SAVE
++        accepted = accepted && renewalMode <= 8;
++#endif
++        check(ok == (accepted && size == bytes.size() && (pass || !refuse)) && !threw &&
+               bool(gfBufferLoadFailed) == !ok && cleanup.calls == unsigned(!ok), "renewal result and cleanup");
+         check(groups == ok && nodes == ok,"both tables change only after accepted post");
+         if (!pass && refuse) check(used == (refuse == 10 ? 0 : 10), "renewal allocation cursor");
+@@ -985,7 +1049,13 @@
+     }
+ #ifdef P710_RUST_SAVE
+     if (argc == 2 && !std::strcmp(argv[1], "--renewal-commit-dispatch")) {
+-        for (renewalFault = 1; renewalFault <= 3; ++renewalFault) deliveryTest::renewalMatrix();
++        for (renewalFault = 1; renewalFault <= 8; ++renewalFault) deliveryTest::renewalMatrix();
++        for (renewalFault = 9; renewalFault <= 14; ++renewalFault) {
++            deliveryTest::renewal(0, 0, 1327, 0);
++            deliveryTest::renewal(4, 2, 1343, 0);
++            deliveryTest::renewal(4, 5, 1343, 0);
++            deliveryTest::renewal(260, 255, 2367, 0);
++        }
+         renewalFault = 0;
+         deliveryTest::renewalMatrix();
+         std::puts("PASS: renewal prefix substitutions and retries");
+@@ -1000,7 +1070,12 @@
+     }
+ #ifdef P710_RUST_SAVE
+     if (argc == 2 && !std::strcmp(argv[1], "--delivery-commit-dispatch")) {
+-        for (orderFault = 1; orderFault <= 3; ++orderFault) deliveryTest::matrix();
++        for (orderFault = 1; orderFault <= 8; ++orderFault) deliveryTest::matrix();
++        for (orderFault = 9; orderFault <= 14; ++orderFault) {
++            for (int n : {0, 1, 2}) deliveryTest::test(1797 + 824*n, n, 0, 72);
++            deliveryTest::test(3445, -1, 0, 72);
++            deliveryTest::test(1754, 2, 0, 72);
++        }
+         orderFault = 0;
+         deliveryTest::matrix();
+         std::puts("PASS: order size substitutions and retries");
+@@ -1040,6 +1115,8 @@
+ #ifdef P710_RUST_SAVE
+     if (argc == 2 && !std::strcmp(argv[1], "--delivery-span-dispatch")) {
+         for (spanFault = 1; spanFault <= 10; ++spanFault) deliveryMatrix();
++        spanFault = 0;
++        deliveryMatrix();
+         std::puts("PASS: delivery span substitutions and retries");
+         return 0;
+     }

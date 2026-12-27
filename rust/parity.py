@@ -55,81 +55,100 @@ AUDIO_AMBIENT = {"ja2_audio_ambient_file", "ja2_audio_ambient_record", "ja2_audi
 FILE_IO = {"ja2_file_open", "ja2_file_begin_io", "ja2_file_finish_io", "ja2_file_query", "ja2_file_query_result",
            "ja2_file_publish", "ja2_file_remove", "ja2_file_contains", "ja2_file_invalidate", "ja2_file_pop"}
 FILE_PATHS = {"ja2_file_size", "ja2_file_find", "ja2_file_sound_search", "ja2_file_join", "ja2_file_date"}
-SAVE_MINES = {"ja2_save_mine_records"}
+SAVE_MINES = {"ja2_save_mine_records", "ja2_save_mine_records_confirm"}
 SAVE_CURSOR = {"ja2_save_cursor_source"}
 SAVE_PHYSICS = {"ja2_save_physics_step"}
-SAVE_TABLES = {"ja2_save_table_layout"}
-SAVE_NPC = {"ja2_save_npc_replacement", "ja2_save_npc_quotes", "ja2_save_expand_npc_script"}
+SAVE_TABLES = {"ja2_save_table_layout", "ja2_save_table_layout_confirm"}
+SAVE_NPC = {"ja2_save_npc_replacement", "ja2_save_npc_replacement_confirm",
+            "ja2_save_npc_quotes", "ja2_save_npc_quotes_confirm", "ja2_save_expand_npc_script"}
 SAVE_IO = {"ja2_save_filename", "ja2_save_field", "ja2_save_read",
            "ja2_save_delivery_action",
-           "ja2_save_campaign_block",
-           "ja2_save_merc_intro",
-           "ja2_save_cancel_orders",
-           "ja2_save_tixa_map",
-           "ja2_save_merc_day",
-           "ja2_save_merc_index",
-           "ja2_save_restore_sector",
-           "ja2_save_restore_light",
-           "ja2_save_end_load",
-           "ja2_save_restore_lock",
-           "ja2_save_restore_visibility",
-           "ja2_save_pending_teams",
-           "ja2_save_relocate_pilot",
-           "ja2_save_pilot_location",
-           "ja2_save_legacy_mercs",
-           "ja2_save_refuel_sites",
-           "ja2_save_speck_payments",
-           "ja2_save_raid_start",
-           "ja2_save_resume_plan",
-           "ja2_save_inventory_load",
-           "ja2_save_reinforcement_bound",
-           "ja2_save_reinforcement_turn",
-           "ja2_save_player_control",
-           "ja2_save_drop_disguise",
-           "ja2_save_final_action",
-           "ja2_save_section_action",
+           "ja2_save_campaign_block", "ja2_save_campaign_block_confirm",
+           "ja2_save_merc_intro", "ja2_save_merc_intro_confirm",
+           "ja2_save_cancel_orders", "ja2_save_cancel_orders_confirm",
+           "ja2_save_tixa_map", "ja2_save_tixa_map_confirm",
+           "ja2_save_merc_day", "ja2_save_merc_day_confirm",
+           "ja2_save_merc_index", "ja2_save_merc_index_confirm",
+           "ja2_save_pool_step", "ja2_save_pool_step_confirm",
+           "ja2_save_entry_alternate", "ja2_save_entry_alternate_confirm",
+           "ja2_save_entry_world", "ja2_save_entry_world_confirm",
+           "ja2_save_entry_sector", "ja2_save_entry_sector_confirm",
+           "ja2_save_entry_heli", "ja2_save_entry_heli_confirm",
+           "ja2_save_restore_sector", "ja2_save_restore_sector_confirm",
+           "ja2_save_restore_light", "ja2_save_restore_light_confirm",
+           "ja2_save_end_load", "ja2_save_end_load_confirm",
+           "ja2_save_restore_lock", "ja2_save_restore_lock_confirm",
+           "ja2_save_restore_visibility", "ja2_save_restore_visibility_confirm",
+           "ja2_save_pending_teams", "ja2_save_pending_teams_confirm",
+           "ja2_save_relocate_pilot", "ja2_save_relocate_pilot_confirm",
+           "ja2_save_pilot_location", "ja2_save_pilot_location_confirm",
+           "ja2_save_legacy_mercs", "ja2_save_legacy_mercs_confirm",
+           "ja2_save_refuel_sites", "ja2_save_refuel_sites_confirm",
+           "ja2_save_speck_payments", "ja2_save_speck_payments_confirm",
+           "ja2_save_raid_start", "ja2_save_raid_start_confirm",
+           "ja2_save_resume_plan", "ja2_save_resume_plan_confirm",
+           "ja2_save_inventory_load", "ja2_save_inventory_load_confirm",
+           "ja2_save_reinforcement_bound", "ja2_save_reinforcement_bound_confirm",
+           "ja2_save_reinforcement_turn", "ja2_save_reinforcement_turn_confirm",
+           "ja2_save_player_control", "ja2_save_player_control_confirm",
+           "ja2_save_drop_disguise", "ja2_save_drop_disguise_confirm",
+           "ja2_save_final_action", "ja2_save_final_action_confirm",
+           "ja2_save_section_action", "ja2_save_section_action_confirm",
            "ja2_save_general_layout", "ja2_save_general_restore",
-           "ja2_save_knowledge_bytes", "ja2_save_dealer_status_count",
-           "ja2_save_file_next", "ja2_save_restore_next", "ja2_save_embedded_step",
-           "ja2_save_soldier_body_187",
-           "ja2_save_soldier_target_187",
+           "ja2_save_general_layout_confirm", "ja2_save_general_restore_confirm",
+           "ja2_save_knowledge_bytes", "ja2_save_knowledge_bytes_confirm", "ja2_save_dealer_status_count",
+           "ja2_save_file_next", "ja2_save_file_next_confirm", "ja2_save_restore_next", "ja2_save_embedded_step",
+           "ja2_save_restore_next_checked", "ja2_save_embedded_step_checked",
+           "ja2_save_soldier_body_187", "ja2_save_soldier_body_prefix_187",
+           "ja2_save_soldier_prefix_187", "ja2_save_soldier_checked_prefix_187",
+           "ja2_save_soldier_target_187", "ja2_save_soldier_target_187_checked",
            "ja2_save_soldier_span_187",
-           "ja2_save_file_mail_span_187",
-           "ja2_save_strategic_span_187",
-           "ja2_save_map_knowledge_span_187",
-           "ja2_save_dialogue_span_187",
-           "ja2_save_dealer_item", "ja2_save_dealer_span_187",
-           "ja2_save_general_span_187",
-           "ja2_save_flight_span_187",
-           "ja2_save_turn_span_187",
-           "ja2_save_explosion_span_187",
-           "ja2_save_garrison_links", "ja2_save_garrison_count", "ja2_save_strategic_ai_span_187",
-           "ja2_save_cursor_span_187",
-           "ja2_save_backup_span_187",
-           "ja2_save_order_bytes", "ja2_save_renewal_count", "ja2_save_delivery_span_187",
-           "ja2_save_postal_span_187",
-           "ja2_save_campaign_span_187",
-           "ja2_save_history_span_187",
-           "ja2_save_division_span_187",
-           "ja2_save_militia_span_187",
-           "ja2_save_pool_span_187",
-           "ja2_save_rebel_events_187",
-           "ja2_save_rebel_span_187",
+           "ja2_save_file_mail_span_187", "ja2_save_file_mail_prefix_checked_187",
+           "ja2_save_strategic_span_187", "ja2_save_strategic_prefix_checked_187",
+           "ja2_save_map_knowledge_span_187", "ja2_save_map_knowledge_prefix_checked_187",
+           "ja2_save_dialogue_span_187", "ja2_save_dialogue_prefix_checked_187",
+           "ja2_save_dealer_item", "ja2_save_dealer_item_confirm", "ja2_save_dealer_status_count_confirm",
+           "ja2_save_dealer_span_187", "ja2_save_dealer_prefix_checked_187",
+           "ja2_save_general_span_187", "ja2_save_general_prefix_checked_187",
+           "ja2_save_flight_span_187", "ja2_save_flight_prefix_checked_187",
+           "ja2_save_turn_span_187", "ja2_save_turn_prefix_checked_187",
+           "ja2_save_explosion_span_187", "ja2_save_explosion_prefix_checked_187",
+           "ja2_save_garrison_links", "ja2_save_garrison_count", "ja2_save_garrison_links_checked", "ja2_save_garrison_count_checked", "ja2_save_strategic_ai_span_187",
+           "ja2_save_strategic_ai_prefix_checked_187", "ja2_save_strategic_ai_prefix_recheck_187",
+           "ja2_save_cursor_span_187", "ja2_save_cursor_prefix_checked_187",
+           "ja2_save_backup_span_187", "ja2_save_backup_prefix_checked_187",
+           "ja2_save_order_bytes", "ja2_save_renewal_count", "ja2_save_order_bytes_checked", "ja2_save_renewal_count_checked", "ja2_save_delivery_span_187", "ja2_save_delivery_prefix_checked_187",
+           "ja2_save_postal_span_187", "ja2_save_postal_prefix_checked_187",
+           "ja2_save_campaign_span_187", "ja2_save_campaign_prefix_checked_187",
+           "ja2_save_history_span_187", "ja2_save_history_prefix_checked_187",
+           "ja2_save_division_span_187", "ja2_save_division_prefix_checked_187",
+           "ja2_save_militia_span_187", "ja2_save_militia_prefix_checked_187",
+           "ja2_save_pool_span_187", "ja2_save_pool_prefix_checked_187",
+           "ja2_save_rebel_events_187", "ja2_save_rebel_events_prefix_checked_187",
+           "ja2_save_rebel_span_187", "ja2_save_rebel_prefix_checked_187",
            "ja2_save_soldier_path_count", "ja2_save_soldier_waypoint",
            "ja2_save_soldier_slot", "ja2_save_soldier_keys",
+           "ja2_save_soldier_slot_checked", "ja2_save_soldier_keys_checked",
            "ja2_save_nested_minimum", "ja2_save_profile_items", "ja2_save_profile_item",
            "ja2_save_profile_checksum_187",
-           "ja2_save_profile_prefix", "ja2_save_profile_span",
+           "ja2_save_profile_prefix", "ja2_save_profile_span", "ja2_save_profile_prefix_checked", "ja2_save_profile_span_checked",
            "ja2_save_opinion_columns", "ja2_save_expand_opinion",
            "ja2_save_profile_count", "ja2_save_profile_action",
+           "ja2_save_profile_count_checked", "ja2_save_profile_action_checked",
            "ja2_save_input_capacity", "ja2_save_input_length",
            "ja2_save_completion", "ja2_save_load_slot", "ja2_save_option_source",
-           "ja2_save_fixed_span", "ja2_save_event_span", "ja2_save_laptop_span",
-           "ja2_save_load_preflight", "ja2_save_load_failure_message", "ja2_save_tactical_teams",
+           "ja2_save_fixed_span", "ja2_save_event_span",
+           "ja2_save_option_source_checked", "ja2_save_option_source_confirm",
+           "ja2_save_load_preflight_checked", "ja2_save_load_preflight_confirm",
+           "ja2_save_load_failure_message_checked", "ja2_save_load_failure_message_confirm",
+           "ja2_save_fixed_span_checked", "ja2_save_fixed_span_confirm",
+           "ja2_save_event_span_checked", "ja2_save_event_span_confirm", "ja2_save_laptop_span",
+           "ja2_save_laptop_span_checked",
+           "ja2_save_load_preflight", "ja2_save_load_failure_message", "ja2_save_tactical_teams", "ja2_save_tactical_teams_confirm",
            "ja2_save_mail_count", "ja2_save_mail_subject",
-           "ja2_save_mail_decode", "ja2_save_mail_body", "ja2_save_world_item_encode", "ja2_save_world_item_decode"}
+           "ja2_save_mail_decode", "ja2_save_mail_body", "ja2_save_world_item_encode", "ja2_save_world_item_decode", "ja2_save_world_io", "ja2_save_object_write", "ja2_save_object_read"}
 SAVE_LEAVE = {"ja2_save_leave_action"}
-SAVE_INVENTORY = {"ja2_save_inventory_slots", "ja2_save_pool_read_plan",
+SAVE_INVENTORY = {"ja2_save_pool_write", "ja2_save_pool_read", "ja2_save_pool_extent", "ja2_save_late_pool", "ja2_save_held_pool", "ja2_save_pool_capture", "ja2_save_inventory_slots", "ja2_save_pool_read_plan",
                   "ja2_save_pool_pages_encode", "ja2_save_pool_pages_decode",
                   "ja2_save_pool_count_encode"}
 SAVE_CANDIDATE = {"ja2_save_candidate_" + op for op in (
@@ -141,8 +160,10 @@ SAVE_MESSAGES = {"ja2_save_message_" + op for op in (
 )}
 SAVE_SCROLL = {"ja2_save_message_scroll"}
 SAVE_SECTOR_LIST = {"ja2_save_sector_" + op for op in ("encode", "decode", "search")}
-SAVE_SECTOR_FLAGS = {"ja2_save_sector_" + op for op in ("index", "search", "flags", "visit", "file")}
-SAVE_SCHEDULE = {"ja2_save_schedule_" + op for op in ("load", "publication", "count", "order", "pair", "morning", "awake", "empty")}
+SAVE_SECTOR_FLAGS = {"ja2_save_sector_" + op for op in ("index", "search", "flags", "visit", "file", "file_confirm")}
+SAVE_SCHEDULE = {"ja2_save_schedule_" + op for op in (
+    "load", "load_retry", "load_confirm", "publication", "publication_confirm",
+    "count", "order", "pair", "morning", "awake", "empty")}
 SAVE_PATROL = {"ja2_save_patrol_" + op for op in ("slots", "encode", "count", "group", "node")}
 SAVE_VEHICLE = {"ja2_save_vehicle_" + op for op in ("encode", "decode", "count", "slot", "groups")}
 SAVE_ROSTER = {"ja2_save_roster_slots", "ja2_save_roster_rows", "ja2_save_roster_sector"}
@@ -156,7 +177,7 @@ SAVE_FINANCE = {"ja2_save_finance_encode", "ja2_save_finance_decode", "ja2_save_
                 "ja2_save_finance_scan", "ja2_save_finance_sum", "ja2_save_finance_debits",
                 "ja2_save_posting", "ja2_save_cash_pack", "ja2_save_cash_unpack"} | SAVE_LEDGER
 SAVE_HEADERS = {"ja2_save_header_route", "ja2_save_quick_load", "ja2_save_fade_pause", "ja2_save_retry_schedules", "ja2_save_failure_route",
-                "ja2_save_slot", "ja2_save_hint", "ja2_save_select", "ja2_save_layout", "ja2_save_turn", "ja2_save_shortcut", "ja2_save_navigate", "ja2_save_header", "ja2_save_version"}
+                "ja2_save_read_header", "ja2_save_scan", "ja2_save_slot", "ja2_save_hint", "ja2_save_select", "ja2_save_layout", "ja2_save_turn", "ja2_save_shortcut", "ja2_save_navigate", "ja2_save_header", "ja2_save_version"}
 EVENT_QUEUE = {"ja2_event_schedule", "ja2_event_follow", "ja2_event_due", "ja2_event_allowed",
                "ja2_event_step", "ja2_event_tail", "ja2_event_remove",
                "ja2_event_record_encode", "ja2_event_record_decode"}
@@ -575,7 +596,7 @@ PROFILES = {
         "exclusive_header": "ja2_save",
         "symbols": SAVE_MINES | SAVE_TABLES | SAVE_PHYSICS | SAVE_CURSOR | SAVE_NPC | SAVE_IO | SAVE_LEAVE | SAVE_INVENTORY | SAVE_CANDIDATE | SAVE_HEADERS | SAVE_BUFFER | SAVE_MESSAGES | SAVE_SCROLL | SAVE_HISTORY | SAVE_FINANCE | SAVE_DOSSIER | SAVE_GROUPS | SAVE_MOVEMENT | SAVE_SQUADS | SAVE_ROSTER | SAVE_VEHICLE | SAVE_PATROL | SAVE_SCHEDULE
                    | SAVE_SECTOR_LIST | SAVE_SECTOR_FLAGS,
-        "symbols_by_adapter": {"SaveLoadGame.cpp": SAVE_IO | SAVE_CANDIDATE, "SaveLoadScreen.cpp": SAVE_HEADERS,
+        "symbols_by_adapter": {"SaveLoadGame.cpp": (SAVE_IO - {"ja2_save_strategic_ai_span_187"}) | SAVE_CANDIDATE, "SaveLoadScreen.cpp": SAVE_HEADERS,
                                "Map Screen Interface.cpp": SAVE_LEAVE,
                                "Map Screen Interface Map Inventory.cpp": SAVE_INVENTORY,
                                "BufferMan.cpp": SAVE_BUFFER, "message.cpp": SAVE_MESSAGES,
@@ -591,12 +612,14 @@ PROFILES = {
                                "LightEffects.cpp": SAVE_TABLES,
                                "NPC.cpp": SAVE_NPC,
                                "Strategic Mines LUA.cpp": SAVE_MINES,
-                               "Quests.cpp": {"ja2_save_knowledge_bytes"},
+                               "Quests.cpp": {"ja2_save_knowledge_bytes", "ja2_save_knowledge_bytes_confirm"},
                                "Queen Command.cpp": SAVE_SECTOR_LIST,
                                "Tactical Save.cpp": SAVE_SECTOR_FLAGS},
         "common": {"save.nested_bounds": "PASS: nested save counts, cursor queries and retries",
                    "save.campaign_matrix": "PASS: 813 campaign sequences",
                    "save.postload_matrix": "PASS: 1118 postload sequences",
+                   "save.pool_selection_matrix": "PASS: 2250 early pool selections",
+                   "save.entry_matrix": "PASS: 7680 entry sequences",
                    "save.world_matrix": "PASS: 810 world sequences",
                    "save.pilot_matrix": "PASS: 956 pilot sequences",
                    "save.resume_modes": "PASS: resume music, beta, test and debug modes",
@@ -704,7 +727,7 @@ PROFILES = {
                    "save.rebel_events_matrix": "PASS: mission events before teardown",
                    "save.rebel_span_matrix": "PASS: rebel span boundaries before teardown",
                    "save.soldier_paths_matrix": "PASS: soldier path recipients and retries",
-                   "save.soldiers_matrix": "PASS: 6433 soldier checks",
+                   "save.soldiers_matrix": "PASS: 11059 soldier checks",
                    "save.profile_items_matrix": "PASS: 44 profile inventory sequences",
                    "save.profile_items_short": "PASS: 59 short profile inventories and clean follow-ups",
                    "save.profile_checksum_matrix": "PASS: profile checksums before teardown",
@@ -720,36 +743,146 @@ PROFILES = {
                    "save.layout_matrix": "PASS: 149555 layout checks digest=0xb023280634dd2a97",
                    "save.turn_matrix": "PASS: 4781 turn checks digest=0x4c100eec272e09fd",
                    "save.navigation_matrix": "PASS: 240005 navigation checks digest=0xb5321d1a82fd20e9",
+                   "save.read_header_matrix": "PASS: read header sequence, exception and followup",
+                   "save.pool_capture_exceptions": "PASS: capture allocation scope and close precedence with followup",
+                   "save.pool_capture_matrix": (
+                       'size=0 fault=0 step=0 ok=0 selected=0 bytes=0 read=0 close=1 exception=0\n'
+                       'size=13782 fault=0 step=0 ok=1 selected=1 bytes=13782 read=1 close=1 exception=0\n'
+                       'size=13782 fault=1 step=0 ok=1 selected=1 bytes=0 read=0 close=0 exception=0\n'
+                       'size=13782 fault=2 step=1 ok=0 selected=0 bytes=0 read=1 close=1 exception=0\n'
+                       'size=13782 fault=0 step=0 ok=1 selected=1 bytes=13782 read=1 close=1 exception=0\n'
+                       'size=13782 fault=3 step=1 ok=0 selected=0 bytes=0 read=1 close=1 exception=0\n'
+                       'size=13782 fault=0 step=0 ok=1 selected=1 bytes=13782 read=1 close=1 exception=0\n'
+                       'size=13782 fault=4 step=1 ok=0 selected=0 bytes=0 read=1 close=1 exception=0\n'
+                       'size=13782 fault=0 step=0 ok=1 selected=1 bytes=13782 read=1 close=1 exception=0\n'
+                       'size=13782 fault=5 step=1 ok=0 selected=0 bytes=0 read=1 close=1 exception=1\n'
+                       'size=13782 fault=0 step=0 ok=1 selected=1 bytes=13782 read=1 close=1 exception=0\n'
+                       'size=13782 fault=7 step=1 ok=0 selected=0 bytes=0 read=1 close=1 exception=0\n'
+                       'size=13782 fault=0 step=0 ok=1 selected=1 bytes=13782 read=1 close=1 exception=0\n'
+                       'size=13782 fault=6 step=0 ok=0 selected=0 bytes=13782 read=1 close=1 exception=2\n'
+                       'size=13782 fault=0 step=0 ok=1 selected=1 bytes=13782 read=1 close=1 exception=0\n'
+                       'size=16384 fault=0 step=0 ok=1 selected=1 bytes=13782 read=1 close=1 exception=0\n'
+                       'size=16384 fault=1 step=0 ok=1 selected=1 bytes=0 read=0 close=0 exception=0\n'
+                       'size=16384 fault=2 step=1 ok=0 selected=0 bytes=0 read=1 close=1 exception=0\n'
+                       'size=16384 fault=0 step=0 ok=1 selected=1 bytes=13782 read=1 close=1 exception=0\n'
+                       'size=16384 fault=3 step=1 ok=0 selected=0 bytes=0 read=1 close=1 exception=0\n'
+                       'size=16384 fault=0 step=0 ok=1 selected=1 bytes=13782 read=1 close=1 exception=0\n'
+                       'size=16384 fault=4 step=1 ok=0 selected=0 bytes=0 read=1 close=1 exception=0\n'
+                       'size=16384 fault=0 step=0 ok=1 selected=1 bytes=13782 read=1 close=1 exception=0\n'
+                       'size=16384 fault=5 step=1 ok=0 selected=0 bytes=0 read=1 close=1 exception=1\n'
+                       'size=16384 fault=0 step=0 ok=1 selected=1 bytes=13782 read=1 close=1 exception=0\n'
+                       'size=16384 fault=7 step=1 ok=0 selected=0 bytes=0 read=1 close=1 exception=0\n'
+                       'size=16384 fault=0 step=0 ok=1 selected=1 bytes=13782 read=1 close=1 exception=0\n'
+                       'size=16384 fault=6 step=0 ok=0 selected=0 bytes=16384 read=1 close=1 exception=2\n'
+                       'size=16384 fault=0 step=0 ok=1 selected=1 bytes=13782 read=1 close=1 exception=0\n'
+                       'size=16385 fault=0 step=0 ok=1 selected=1 bytes=13782 read=2 close=1 exception=0\n'
+                       'size=16385 fault=1 step=0 ok=1 selected=1 bytes=0 read=0 close=0 exception=0\n'
+                       'size=16385 fault=2 step=1 ok=0 selected=0 bytes=0 read=1 close=1 exception=0\n'
+                       'size=16385 fault=0 step=0 ok=1 selected=1 bytes=13782 read=2 close=1 exception=0\n'
+                       'size=16385 fault=2 step=2 ok=0 selected=0 bytes=16384 read=2 close=1 exception=0\n'
+                       'size=16385 fault=0 step=0 ok=1 selected=1 bytes=13782 read=2 close=1 exception=0\n'
+                       'size=16385 fault=3 step=1 ok=0 selected=0 bytes=0 read=1 close=1 exception=0\n'
+                       'size=16385 fault=0 step=0 ok=1 selected=1 bytes=13782 read=2 close=1 exception=0\n'
+                       'size=16385 fault=3 step=2 ok=0 selected=0 bytes=16384 read=2 close=1 exception=0\n'
+                       'size=16385 fault=0 step=0 ok=1 selected=1 bytes=13782 read=2 close=1 exception=0\n'
+                       'size=16385 fault=4 step=1 ok=0 selected=0 bytes=0 read=1 close=1 exception=0\n'
+                       'size=16385 fault=0 step=0 ok=1 selected=1 bytes=13782 read=2 close=1 exception=0\n'
+                       'size=16385 fault=4 step=2 ok=0 selected=0 bytes=16384 read=2 close=1 exception=0\n'
+                       'size=16385 fault=0 step=0 ok=1 selected=1 bytes=13782 read=2 close=1 exception=0\n'
+                       'size=16385 fault=5 step=1 ok=0 selected=0 bytes=0 read=1 close=1 exception=1\n'
+                       'size=16385 fault=0 step=0 ok=1 selected=1 bytes=13782 read=2 close=1 exception=0\n'
+                       'size=16385 fault=5 step=2 ok=0 selected=0 bytes=16384 read=2 close=1 exception=1\n'
+                       'size=16385 fault=0 step=0 ok=1 selected=1 bytes=13782 read=2 close=1 exception=0\n'
+                       'size=16385 fault=7 step=1 ok=0 selected=0 bytes=0 read=1 close=1 exception=0\n'
+                       'size=16385 fault=0 step=0 ok=1 selected=1 bytes=13782 read=2 close=1 exception=0\n'
+                       'size=16385 fault=7 step=2 ok=0 selected=0 bytes=16384 read=2 close=1 exception=0\n'
+                       'size=16385 fault=0 step=0 ok=1 selected=1 bytes=13782 read=2 close=1 exception=0\n'
+                       'size=16385 fault=6 step=0 ok=0 selected=0 bytes=16385 read=2 close=1 exception=2\n'
+                       'size=16385 fault=0 step=0 ok=1 selected=1 bytes=13782 read=2 close=1 exception=0\n'
+                       'size=32769 fault=0 step=0 ok=1 selected=1 bytes=13782 read=3 close=1 exception=0\n'
+                       'size=32769 fault=1 step=0 ok=1 selected=1 bytes=0 read=0 close=0 exception=0\n'
+                       'size=32769 fault=2 step=1 ok=0 selected=0 bytes=0 read=1 close=1 exception=0\n'
+                       'size=32769 fault=0 step=0 ok=1 selected=1 bytes=13782 read=3 close=1 exception=0\n'
+                       'size=32769 fault=2 step=2 ok=0 selected=0 bytes=16384 read=2 close=1 exception=0\n'
+                       'size=32769 fault=0 step=0 ok=1 selected=1 bytes=13782 read=3 close=1 exception=0\n'
+                       'size=32769 fault=2 step=3 ok=0 selected=0 bytes=32768 read=3 close=1 exception=0\n'
+                       'size=32769 fault=0 step=0 ok=1 selected=1 bytes=13782 read=3 close=1 exception=0\n'
+                       'size=32769 fault=3 step=1 ok=0 selected=0 bytes=0 read=1 close=1 exception=0\n'
+                       'size=32769 fault=0 step=0 ok=1 selected=1 bytes=13782 read=3 close=1 exception=0\n'
+                       'size=32769 fault=3 step=2 ok=0 selected=0 bytes=16384 read=2 close=1 exception=0\n'
+                       'size=32769 fault=0 step=0 ok=1 selected=1 bytes=13782 read=3 close=1 exception=0\n'
+                       'size=32769 fault=3 step=3 ok=0 selected=0 bytes=32768 read=3 close=1 exception=0\n'
+                       'size=32769 fault=0 step=0 ok=1 selected=1 bytes=13782 read=3 close=1 exception=0\n'
+                       'size=32769 fault=4 step=1 ok=0 selected=0 bytes=0 read=1 close=1 exception=0\n'
+                       'size=32769 fault=0 step=0 ok=1 selected=1 bytes=13782 read=3 close=1 exception=0\n'
+                       'size=32769 fault=4 step=2 ok=0 selected=0 bytes=16384 read=2 close=1 exception=0\n'
+                       'size=32769 fault=0 step=0 ok=1 selected=1 bytes=13782 read=3 close=1 exception=0\n'
+                       'size=32769 fault=4 step=3 ok=0 selected=0 bytes=32768 read=3 close=1 exception=0\n'
+                       'size=32769 fault=0 step=0 ok=1 selected=1 bytes=13782 read=3 close=1 exception=0\n'
+                       'size=32769 fault=5 step=1 ok=0 selected=0 bytes=0 read=1 close=1 exception=1\n'
+                       'size=32769 fault=0 step=0 ok=1 selected=1 bytes=13782 read=3 close=1 exception=0\n'
+                       'size=32769 fault=5 step=2 ok=0 selected=0 bytes=16384 read=2 close=1 exception=1\n'
+                       'size=32769 fault=0 step=0 ok=1 selected=1 bytes=13782 read=3 close=1 exception=0\n'
+                       'size=32769 fault=5 step=3 ok=0 selected=0 bytes=32768 read=3 close=1 exception=1\n'
+                       'size=32769 fault=0 step=0 ok=1 selected=1 bytes=13782 read=3 close=1 exception=0\n'
+                       'size=32769 fault=7 step=1 ok=0 selected=0 bytes=0 read=1 close=1 exception=0\n'
+                       'size=32769 fault=0 step=0 ok=1 selected=1 bytes=13782 read=3 close=1 exception=0\n'
+                       'size=32769 fault=7 step=2 ok=0 selected=0 bytes=16384 read=2 close=1 exception=0\n'
+                       'size=32769 fault=0 step=0 ok=1 selected=1 bytes=13782 read=3 close=1 exception=0\n'
+                       'size=32769 fault=7 step=3 ok=0 selected=0 bytes=32768 read=3 close=1 exception=0\n'
+                       'size=32769 fault=0 step=0 ok=1 selected=1 bytes=13782 read=3 close=1 exception=0\n'
+                       'size=32769 fault=6 step=0 ok=0 selected=0 bytes=32769 read=3 close=1 exception=2\n'
+                       'size=32769 fault=0 step=0 ok=1 selected=1 bytes=13782 read=3 close=1 exception=0\n'
+                       'size=13782 fault=8 step=0 ok=0 selected=0 bytes=0 read=0 close=1 exception=0\n'
+                       'size=13782 fault=0 step=0 ok=1 selected=1 bytes=13782 read=1 close=1 exception=0\n'
+                       'size=13782 fault=9 step=0 ok=0 selected=0 bytes=0 read=0 close=1 exception=0\n'
+                       'size=13782 fault=0 step=0 ok=1 selected=1 bytes=13782 read=1 close=1 exception=0\n'
+                       'size=13782 fault=10 step=0 ok=1 selected=0 bytes=0 read=0 close=1 exception=0\n'
+                       'size=13782 fault=0 step=0 ok=1 selected=1 bytes=13782 read=1 close=1 exception=0\n'
+                       'size=13782 fault=11 step=0 ok=1 selected=0 bytes=0 read=0 close=1 exception=0\n'
+                       'size=13782 fault=0 step=0 ok=1 selected=1 bytes=13782 read=1 close=1 exception=0\n'
+                       'size=13782 fault=12 step=0 ok=0 selected=0 bytes=0 read=0 close=1 exception=0\n'
+                       'size=13782 fault=0 step=0 ok=1 selected=1 bytes=13782 read=1 close=1 exception=0\n'
+                       'alias position=0 selected=1 remaining-position=13782\n'
+                       'size=13782 fault=0 step=0 ok=1 selected=1 bytes=13782 read=1 close=1 exception=0\n'
+                       'alias position=1 selected=0 remaining-position=1\n'
+                       'size=13782 fault=0 step=0 ok=1 selected=1 bytes=13782 read=1 close=1 exception=0\n'
+                       'PASS: capture block matrix and held consumption\n'
+                   ).rstrip("\n"),
+                   "save.scan_matrix": "PASS: indexless scan boundaries and followup",
                    "save.header_matrix": "PASS: 8994 header checks digest=0xbe4077c335c101d2"},
-        "dispatch": {"save.campaign_dispatch": "PASS: campaign substitutions and clean follow-ups",
-                     "save.postload_dispatch": "PASS: postload substitutions and clean follow-ups",
-                     "save.world_dispatch": "PASS: world substitutions and clean follow-ups",
-                     "save.pilot_dispatch": "PASS: pilot substitutions and clean follow-ups",
-                     "save.resume_modes_dispatch": "PASS: resume substitutions and clean follow-ups",
-                     "save.resume_dispatch": "PASS: resume substitutions and clean follow-ups",
-                     "save.reinforce_dispatch": "PASS: reinforce substitutions and clean follow-ups",
-                     "save.final_dispatch": "PASS: final substitutions and clean follow-ups",
+        "dispatch": {"save.campaign_dispatch": "PASS: campaign confirmations, 165 stops and clean follow-ups",
+                     "save.postload_dispatch": "PASS: postload confirmations, persistent rejection and clean follow-ups",
+                     "save.pool_selection_dispatch": "PASS: bounded pool selection retries and clean followups",
+                     "save.entry_dispatch": "PASS: entry confirmations, persistent rejection and clean follow-ups",
+                     "save.world_dispatch": "PASS: world confirmations, persistent rejection and clean follow-ups",
+                     "save.pilot_dispatch": "PASS: pilot confirmations, persistent rejection and clean follow-ups",
+                     "save.resume_modes_dispatch": "PASS: resume confirmations, persistent rejection and clean follow-ups",
+                     "save.resume_dispatch": "PASS: resume confirmations, persistent rejection and clean follow-ups",
+                     "save.reinforce_dispatch": "PASS: reinforce confirmations, persistent rejection and clean follow-ups",
+                     "save.final_dispatch": "PASS: final confirmations, 90 stops and clean follow-ups",
                      "save.file_transfer_dispatch": "PASS: transfer substitutions and clean retries",
                      "save.delivery_dispatch": "PASS: delivery substitutions and clean follow-ups",
                      "save.schedule_replace_dispatch": "PASS: schedule replacement substitutions",
                      "save.sections_dispatch": "PASS: section substitutions and clean follow-ups",
                      "save.mines_dispatch": "PASS: mine substitutions and clean follow-ups",
-                     "save.general_dispatch": "PASS: general substitutions and clean follow-ups",
+                     "save.general_dispatch": "PASS: general confirmations, persistent failures and clean follow-ups",
                      "save.dealers_dispatch": "PASS: dealer substitutions and clean follow-ups",
-                     "save.tables_dispatch": "PASS: saved table substitutions with clean follow-ups",
+                     "save.tables_dispatch": "PASS: 4224 table sequences, 126 rejections with clean follow-ups",
                      "save.scripts_dispatch": "PASS: 160 script substitutions and clean follow-ups",
-                     "save.quote_replace_dispatch": "PASS: NPC replacement substitutions",
-                     "save.npc_dispatch": "PASS: NPC quote substitutions with clean follow-ups",
-                     "save.quests_dispatch": "PASS: knowledge field substitutions with clean follow-ups",
-                     "save.mapfiles_dispatch": "PASS: map file substitutions with clean follow-ups",
+                     "save.quote_replace_dispatch": "PASS: NPC replacement retries and late rejections",
+                     "save.npc_dispatch": "PASS: NPC plan retries and early rejections",
+                     "save.quests_dispatch": "PASS: knowledge field retries, rejections and clean follow-ups",
+                     "save.mapfiles_dispatch": "PASS: confirmed map file retries, rejections and clean follow-ups",
                      "save.world_item_dispatch": "PASS: 93 world item encodes and 7 decodes",
+                     "save.inventory_writer_dispatch": "PASS: writer dispatch, mutation rejected and healthy retry",
                      "save.inventory_pool_wire_dispatch": "PASS: pool pages 218/110, counts 981/153, 7 size conversions",
                      "save.pool_span_dispatch": "PASS: IPQ substitutions and retries",
                      "save.inventory_pool_dispatch": "PASS: 21 inventory slot counts and 54 pool plans",
                      "save.candidate_owner_content": "candidate: anonymous main and IPQ, C++ bytes, short write, mutation, sync and close verified",
                      "save.input_dispatch": "input: 33 capacity and 19 length calls",
                      "save.input_effects": "input: 10 rejected substitutions",
-                     "save.input_semantic_effects": "input: 7 rejected semantic substitutions",
+                     "save.input_semantic_effects": "input: 35 rejected semantic substitutions",
                      "save.input_fade_pause_effects": "input: eight substituted fade pause decisions and clean follow-ups",
                      "save.input_route_effects": "input: ten substituted retry and dialog decisions; clean follow-up",
                      "save.input_completion_effects": "save: substituted completion used; invalid pairs fall back; quick retry succeeds",
@@ -758,7 +891,8 @@ PROFILES = {
                      "save.input_fixed_effect": "input: crossed tactical spans rejected before validation; retries reach events at 109 and 110",
                      "save.input_event_effects": "input: four substituted event spans stop before teardown and laptop header access",
                      "save.input_laptop_effects": "input: zero rejects before teardown; shifted laptop span falls back with both attachments",
-                     "save.tactical_team_effects": "save tactical teams: 4102 rejected Rust substitutions",
+                     "save.tactical_team_effects": "save tactical teams: 4102 cases, 11 transient and 11 persistent faults each",
+                     "save.input_team_effects": "input: 7 tactical team attempts before and after teardown",
                      "save.movement_dispatch": "PASS: 119 movement dispatch checks",
                      "save.squads_dispatch": "PASS: 2040 squads dispatch checks",
                      "save.roster_dispatch": "PASS: 35 roster dispatch checks",
@@ -828,6 +962,9 @@ PROFILES = {
                      "save.layout_dispatch": "PASS: 248 layout dispatch checks",
                      "save.turn_dispatch": "PASS: 315 turn dispatch checks",
                      "save.navigation_dispatch": "PASS: 20 navigation dispatch checks",
+                     "save.read_header_dispatch": "PASS: read header sequence, exception and followup",
+                     "save.pool_capture_dispatch": "PASS: capture entry, ABI and one-field substitutions with followup",
+                     "save.scan_dispatch": "PASS: indexless scan boundaries and followup",
                      "save.header_dispatch": "PASS: 15 header dispatch checks"},
         "scope": "Spielstandnamen, Kopfprüfung, vollständiger Eingabepuffer und dessen Lebensdauer, Lesebereiche, Feldausrichtung, E-Mails, Lesen und Schreiben von Kartenmeldungen und deren Anzeige, Meldungsfilter, Taktikanzeige, Laptop-Datensätze, strategische Gruppenkennungen, Gruppenformat, Trupps, Sektorabfragen, Fahrzeuge, Patrouillenwege, Tagespläne, Sektormarkierungen, Kartendateifolge, Feldbreiten für Quests, Fakten, Lua und Gegnerwissen sowie Umfang und Skriptauffrischungen der NPC-Dialoge.",
         "limit": "Lokalisierung, Formatierung, Dateizugriff und Bildschirmzustand bleiben in C++.",
@@ -2082,6 +2219,10 @@ SAVE_RECORDS = (
      "98b7a37720286b677e9cc4177367c3ff72fe5b5d47b392b98d2bd16d9b6e9536"),
     ("postload", "postload_save", "korrekturen-nach-pufferfreigabe", 116248,
      "d7737f0fe5483633545dec7536ae239308d5d70b98cc7d05351b8067eb070e38"),
+    ("selection", "inventory_pool_save", "fruehe-ipq-wahl", 48285,
+     "fa5f75093e2731314b80abf52542e2e3b684a194cc1a030a3e91811771513279"),
+    ("entry", "world_save", "erste-weltwahl", 1252992,
+     "accb266dff2ccdeae787eefdc5bdbc31bd3e65d41146dcaa4bfff393b30f51e3"),
     ("restore-world", "world_save", "sektor-und-abschlusspruefungen", 599880,
      "4eacf5e4d4781f9e28e5da5f64eb1412e83f0e4eb8072ead5f0ae37e129e42a2"),
     ("pilot", "pilot_save", "pilot-bis-ueberfallplanung", 172144,

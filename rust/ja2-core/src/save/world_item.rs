@@ -1,5 +1,6 @@
 //! Der 18-Byte-Kopf eines Weltgegenstands im aktuellen Spielstandformat.
 //! Das Objekt mit seinen Anhängen folgt separat. Kennungen bleiben Rohwerte.
+use super::IoAbort;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WorldItemHeader {
@@ -79,6 +80,114 @@ mod tests {
             let item = decode(&old);
             assert_eq!(item, raw_fields());
             assert_eq!(encode(item), GOLDEN);
+        }
+    }
+}
+
+/// Einzelne synchrone Hostaktionen; keine Enginezeiger im Steuerkern.
+pub trait IoHost {
+    fn event(&mut self, action: u8) -> Result<(bool, u32), IoAbort>;
+}
+
+/// Quelle 0: Ausgabe, 1: Datei, 2: gehaltene IPQ.
+pub fn io(host: &mut impl IoHost, source: u8) -> Result<bool, IoAbort> {
+    let mut step = |action| host.event(action);
+    let actions = match source {
+        0 => [1, 2],
+        2 => [7, 8],
+        1 => {
+            if step(0)?.1 >= 102 {
+                [3, 4]
+            } else {
+                // Die historische zweite Prüfung vor der Altlesung bleibt erhalten.
+                if step(0)?.1 < 102 && !step(5)?.0 {
+                    return Ok(false);
+                }
+                // FileRead kann die globale Version ändern: erneut abfragen.
+                if step(0)?.1 < 102 && !step(6)?.0 {
+                    return Ok(false);
+                }
+                return Ok(true);
+            }
+        }
+        _ => return Err(IoAbort),
+    };
+    for action in actions {
+        if !step(action)?.0 {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+#[cfg(test)]
+mod io_tests {
+    use super::*;
+    struct Probe {
+        trace: Vec<u8>,
+        versions: Vec<u32>,
+        fault: Option<(usize, bool)>,
+    }
+    impl IoHost for Probe {
+        fn event(&mut self, action: u8) -> Result<(bool, u32), IoAbort> {
+            self.trace.push(action);
+            if let Some((n, exception)) = self.fault {
+                if self.trace.len() == n {
+                    return if exception {
+                        Err(IoAbort)
+                    } else {
+                        Ok((false, 0))
+                    };
+                }
+            }
+            Ok((
+                true,
+                if action == 0 {
+                    self.versions.remove(0)
+                } else {
+                    0
+                },
+            ))
+        }
+    }
+    #[test]
+    fn io_sequences_failures_and_healthy_follow() {
+        for (source, versions, expected) in [
+            (0, vec![], vec![1, 2]),
+            (2, vec![], vec![7, 8]),
+            (1, vec![102], vec![0, 3, 4]),
+            (1, vec![187], vec![0, 3, 4]),
+            (1, vec![101, 101, 101], vec![0, 0, 5, 0, 6]),
+            (1, vec![101, 101, 187], vec![0, 0, 5, 0]),
+        ] {
+            let mut p = Probe {
+                trace: vec![],
+                versions: versions.clone(),
+                fault: None,
+            };
+            assert_eq!(io(&mut p, source), Ok(true));
+            assert_eq!(p.trace, expected);
+            for n in 1..=expected.len() {
+                for exception in [false, true] {
+                    // Versionsabfragen haben keinen booleschen Fehler im nativen Pfad.
+                    if !exception && expected[n - 1] == 0 {
+                        continue;
+                    }
+                    p.trace.clear();
+                    p.versions = versions.clone();
+                    p.fault = Some((n, exception));
+                    assert_eq!(
+                        io(&mut p, source),
+                        if exception { Err(IoAbort) } else { Ok(false) }
+                    );
+                    assert_eq!(p.trace, expected[..n]);
+                    p.trace.clear();
+                    p.versions = versions.clone();
+                    p.fault = None;
+                    assert_eq!(io(&mut p, source), Ok(true));
+                    assert_eq!(p.trace, expected);
+                }
+            }
         }
     }
 }

@@ -16,9 +16,9 @@ EXPECTED_BASE_FILE_COUNT = 1891
 EXPECTED_BASE_TREE_SHA256 = (
     "4988c3649d4fe9df692d875ed39ce16ae0386d527e18d792ae4239401b56e705"
 )
-EXPECTED_FILE_COUNT = 2044
+EXPECTED_FILE_COUNT = 2046
 EXPECTED_TREE_SHA256 = (
-    "acf8e19892fec2c36c2e572e97ac3c71187e3df449b6c6ed3faa3913524c4537"
+    "014088facea89f8442cfbbf35ec4b5731b0dfcaa14eb6ef74b8a9fb72c738bb9"
 )
 SOURCE_PATHS = (
     "Editor",
@@ -1408,6 +1408,66 @@ PATCHES = (
         ROOT / "patches/rust-save-file-backend-b467.patch",
         "c65fc55a9ae56e19df5553064601ddab2ff2ec431d319a696f661dbdaaa8e8e1",
     ),
+    (
+        ROOT / "patches/rust-save-scan-b467.patch",
+        "d6a56da5c410c307d54ab686c9517b5f8cf8207cd165f741a2f91a1ea27e04b0",
+    ),
+    (
+        ROOT / "patches/rust-save-read-header-b467.patch",
+        "6d5f1b3f2f4100527c82cad124f619852aa89ec22ff6686f281637840b6d5038",
+    ),
+    (
+        ROOT / "patches/rust-save-pool-capture-b467.patch",
+        "febc801899015cb0d015e0bfe241e01b9bcbeffea1a6fbd7622ebf9a1ab79e20",
+    ),
+    (
+        ROOT / "patches/rust-save-held-pool-b467.patch",
+        "4e043e343b200f42eda6f5f8ab29464f52f5f0d5b9408c649c2508d2805274fd",
+    ),
+    (ROOT / "patches/rust-save-late-pool-b467.patch", "be72f4fe1bf18b96a76592cc567b47ea88b51d1c0586d079b6ab0eb4ec117d57"),
+    (ROOT / "patches/rust-save-page-plan-b467.patch", "b90842823c7a8cc5a27bcf5d2a914f13fd77da891018c20bea157a54e49827a0"),
+    (ROOT / "patches/rust-save-pool-read-b467.patch", "9494a35331004e6537b20703716a0b2f3c321007e08e834de94c59869855cb48"),
+    (ROOT / "patches/rust-save-pool-write-b467.patch", "69d9ab23341f7eb3a49aff9be928f6010a1d3ae518db87c08f055d8d4fca1579"),
+    (ROOT / "patches/rust-save-pool-prefix-b467.patch", "351cce23b80db84be374e061751e0483a383d24a55f26e5d0399db2155c23678"),
+    (ROOT / "patches/rust-save-world-io-b467.patch", "1a394a23171c3e8afea72e4406d12e6bc5e5afa0b1edebf85890382daba84493"),
+    (ROOT / "patches/rust-save-object-write-b467.patch", "f0dc779ccf3b9221679218a1fbcc0e626282b0f5fc00f10c1d4dcebcc965e83a"),
+    (ROOT / "patches/rust-save-object-read-b467.patch", "cc0d4a8181d2a0605c509e67862d0c06f0ecf16cbd1a1ec35888b01d0b91d814"),
+    (ROOT / "patches/rust-save-object-spans-b467.patch", "9960f72b18dc8dd3cea75083121a90d7c6f53b3fca597db3e589fc4e24278241"),
+    (ROOT / "patches/rust-save-soldier-prefix-b467.patch", "8daba83fccb7377351350f3f39d5623c8fdfe6f12f69dee15c3fdbb4a436cd8c"),
+    (ROOT / "patches/rust-save-block-prefix-b467.patch", "9c7d33183f14793e9bc92fd4ccdf069317bf8dfcde3a5fa2de140887591cc64e"),
+    (ROOT / "patches/rust-save-context-prefix-b467.patch", "f5961e07a9e1a718f2b6bb5284fc1d397eb49f6f45c6cf6293ef3d5f1b0fa3e9"),
+    (ROOT / "patches/rust-save-ai-prefix-b467.patch", "97d298a948fb6f0582e3998e54f4ceb9f6e04757b85163bf0130aae0618aaa56"),
+    (ROOT / "patches/rust-save-rebel-prefix-b467.patch", "6ec8bc63f500a907b18ee471e0216c9b26dbf32d5072f2453dc7c4a8f3720eb5"),
+    (ROOT / "patches/rust-save-garrison-check-b467.patch", "3e0bc068f31d90c24074262b4284ace213335148dc9e70f0ad9571764343d24c"),
+    (ROOT / "patches/rust-save-delivery-check-b467.patch", "0889e15f6ea0943c2f4c4ed370b95b4ed853ee73ed9afb06d7ce23e998d2e713"),
+    (ROOT / "patches/rust-save-profile-check-b467.patch", "c4ce153c0c648ffc50e0d7a18600cd535ed8cf626a42679ecdcf9ff3edff3d0f"),
+    (ROOT / "patches/rust-save-soldier-target-check-b467.patch", "5858908ee406b235b0f042fa8ab8f0ed7a6bad061df40364e3ccb01a5d034907"),
+    (ROOT / "patches/rust-save-soldier-plan-b467.patch", "5ff27d57c539e1e36d5e8e53af92622c0dd45343859447a82f2c383e80b439fc"),
+    (ROOT / "patches/rust-save-profile-plan-b467.patch", "79e7daaf66b84bf6d3c34787a518d77307223766800be4882210e13fc2281346"),
+    (ROOT / "patches/rust-save-embedded-plan-b467.patch", "e3ca31295663e5e11cf135a422604e88dba54ac92d14dce307951dbb5d8743c8"),
+    (ROOT / "patches/rust-save-laptop-check-b467.patch", "34aa6489bccfa903adb25c01a2dadd8b3d897eaf1f403c3cf09bfa3de80eff49"),
+    (ROOT / "patches/rust-save-prefix-spans-b467.patch", "da8a1ba568ca2866fa41859af9919731a1b17eaf6bf276c23f79d3cc85841bf8"),
+    (ROOT / "patches/rust-save-load-options-b467.patch", "1a23ced0f4df3c177d16561c9ae06f54fb21c38daea74b7abc067be17aefbc47"),
+    (ROOT / "patches/rust-save-team-plan-b467.patch", "8734b6c32476a22e7d500314869f43ffbee768f3f516e0cc6018c3132bd71108"),
+    (ROOT / "patches/rust-save-general-decisions-b467.patch", "c506c2125042cb4ba35991b12e01bfcb0d5331d03738a25f98acf92d59d19a4f"),
+    (ROOT / "patches/rust-save-dealer-decisions-b467.patch", "07e20f4f10fe23a6ac2c03ea398a40808cc0506a550abb3021d02ee5898bc81a"),
+    (ROOT / "patches/rust-save-table-decisions-b467.patch", "483124a7ca7fb3e4f7fc29ea97faaf957e88679bb5f95e04c6b75de0102cfd39"),
+    (ROOT / "patches/rust-save-quote-decisions-b467.patch", "bd61904395359f55e1ebaba39a297126da3b240e517b40ed6a1536539af05122"),
+    (ROOT / "patches/rust-save-knowledge-decisions-b467.patch", "8d164efff3a871a4d561341e756c20d547e094b8540944bcc55c770778f4c308"),
+    (ROOT / "patches/rust-save-sector-decisions-b467.patch", "a5996b60d7a1b3617852187dbcf072af64cf79839e65ba327e4adb7f5371b9ce"),
+    (ROOT / "patches/rust-save-schedule-decisions-b467.patch", "9ab9749cd65b3247068de8f43af1ac936cc2b03e2db72f38e7cc8630f494168b"),
+    (ROOT / "patches/rust-save-section-decisions-b467.patch", "174c157d97923f6590dc0b83e6f78962dee5440e87c6626405966ca4e8339ae5"),
+    (ROOT / "patches/rust-save-mine-decisions-b467.patch", "c27cd17a3cc32d0219dfa87416ad45f7f6ae88cfd0630f457c83fe7d3ab20029"),
+    (ROOT / "patches/rust-save-transfer-decisions-b467.patch", "fe9d7b219c19f7a528fd362d39b740b9085e61bab1094bff3034edeef693f191"),
+    (ROOT / "patches/rust-save-campaign-decisions-b467.patch", "dc4aea419ca41eb163becda0a6e9b2c552d14c880bb55592959a842a175efeb6"),
+    (ROOT / "patches/rust-save-final-decisions-b467.patch", "31e27b6a3a4d20f947e0cb563e84aa5e055276bcb93c0953c8de87db23769fe3"),
+    (ROOT / "patches/rust-save-postload-decisions-b467.patch", "87babc1839413ac21c9fc1149e0f02720537be1301f810591fd9552ac078e274"),
+    (ROOT / "patches/rust-save-world-decisions-b467.patch", "52a7a94d7db0d9dddaa264e88aed1520e8c08c65aead26b3a26236aaca96a911"),
+    (ROOT / "patches/rust-save-pilot-decisions-b467.patch", "6757cb615908131c3980a657be92c83ce01ab24d122be98fd8845aceb9c7688a"),
+    (ROOT / "patches/rust-save-resume-decisions-b467.patch", "ed9ecffe4837a97607fd46fe2b17f365e1c5e9c8f5f44f2d314852031fcb8a61"),
+    (ROOT / "patches/rust-save-reinforce-decisions-b467.patch", "285fac9aaae3270738eb4f9679ff97138c9130840302da80f5c871272a921548"),
+    (ROOT / "patches/rust-save-world-entry-b467.patch", "eb03984d46cbf074c6ef67f0c9983ff3806e4a95c23bee4ff5b3aa6c90772ca9"),
+    (ROOT / "patches/rust-save-pool-selection-b467.patch", "ce4dadb5f83696895c65898749a25ba5c739cfc841fde9cf723f52960e9a67b5"),
 )
 
 

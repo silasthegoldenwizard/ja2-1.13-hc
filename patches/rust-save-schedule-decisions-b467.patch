@@ -1,0 +1,341 @@
+--- a/Strategic/Scheduling.cpp
++++ b/Strategic/Scheduling.cpp
+@@ -3,6 +3,13 @@
+ 	#include "Scheduling.h"
+ #ifdef P710_RUST_SAVE
+ #include "ja2_save.h"
++#include <type_traits>
++
++static_assert(std::is_same_v<decltype(&ja2_save_schedule_load), UINT32 (*)(UINT8, UINT8)>);
++static_assert(std::is_same_v<decltype(&ja2_save_schedule_load_retry), UINT32 (*)(UINT8, UINT8)>);
++static_assert(std::is_same_v<decltype(&ja2_save_schedule_load_confirm), UINT8 (*)(UINT8, UINT8, UINT32)>);
++static_assert(std::is_same_v<decltype(&ja2_save_schedule_publication), UINT16 (*)(UINT32, UINT32)>);
++static_assert(std::is_same_v<decltype(&ja2_save_schedule_publication_confirm), UINT8 (*)(UINT32, UINT32, UINT16)>);
+ 
+ static_assert(MAX_SCHEDULE_ACTIONS == 4 && SCHEDULE_ACTION_NONE == 0 &&
+ 	SCHEDULE_ACTION_LOCKDOOR == 1 && SCHEDULE_ACTION_UNLOCKDOOR == 2 &&
+@@ -417,12 +424,23 @@
+ 	}
+ 
+ 	// The retry flag extends the byte count by one full range.
+-	const UINT32 nativeCount = gfSchedulesHosed ? ubNum + 256 : ubNum;
+ #ifdef P710_RUST_SAVE
+-	const auto count = ja2_save_schedule_load(ubNum, gfSchedulesHosed);
+-	const UINT32 ubRealNum = count == nativeCount ? count : nativeCount;
++	const UINT8 retry = gfSchedulesHosed;
++	UINT32 ubRealNum = ja2_save_schedule_load(ubNum, retry);
++	const auto confirmed = [&] {
++		return ja2_save_schedule_load_confirm(ubNum, retry, ubRealNum) == 1 && ubRealNum <= 511;
++	};
++	if (!confirmed())
++	{
++		ubRealNum = ja2_save_schedule_load_retry(ubNum, retry);
++		if (!confirmed())
++		{
++			gfBufferLoadFailed = TRUE;
++			return(FALSE);
++		}
++	}
+ #else
+-	const UINT32 ubRealNum = nativeCount;
++	const UINT32 ubRealNum = gfSchedulesHosed ? ubNum + 256 : ubNum;
+ #endif
+ 	if (!LoadBufferContainsElements(*ppBuffer, ubRealNum, sizeof(SCHEDULENODE), 0,
+ 		"Schedule Nodes"))
+@@ -448,12 +466,20 @@
+ 	}
+ 
+ 	// Zero is a valid next ID at the wrap boundary, not a failure code.
+-	const UINT16 nativeID = staged == ubRealNum ? static_cast<UINT8>(staged + 1) : UINT16_MAX;
+ #ifdef P710_RUST_SAVE
+-	const auto id = ja2_save_schedule_publication(ubRealNum, staged);
+-	const UINT16 nextID = id == nativeID ? id : nativeID;
++	UINT16 nextID = UINT16_MAX;
++	for (unsigned attempt = 0; attempt < 2; ++attempt)
++	{
++		const auto id = ja2_save_schedule_publication(ubRealNum, staged);
++		if (ja2_save_schedule_publication_confirm(ubRealNum, staged, id) == 1 &&
++		    (id <= UINT8_MAX || id == UINT16_MAX))
++		{
++			nextID = id;
++			break;
++		}
++	}
+ #else
+-	const UINT16 nextID = nativeID;
++	const UINT16 nextID = staged == ubRealNum ? static_cast<UINT8>(staged + 1) : UINT16_MAX;
+ #endif
+ 	if (nextID == UINT16_MAX)
+ 	{
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -899,7 +899,7 @@
+   "${P710_ENGINE_ROOT}/tests/native-core/native_section_save_tests.cpp")
+ target_link_libraries(p710_native_section_save_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+-target_link_options(p710_native_section_save_tests PRIVATE "LINKER:--wrap=malloc")
++target_link_options(p710_native_section_save_tests PRIVATE "LINKER:--wrap=malloc" "LINKER:--wrap=free")
+ add_test(NAME save.schedule_replace_matrix COMMAND p710_native_section_save_tests --schedule-replace)
+ add_test(NAME save.sections_matrix COMMAND p710_native_section_save_tests --sections)
+ if(P710_RUST_SAVE)
+@@ -908,7 +908,9 @@
+   target_link_options(p710_native_section_save_tests PRIVATE
+     "LINKER:--wrap=ja2_save_section_action")
+   target_link_options(p710_native_section_save_tests PRIVATE
+-    "LINKER:--wrap=ja2_save_schedule_load" "LINKER:--wrap=ja2_save_schedule_publication")
++    "LINKER:--wrap=ja2_save_schedule_load" "LINKER:--wrap=ja2_save_schedule_publication"
++    "LINKER:--wrap=ja2_save_schedule_load_retry" "LINKER:--wrap=ja2_save_schedule_load_confirm"
++    "LINKER:--wrap=ja2_save_schedule_publication_confirm")
+   add_test(NAME save.schedule_replace_dispatch COMMAND p710_native_section_save_tests --schedule-replace-dispatch)
+   add_test(NAME save.sections_dispatch COMMAND p710_native_section_save_tests --sections-dispatch)
+ endif()
+--- a/tests/native-core/native_section_save_tests.cpp
++++ b/tests/native-core/native_section_save_tests.cpp
+@@ -155,10 +155,32 @@
+ }
+ }
+ #include "Scheduling.h"
++#include "Game Events.h"
+ extern BOOLEAN gfSchedulesHosed;
+ namespace {
+-unsigned failAllocation;
+-BOOLEAN readScheduleList(CHAR8** ptr) { return ::LoadSchedulesFromSave(ptr); }
++unsigned failAllocation, allocated, released;
++bool inReader;
++// The old and staged lists can each contain 511 nodes on the clean retry.
++void* live[2][511];
++unsigned owner;
++BOOLEAN readScheduleList(CHAR8** ptr) {
++    inReader = true;
++    const auto ok = ::LoadSchedulesFromSave(ptr);
++    inReader = false;
++    return ok;
++}
++}
++extern "C" void __real_free(void*);
++extern "C" void __wrap_free(void* ptr) {
++    if (inReader && ptr) {
++        for (auto& list : live) {
++            if (released < 511 && ptr == list[released]) {
++                list[released++] = nullptr;
++                break;
++            }
++        }
++    }
++    __real_free(ptr);
+ }
+ extern "C" void* __real_malloc(size_t);
+ extern "C" void* __wrap_malloc(size_t bytes) {
+@@ -167,34 +189,82 @@
+         if (aiAllocations>=4 || bytes!=widths[aiAllocations]) std::abort();
+         if (++aiAllocations==aiReject) return nullptr;
+     }
+-    if (failAllocation && bytes == sizeof(SCHEDULENODE) && !--failAllocation) return nullptr;
+-    return __real_malloc(bytes);
+-}
+-#ifdef P710_RUST_SAVE
+-namespace {
+-unsigned countCalls, publishCalls, fault;
+-UINT32 planned, ready;
++    if (!inReader || bytes != sizeof(SCHEDULENODE)) return __real_malloc(bytes);
++    if (failAllocation && !--failAllocation) return nullptr;
++    check(allocated < 511 && !live[1-owner][allocated], "unexpected schedule allocation");
++    return live[1-owner][allocated++] = __real_malloc(bytes);
++}
++namespace {
++enum Fault { Clean, WrongCount, HugeCount, CountStatus, WrongID, InvalidID, FlipDecision, IDStatus };
++Fault fault;
++bool persistent;
++UINT32 ready;
++#ifdef P710_RUST_SAVE
++unsigned countCalls, countChecks, publishCalls, publishChecks;
++UINT32 planned, candidateCount;
++UINT16 candidateID;
++UINT8 retryFlag;
++#endif
++}
++#ifdef P710_RUST_SAVE
++namespace {
++UINT32 countResult(UINT8 n, UINT8 retry, UINT32 result) {
++    check(n == UINT8(planned) && retry == retryFlag && result == planned &&
++          countCalls == countChecks && !publishCalls && !allocated, "schedule count arguments");
++    if (!countCalls++ || persistent) {
++        if (fault == WrongCount) result ^= 1;
++        if (fault == HugeCount) result = UINT32_MAX;
++    }
++    return candidateCount = result;
++}
+ }
+ extern "C" decltype(ja2_save_schedule_load) __real_ja2_save_schedule_load;
+ extern "C" UINT32 __wrap_ja2_save_schedule_load(UINT8 n, UINT8 retry) {
+-    const auto count = __real_ja2_save_schedule_load(n, retry);
+-    check(!countCalls++ && n == UINT8(planned) && retry == (planned >= 256) && count == planned,
+-          "schedule count input or output");
+-    return fault == 1 ? (count ? 0 : 1) : fault == 2 ? UINT32_MAX : count;
++    check(!countCalls, "unexpected count");
++    return countResult(n, retry, __real_ja2_save_schedule_load(n, retry));
++}
++extern "C" decltype(ja2_save_schedule_load_retry) __real_ja2_save_schedule_load_retry;
++extern "C" UINT32 __wrap_ja2_save_schedule_load_retry(UINT8 n, UINT8 retry) {
++    check(countCalls == 1, "unexpected retry");
++    return countResult(n, retry, __real_ja2_save_schedule_load_retry(n, retry));
++}
++extern "C" decltype(ja2_save_schedule_load_confirm) __real_ja2_save_schedule_load_confirm;
++extern "C" UINT8 __wrap_ja2_save_schedule_load_confirm(UINT8 n, UINT8 retry, UINT32 value) {
++    const auto status = __real_ja2_save_schedule_load_confirm(n, retry, value);
++    check(++countChecks == countCalls && n == UINT8(planned) && retry == retryFlag &&
++          value == candidateCount && status == (value == planned), "schedule count confirmation");
++    return fault == CountStatus && (countChecks == 1 || persistent) ? 2 : status;
+ }
+ extern "C" decltype(ja2_save_schedule_publication) __real_ja2_save_schedule_publication;
+ extern "C" UINT16 __wrap_ja2_save_schedule_publication(UINT32 expected, UINT32 staged) {
+-    const auto id = __real_ja2_save_schedule_publication(expected, staged);
+-    check(countCalls == 1 && !publishCalls++ && expected == planned && staged == ready &&
+-          id == (ready == planned ? (ready + 1) % 256 : UINT16_MAX), "schedule publication arguments or result");
+-    if (fault == 1) return id == UINT16_MAX ? 1 : UINT16_MAX;
+-    if (fault == 2) return 256;
+-    if (fault == 3) return id ^ 1;
+-    return id;
+-}
+-#endif
+-namespace {
+-void replaceList(unsigned n, unsigned fail, unsigned available) {
++    auto id = __real_ja2_save_schedule_publication(expected, staged);
++    check(countChecks && publishCalls == publishChecks && expected == planned && staged == ready &&
++          allocated == ready && id == (ready == planned ? UINT8(ready + 1) : UINT16_MAX),
++          "schedule publication arguments or result");
++    if (!publishCalls++ || persistent) {
++        if (fault == FlipDecision) id = id == UINT16_MAX ? 0 : UINT16_MAX;
++        if (fault == InvalidID) id = 256;
++        if (fault == WrongID) id ^= 1;
++    }
++    return candidateID = id;
++}
++extern "C" decltype(ja2_save_schedule_publication_confirm) __real_ja2_save_schedule_publication_confirm;
++extern "C" UINT8 __wrap_ja2_save_schedule_publication_confirm(UINT32 expected, UINT32 staged, UINT16 id) {
++    const auto status = __real_ja2_save_schedule_publication_confirm(expected, staged, id);
++    check(++publishChecks == publishCalls && expected == planned && staged == ready && id == candidateID &&
++          status == (id == (ready == planned ? UINT8(ready + 1) : UINT16_MAX)), "schedule ID confirmation");
++    return fault == IDStatus && (publishChecks == 1 || persistent) ? 255 : status;
++}
++#endif
++namespace {
++void replaceList(unsigned n, unsigned fail, unsigned available, Fault inject = Clean,
++                 bool permanent = false, unsigned version = 187, UINT8 retry = 1) {
++    STRATEGICEVENT event{};
++    event.ubCallbackID = EVENT_PROCESS_TACTICAL_SCHEDULE;
++    event.uiParam = 17;
++    auto* const saved = gpEventList;
++    gpEventList = &event;
++    unsigned owned = 0;
+     static_assert(sizeof(SCHEDULENODE) == 64);
+     // Install two nodes, try a replacement, then retry with a complete list.
+     for (unsigned pass = 0; pass < 3; ++pass) {
+@@ -213,45 +283,75 @@
+         }
+         actions.clear();
+         step = target = mode = changeAt = 0;
+-        guiCurrentSaveGameVersion = 187;
++        guiCurrentSaveGameVersion = pass == 1 ? version : 187;
++        const bool skip = guiCurrentSaveGameVersion < 59;
+         gfBufferLoadFailed = FALSE;
+-        gfSchedulesHosed = count >= 256;
++        gfSchedulesHosed = count >= 256 ? retry : 0;
+         CHAR8* cursor = gpLoadBufferStart = bytes.data();
+         giLoadBufferSize = start + size;
+         auto* const previous = gpScheduleList;
+         auto* const second = previous ? previous->next : nullptr;
+-#ifdef P710_RUST_SAVE
+-        countCalls = publishCalls = 0;
++        allocated = released = 0;
++#ifdef P710_RUST_SAVE
++        retryFlag = gfSchedulesHosed;
++        countCalls = countChecks = publishCalls = publishChecks = 0;
+         planned = count;
++#endif
+         ready = rejectAt ? rejectAt - 1 : count;
+-#endif
+-        failAllocation = rejectAt;
++        fault = pass == 1 ? inject : Clean;
++        persistent = pass == 1 && permanent;
++        const bool badCount = fault >= WrongCount && fault <= CountStatus;
++        const bool badID = fault >= WrongID;
++        const bool stage = !skip && size == full && !(persistent && badCount);
++        failAllocation = stage ? rejectAt : 0;
+         const bool ok = isolated(cursor);
+         const unsigned used = cursor - gpLoadBufferStart - start;
+-        check(!failAllocation && ok == (size == full && !rejectAt) && ok == !gfBufferLoadFailed &&
+-              step == (ok ? 19u : 18u) && (!ok) == (actions.back() == 3), "schedule completion");
+-        check(used == (rejectAt ? 1 + 64 * rejectAt : ok ? full : unsigned(size != 0)), "schedule cursor");
+-#ifdef P710_RUST_SAVE
+-        check(countCalls == (size != 0) && publishCalls == (size == full), "schedule call order");
+-#endif
+-        if (!ok) check(previous && gpScheduleList == previous && second && previous->next == second,
++        check(!failAllocation && ok == (skip || (stage && !rejectAt && !(persistent && badID))) &&
++              ok == !gfBufferLoadFailed && step == (ok ? 19u : 18u) && (!ok) == (actions.back() == 3),
++              "schedule completion");
++        check(used == (skip ? 0 : !stage ? unsigned(size != 0) : rejectAt ? 1 + 64 * rejectAt : full),
++              "schedule cursor");
++        check(gpEventList == &event && event.ubCallbackID == EVENT_PROCESS_TACTICAL_SCHEDULE &&
++              event.uiParam == 17 && !event.next && !event.ubFlags, "schedule event changed");
++        check(allocated == (stage ? ready : 0) && released == (skip ? 0 : ok ? owned : allocated),
++              "schedule allocation or release");
++#ifdef P710_RUST_SAVE
++        check(countChecks == countCalls && countCalls == (skip || !size ? 0u : badCount ? 2u : 1u) &&
++              publishChecks == publishCalls && publishCalls == (!stage ? 0u : badID ? 2u : 1u),
++              "schedule call order");
++#endif
++        if (!ok || skip) check(previous && gpScheduleList == previous && second && previous->next == second,
+                        "schedule owner changed on failure");
+         unsigned seen = 0;
+         for (auto* node = gpScheduleList; node; node = node->next) {
+-            check(seen < (ok ? count : 2) && node->usTime[0] == (ok ? 1000 * pass : 0) + seen &&
++            check(seen < (ok && !skip ? count : 2) && node->usTime[0] == (ok && !skip ? 1000 * pass : 0) + seen &&
+                   node->ubScheduleID == UINT8(seen + 1), "schedule node order");
+             ++seen;
+         }
+-        check(seen == (ok ? count : 2) && gubScheduleID == UINT8(seen + 1), "schedule published state");
++        check(seen == (ok && !skip ? count : 2) && gubScheduleID == UINT8(seen + 1), "schedule published state");
++        owned = seen;
++        if (ok && !skip) owner = 1-owner;
++        unsigned index = 0;
++        for (auto* node = gpScheduleList; node; node = node->next)
++            check(live[owner][index++] == node, "released published node");
+         if (pass == 1) emit({ok, gfBufferLoadFailed, used, step, seen, gubScheduleID});
+         gpLoadBufferStart = nullptr;
+         giLoadBufferSize = 0;
+     }
++    inReader = true;
++    released = 0;
+     ::DestroyAllSchedulesWithoutDestroyingEvents();
++    inReader = false;
++    for (auto& list : live) for (auto ptr : list) check(!ptr, "leaked schedule");
++    gpEventList = saved;
+ }
+ void replacements() {
+     realSchedules = true;
+     actions.reserve(256);
++    if (!record) {
++        replaceList(3, 0, 193, Clean, false, 58);
++        for (UINT8 retry : {2, 255}) replaceList(511, 0, 32705, Clean, false, 59, retry);
++    }
+     for (unsigned n = 0; n <= 511; ++n) replaceList(n, 0, 1 + 64 * n);
+     for (unsigned n : {1u, 3u, 32u, 255u, 256u, 511u})
+         for (unsigned fail = 1; fail <= n; ++fail) replaceList(n, fail, 1 + 64 * n);
+@@ -303,7 +403,15 @@
+     }
+ #ifdef P710_RUST_SAVE
+     if (argc == 2 && !std::strcmp(argv[1], "--schedule-replace-dispatch")) {
+-        for (fault = 1; fault <= 3; ++fault) replacements();
++        realSchedules = true;
++        actions.reserve(256);
++        for (auto error : {WrongCount, HugeCount, CountStatus, WrongID, InvalidID, FlipDecision, IDStatus})
++            for (bool permanent : {false, true}) {
++                for (unsigned n = 0; n <= 511; ++n)
++                    replaceList(n, 0, 1 + 64 * n, error, permanent, 59, 255);
++                for (unsigned fail : {1u, 2u, 511u})
++                    replaceList(511, fail, 32705, error, permanent, 59, 2);
++            }
+         std::puts("PASS: schedule replacement substitutions");
+         return 0;
+     }

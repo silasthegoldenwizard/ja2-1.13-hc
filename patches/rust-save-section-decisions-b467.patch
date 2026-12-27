@@ -1,0 +1,203 @@
+--- a/Ja2/SaveStrategicSections.inc
++++ b/Ja2/SaveStrategicSections.inc
+@@ -10,35 +10,36 @@
+ 	};
+ 	enum class Action : UINT8 { Skip, Read, ReadChecked, CopyCurrentMeanwhile, ReplaceSchedules };
+ 	fallbacks = 0;
+-	auto read = [&](Section section, UINT32 since, Action full, auto reader,
++	auto read = [&](Section section, [[maybe_unused]] UINT32 since, [[maybe_unused]] Action full, auto reader,
+ 	                [[maybe_unused]] const char* error, [[maybe_unused]] const CHAR8* label) -> bool {
+ 		// Use the version in force after this section's progress callback.
+ 		const UINT32 version = guiCurrentSaveGameVersion;
+-		const auto select = [&]() -> Action {
+ #ifdef P710_RUST_SAVE
+-			const auto id = static_cast<UINT8>(section);
+-			const auto action = static_cast<Action>(ja2_save_section_action(id, version));
+-			// Validate the proposed operation; never use a foreign tag unchecked.
+-			switch (action)
++		static_assert(std::is_same_v<decltype(&ja2_save_section_action), UINT8 (*)(UINT8, UINT32)>);
++		static_assert(std::is_same_v<decltype(&ja2_save_section_action_confirm), UINT8 (*)(UINT8, UINT32, UINT8)>);
++		const auto id = static_cast<UINT8>(section);
++		const auto select = [&]() -> UINT8 {
++			const UINT8 tag = ja2_save_section_action(id, version);
++			const UINT8 confirmed = ja2_save_section_action_confirm(id, version, tag);
++			return confirmed == 1 && tag <= static_cast<UINT8>(Action::ReplaceSchedules) ? tag : 255;
++		};
++		UINT8 tag = select();
++		if (tag == 255)
++		{
++			fallbacks |= 1u << (id - 1);
++			tag = select();
++			if (tag == 255)
+ 			{
+-			case Action::Skip:
+-				if (section == Section::Meanwhile || version >= since) break;
+-				return action;
+-			case Action::CopyCurrentMeanwhile:
+-				if (section != Section::Meanwhile || version >= since) break;
+-				return action;
+-			case Action::Read:
+-			case Action::ReadChecked:
+-			case Action::ReplaceSchedules:
+-				if (action != full || version < since) break;
+-				return action;
++				gfBufferLoadFailed = TRUE;
++				saveInput.FreeBuffer();
++				return false;
+ 			}
+-			fallbacks |= 1u << (id - 1);
++		}
++		const Action action = static_cast<Action>(tag);
++#else
++		const Action action = version >= since ? full :
++			section == Section::Meanwhile ? Action::CopyCurrentMeanwhile : Action::Skip;
+ #endif
+-			return version >= since ? full :
+-				section == Section::Meanwhile ? Action::CopyCurrentMeanwhile : Action::Skip;
+-		};
+-		const Action action = select();
+ 		if (action == Action::Skip) return true;
+ 		if (action == Action::CopyCurrentMeanwhile)
+ 		{
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -906,7 +906,7 @@
+   add_dependencies(p710_native_section_save_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_section_save_tests PRIVATE P710_RUST_SAVE)
+   target_link_options(p710_native_section_save_tests PRIVATE
+-    "LINKER:--wrap=ja2_save_section_action")
++    "LINKER:--wrap=ja2_save_section_action" "LINKER:--wrap=ja2_save_section_action_confirm")
+   target_link_options(p710_native_section_save_tests PRIVATE
+     "LINKER:--wrap=ja2_save_schedule_load" "LINKER:--wrap=ja2_save_schedule_publication"
+     "LINKER:--wrap=ja2_save_schedule_load_retry" "LINKER:--wrap=ja2_save_schedule_load_confirm"
+--- a/tests/native-core/native_section_save_tests.cpp
++++ b/tests/native-core/native_section_save_tests.cpp
+@@ -7,6 +7,7 @@
+ #include <cstring>
+ #include <cwchar>
+ #include <vector>
++#include <type_traits>
+ extern BOOLEAN LoadStrategicAI(CHAR8**);
+ namespace {
+ using Words=std::vector<UINT32>;
+@@ -76,23 +77,47 @@
+ #ifdef P710_RUST_SAVE
+ #include "ja2_save.h"
+ namespace {
+-unsigned plans,substitute;
+-UINT32 selected;
++unsigned plans,substitute,stopAt,attempt;
++UINT32 retries;
++UINT8 proposal,expected;
++bool pending;
++bool inject() { return stopAt ? step==stopAt : attempt==1; }
+ }
+ extern "C" UINT8 __real_ja2_save_section_action(UINT8,UINT32);
+ extern "C" UINT8 __wrap_ja2_save_section_action(UINT8 id,UINT32 version){
+-    check(id>=1 && id<=18 && id==plans+1 && id==step && version==guiCurrentSaveGameVersion,"plan after progress");
+-    ++plans;
++    check(!pending && id>=1 && id<=18 && id==step && version==guiCurrentSaveGameVersion,"plan after progress");
++    if (id==plans+1) {
++        ++plans;
++        attempt=1;
++    } else {
++        check(id==plans && attempt==1 && (retries & (1u<<(id-1))),"bounded retry");
++        ++attempt;
++    }
++    pending=true;
+     static constexpr unsigned first[]={21,22,0,24,24,24,24,25,27,28,31,37,38,39,51,53,58,59};
+     const bool checked=id==2 || id==3 || id==4 || id==5 || id==8 || id==11 || id==12 || id==14;
+     const auto action=__real_ja2_save_section_action(id,version);
+     check(action==(version<first[id-1]?(id==17?3:0):id==18?4:checked?2:1),"Rust action");
+-    if(substitute==4 && id==11)return 1; // unchecked read is never valid for AI
+-    if(substitute==1)return 255;
+-    if(substitute==2 && id%2==0)return action==2?1:2;
+-    if(substitute==3 && id%2==1)return action==0?1:0;
+-    selected|=1u<<(id-1);
+-    return action;
++    expected=proposal=action;
++    if(inject()){
++        if(substitute==1)proposal=255;
++        if(substitute==2)proposal=action==2?1:2;
++        if(substitute==3)proposal=action==0?1:0;
++        if(substitute==4)proposal=action==3?4:3;
++    }
++    return proposal;
++}
++extern "C" UINT8 __real_ja2_save_section_action_confirm(UINT8,UINT32,UINT8);
++extern "C" UINT8 __wrap_ja2_save_section_action_confirm(UINT8 id,UINT32 version,UINT8 candidate){
++    check(pending && id==plans && id==step && version==guiCurrentSaveGameVersion &&
++          candidate==proposal,"confirmation inputs");
++    pending=false;
++    auto status=__real_ja2_save_section_action_confirm(id,version,candidate);
++    check(status==(candidate==expected),"confirmation result");
++    if(inject() && substitute==5)status=0;
++    if(inject() && substitute==6)status=2;
++    if(status!=1)retries|=1u<<(id-1);
++    return status;
+ }
+ #endif
+ namespace {
+@@ -100,13 +125,14 @@
+ BOOLEAN isolated(CHAR8*& fileBuffer){
+     Cleanup saveInput;
+ #ifdef P710_RUST_SAVE
+-    plans=selected=0;
++    plans=retries=0;
+ #endif
+     UINT32 sectionFallbacks=~0u;
+     const bool ok=ReadStrategicSections(fileBuffer, saveInput, sectionFallbacks);
+ #ifdef P710_RUST_SAVE
+-    check(plans==step,"plan count");
+-    check(sectionFallbacks==(((1u<<plans)-1)^selected),"selected adapter branches");
++    check(!pending && plans==step && attempt==(substitute?2u:1u),"plan count");
++    check(sectionFallbacks==retries && retries==(stopAt?1u<<(stopAt-1):substitute?(1u<<plans)-1:0),
++          "selected adapter branches");
+ #endif
+     if(ok)ReportLoadProgress(L"Extra Vehicle Info...",1);
+     return ok;
+@@ -362,6 +388,29 @@
+ }
+ }
+ namespace {
++#ifdef P710_RUST_SAVE
++void persistentFailures(unsigned bad) {
++    for(unsigned version : {0u,57u,58u,59u,187u}) {
++        for(unsigned id=1;id<=18;++id) {
++            // Switch version at the target. All preceding readers ran at 187.
++            substitute=bad;stopAt=id;
++            actions.clear();step=target=mode=0;
++            guiCurrentSaveGameVersion=187;changeAt=id;replacement=version;
++            gfBufferLoadFailed=FALSE;
++            gCurrentMeanwhileDef={11,12,322,2,47};
++            std::memset(gMeanwhileDef,0,sizeof(gMeanwhileDef));
++            CHAR8 bytes[256]{};CHAR8* p=bytes;
++            check(!isolated(p) && gfBufferLoadFailed && step==id,"persistent rejection");
++            check(p==bytes+id*(id-1)/2 && actions.size()==8*(id-1)+5 &&
++                  actions.back()==3,"partial cursor and one cleanup");
++            for(auto& d:gMeanwhileDef)check(!d.usTriggerEvent,"unconfirmed copy");
++            substitute=stopAt=0;
++            run(187,id,version,0,0);
++            check(step==19 && !gfBufferLoadFailed,"clean retry");
++        }
++    }
++}
++#endif
+ void aiRejections() {
+     // Readers 1..10 consume 55 test bytes. Give the real reader a complete
+     // revision-29 table: one patrol and 256 addressable garrisons.
+@@ -418,11 +467,12 @@
+ #endif
+ #ifdef P710_RUST_SAVE
+     if(argc==2 && !std::strcmp(argv[1],"--sections-dispatch")){
+-        substitute=4;aiRejections();substitute=0;
++        substitute=2;aiRejections();substitute=0;
+         matrix();bounds();const auto reference=trace;
+-        for(unsigned bad=1;bad<=3;bad++){
++        for(unsigned bad=1;bad<=6;bad++){
+             substitute=bad;matrix();bounds();check(trace==reference,"substitution trace");
+             substitute=0;matrix();bounds();check(trace==reference,"follow-up trace");
++            persistentFailures(bad);
+         }
+         std::puts("PASS: section substitutions and clean follow-ups");
+         return 0;

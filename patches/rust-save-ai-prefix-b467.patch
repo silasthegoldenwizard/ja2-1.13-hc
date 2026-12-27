@@ -1,0 +1,214 @@
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -7506,6 +7506,7 @@
+         }
+         return object(1, ObjectRules::Standalone) && skip(NUM_CIV_QUOTES * 2 * sizeof(UINT16));
+     }
++#ifndef P710_RUST_SAVE
+     bool strategicAi(INT32 initial, UINT8 definitions, UINT16& slots) {
+         static_assert(sizeof(STRATEGIC_STATUS) == 16124);
+         static_assert(sizeof(ARMY_COMPOSITION) == 20 && MAX_ARMY_COMPOSITIONS == 60);
+@@ -7527,6 +7528,7 @@
+         slots = static_cast<UINT16>(count);
+         return true;
+     }
++#endif
+     bool explosions() {
+         static_assert(sizeof(ExplosionQueueElement) == 12 && sizeof(EXPLOSIONTYPE) == 40);
+         static_assert(offsetof(EXPLOSIONTYPE, Params.ubTypeID) == 6 &&
+@@ -8063,16 +8065,39 @@
+ }
+ 
+ size_t StrategicAiSpan187(const CHAR8* start, size_t remaining, const CHAR8* sectors) {
+-    SaveSpan187 cursor{start, remaining};
++    static_assert(sizeof(STRATEGIC_STATUS) == 16124);
++    static_assert(sizeof(ARMY_COMPOSITION) == 20 && MAX_ARMY_COMPOSITIONS == 60);
++    static_assert(sizeof(PATROL_GROUP) == 20 && MAX_PATROL_GROUPS == 50);
++    static_assert(sizeof(GARRISON_GROUP) == 14 && MAX_GARRISON_GROUPS == 256 &&
++                  offsetof(GARRISON_GROUP, ubComposition) == 1);
+     const auto initial = iOrigGarrisonArraySize;
+     const auto definitions = NUM_ARMY_COMPOSITIONS;
+     UINT16 slots = 0;
+-    const size_t native = cursor.strategicAi(initial, definitions, slots) ? remaining - cursor.left : 0;
+-    auto extent = native;
+ #ifdef P710_RUST_SAVE
+-    const auto bytes = ja2_save_strategic_ai_span_187(
+-        {reinterpret_cast<const UINT8*>(start), remaining}, initial, definitions);
+-    if (bytes == native) extent = bytes;
++    static_assert(sizeof(Ja2SaveStrategicAiPrefix187) == 24 &&
++                  offsetof(Ja2SaveStrategicAiPrefix187, length) == 0 &&
++                  offsetof(Ja2SaveStrategicAiPrefix187, length_complement) == 8 &&
++                  offsetof(Ja2SaveStrategicAiPrefix187, garrison_count) == 16 &&
++                  offsetof(Ja2SaveStrategicAiPrefix187, garrison_count_complement) == 18);
++    const Ja2SaveBytes input{reinterpret_cast<const UINT8*>(start), remaining};
++    const auto healthy = [remaining](const Ja2SaveStrategicAiPrefix187& pair) {
++        if (pair.length_complement != ~pair.length ||
++            pair.garrison_count_complement != static_cast<UINT16>(~pair.garrison_count)) return false;
++        if (!pair.length || !pair.garrison_count) return !pair.length && !pair.garrison_count;
++        return pair.garrison_count <= 256 && pair.length <= remaining &&
++               pair.length >= 22069u + pair.garrison_count &&
++               pair.length <= 22119u + pair.garrison_count;
++    };
++    auto pair = ja2_save_strategic_ai_prefix_checked_187(input, initial, definitions);
++    if (!healthy(pair)) {
++        pair = ja2_save_strategic_ai_prefix_recheck_187(input, initial, definitions);
++        if (!healthy(pair)) return 0;
++    }
++    const size_t extent = pair.length;
++    slots = pair.garrison_count;
++#else
++    SaveSpan187 cursor{start, remaining};
++    const size_t extent = cursor.strategicAi(initial, definitions, slots) ? remaining - cursor.left : 0;
+ #endif
+     if (!extent || !sectors) return extent;
+     static_assert(sizeof(SECTORINFO) == 160 && offsetof(SECTORINFO, ubGarrisonID) == 5);
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -720,7 +720,7 @@
+   target_link_options(p710_native_strategic_ai_save_tests PRIVATE "LINKER:--wrap=ja2_save_garrison_count")
+   add_test(NAME save.ai_allocation_dispatch COMMAND p710_native_strategic_ai_save_tests --ai-allocation-dispatch)
+   add_test(NAME save.garrison_links_dispatch COMMAND p710_native_strategic_ai_save_tests --garrison-links-dispatch)
+-  target_link_options(p710_native_strategic_ai_save_tests PRIVATE "LINKER:--wrap=ja2_save_strategic_ai_span_187")
++  target_link_options(p710_native_strategic_ai_save_tests PRIVATE "LINKER:--wrap=ja2_save_strategic_ai_prefix_checked_187" "LINKER:--wrap=ja2_save_strategic_ai_prefix_recheck_187")
+   add_test(NAME save.strategic_ai_span_dispatch COMMAND p710_native_strategic_ai_save_tests --strategic-ai-span-dispatch)
+ endif()
+ add_executable(p710_native_npc_script_save_tests
+--- a/tests/native-core/native_strategic_ai_save_tests.cpp
++++ b/tests/native-core/native_strategic_ai_save_tests.cpp
+@@ -199,20 +199,50 @@
+ size_t strategyLength, strategyExpected, strategyCalls;
+ unsigned strategyFault;
+ }
+-extern "C" decltype(ja2_save_strategic_ai_span_187) __real_ja2_save_strategic_ai_span_187;
+-extern "C" size_t __wrap_ja2_save_strategic_ai_span_187(Ja2SaveBytes input, int32_t initial, uint8_t definitions) {
+-    const auto bytes = __real_ja2_save_strategic_ai_span_187(input, initial, definitions);
+-    check(initial == iOrigGarrisonArraySize && definitions == NUM_ARMY_COMPOSITIONS,
+-          "strategic AI span configuration");
+-    check(input.data == strategyData && input.len == strategyLength && bytes == strategyExpected,
+-          "strategic AI span arguments and extent");
+-    ++strategyCalls;
+-    switch (strategyFault) {
+-        case 1: return bytes ? 0 : 22070;
+-        case 2: return bytes + 1;
+-        case 3: return SIZE_MAX;
+-        default: return bytes;
+-    }
++extern "C" decltype(ja2_save_strategic_ai_prefix_checked_187) __real_ja2_save_strategic_ai_prefix_checked_187;
++extern "C" decltype(ja2_save_strategic_ai_prefix_recheck_187) __real_ja2_save_strategic_ai_prefix_recheck_187;
++namespace {
++unsigned strategyRechecks;
++Ja2SaveStrategicAiPrefix187 strategyAnswer(Ja2SaveBytes input, INT32 initial, UINT8 definitions, bool retry) {
++    const auto pair = retry ? __real_ja2_save_strategic_ai_prefix_recheck_187(input,initial,definitions) :
++                              __real_ja2_save_strategic_ai_prefix_checked_187(input,initial,definitions);
++    check(initial==iOrigGarrisonArraySize && definitions==NUM_ARMY_COMPOSITIONS,"strategic AI pair configuration");
++    check(input.data==strategyData && input.len==strategyLength && pair.length==strategyExpected,"strategic AI pair input and extent");
++    INT32 saved=0,patrols=0;
++    if(pair.length) { std::memcpy(&saved,input.data+16145,4);std::memcpy(&patrols,input.data+16149,4); }
++    const auto rows=pair.length?std::min(256,std::max(saved,initial)):0;
++    check(pair.garrison_count==rows && pair.length_complement==~pair.length &&
++          pair.garrison_count_complement==UINT16(~pair.garrison_count),"strategic AI pair fields");
++    if(retry) ++strategyRechecks; else { ++strategyCalls;strategyRechecks=0; }
++    auto result=pair;
++    if(strategyFault && (!retry || strategyFault==12)) {
++        switch(strategyFault) {
++        case 1:result.length=0;break;
++        case 2:++result.length;break;
++        case 3:result.length=SIZE_MAX;break;
++        case 4:result.garrison_count=0;break;
++        case 5:++result.garrison_count;break;
++        case 6:result.garrison_count=UINT16_MAX;break;
++        case 7:result.length_complement^=1;break;
++        case 8:result.garrison_count_complement^=1;break;
++        case 9:result.length=1;result.length_complement=~result.length;break;
++        case 10:result.garrison_count=257;result.garrison_count_complement=UINT16(~result.garrison_count);break;
++        case 11:result.length=SIZE_MAX;result.length_complement=~result.length;break;
++        case 12:result.length_complement^=1;result.garrison_count_complement^=1;break;
++        }
++        // Force a detectable discrepancy even if the altered field already had that value.
++        if(result.length==pair.length && result.garrison_count==pair.garrison_count &&
++           result.length_complement==pair.length_complement && result.garrison_count_complement==pair.garrison_count_complement)
++            result.length_complement^=1;
++    }
++    return result;
++}
++}
++extern "C" Ja2SaveStrategicAiPrefix187 __wrap_ja2_save_strategic_ai_prefix_checked_187(Ja2SaveBytes input,INT32 initial,UINT8 definitions) {
++    return strategyAnswer(input,initial,definitions,false);
++}
++extern "C" Ja2SaveStrategicAiPrefix187 __wrap_ja2_save_strategic_ai_prefix_recheck_187(Ja2SaveBytes input,INT32 initial,UINT8 definitions) {
++    return strategyAnswer(input,initial,definitions,true);
+ }
+ #endif
+ namespace {
+@@ -230,7 +260,7 @@
+     const auto bytes = NativeTestStrategicAiSpan187(reinterpret_cast<const CHAR8*>(data.data()), limit);
+     check(bytes == expected, "strategic AI span extent");
+ #ifdef P710_RUST_SAVE
+-    check(strategyCalls == 1, "one strategic AI span call");
++    check(strategyCalls == 1 && strategyRechecks == unsigned(strategyFault != 0), "one strategic AI pair call and bounded retry");
+     strategyData = nullptr;
+ #endif
+     if (strategyRecord) {
+@@ -435,7 +465,7 @@
+                                               reinterpret_cast<const CHAR8*>(surface.data()));
+     check(span==(early?extent:0),"sector preflight");
+ #ifdef P710_RUST_SAVE
+-    check(strategyCalls==1 && linkCalls==1,"one span and one link decision");
++    check(strategyCalls==1 && strategyRechecks==unsigned(strategyFault!=0) && linkCalls==1,"one span and one link decision");
+     expectedRepair=n7;expectedSector=late?256:sector;linkCalls=0;
+ #endif
+     for (unsigned i=0;i<256;++i) SectorInfo[i].ubGarrisonID=expectedLinks[i];
+@@ -555,7 +585,7 @@
+     const auto span=NativeTestStrategicAiSpan187(reinterpret_cast<const CHAR8*>(bytes.data()),bytes.size());
+     check(span==(valid?deniedStart+patrols+limit:0),"preflight table size");
+ #ifdef P710_RUST_SAVE
+-    check(strategyCalls==1 && countCalls==1,"one header decision in preflight");
++    check(strategyCalls==1 && strategyRechecks==unsigned(strategyFault!=0) && countCalls==0,"one header decision in preflight");
+ #endif
+     BufferBounds bounds(bytes);auto cursor=gpLoadBufferStart+aiStart;
+     allocations338=released338=0;reject338=fail;
+@@ -575,7 +605,7 @@
+     }
+ #ifdef P710_RUST_SAVE
+     checkCount=false;
+-    check(countCalls==2,"one more header decision in the reader");
++    check(countCalls==1,"one more header decision in the reader");
+     check(linkCalls==unsigned(valid),"garrison decision before allocation");
+ #endif
+     const UINT32 row[]{slots,UINT32(patrols),definitions,fail,used,gfBufferLoadFailed,allocations338,released338};
+@@ -604,6 +634,8 @@
+         }
+ #ifdef P710_RUST_SAVE
+         if (argc == 2 && !std::strcmp(argv[1], "--ai-allocation-dispatch")) {
++            for (strategyFault=1;strategyFault<=11;++strategyFault) allocationMatrix();
++            strategyFault=0;
+             for (countFault=1;countFault<=3;++countFault) allocationMatrix();
+             countFault=0;
+             allocationMatrix();
+@@ -619,6 +651,8 @@
+         }
+ #ifdef P710_RUST_SAVE
+         if (argc == 2 && !std::strcmp(argv[1], "--garrison-links-dispatch")) {
++            for (strategyFault=1;strategyFault<=11;++strategyFault) linkMatrix();
++            strategyFault=0;
+             for (linkFault = 1; linkFault <= 3; ++linkFault) linkMatrix();
+             std::puts("PASS: garrison link substitutions and retries");
+             return 0;
+@@ -626,7 +660,16 @@
+ #endif
+ #ifdef P710_RUST_SAVE
+         if (argc == 2 && !std::strcmp(argv[1], "--strategic-ai-span-dispatch")) {
+-            for (strategyFault = 1; strategyFault <= 3; ++strategyFault) strategySpans();
++            for (strategyFault = 1; strategyFault <= 11; ++strategyFault) strategySpans();
++            auto data=strategyFixture(1,0);
++            iOrigGarrisonArraySize=57;NUM_ARMY_COMPOSITIONS=60;
++            strategyData=data.data();strategyLength=data.size();strategyExpected=22126;strategyCalls=0;
++            strategyFault=12;
++            check(!NativeTestGarrisonLinks187(reinterpret_cast<const CHAR8*>(data.data()),data.size(),
++                  reinterpret_cast<const CHAR8*>(uintptr_t(1))),"double corruption rejects before sectors");
++            check(strategyCalls==1 && strategyRechecks==1,"one bounded double-corruption retry");
++            strategyFault=0;
++            strategyRegion(data,data.size(),57,60,22126);
+             std::puts("PASS: strategic AI span substitutions and retries");
+             return 0;
+         }

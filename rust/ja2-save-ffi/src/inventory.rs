@@ -123,6 +123,24 @@ pub extern "C" fn ja2_save_pool_read_plan(
     }
 }
 
+/// Value-only extent adapter; no pointers or host-owned memory cross this ABI.
+#[no_mangle]
+pub extern "C" fn ja2_save_pool_extent(
+    count: i32,
+    modern: u8,
+    position: u64,
+    size: u64,
+    legacy_width: u64,
+) -> u8 {
+    u8::from(inventory::pool_extent(
+        count,
+        modern != 0,
+        position,
+        size,
+        legacy_width,
+    ))
+}
+
 /// Prefix consumed by the version 187 inventory pool reader, or zero on error.
 ///
 /// # Safety
@@ -139,6 +157,39 @@ pub unsafe extern "C" fn ja2_save_pool_span_187(
         return 0;
     };
     inventory::pool_span_187(data, flags, capacity).unwrap_or(0)
+}
+
+/// Independent fixed-width fields, including the regular rejection length zero.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ja2SavePoolPrefix187 {
+    pub length: u64,
+    pub complement: u64,
+}
+
+/// One traversal of the existing pool parser; integrity fields do not validate
+/// the parser's semantic correctness. No pointers escape the call.
+///
+/// # Safety
+/// Each nonempty byte view must be initialized, readable, within one live
+/// allocation, and unchanged until return. Immutable views may overlap.
+#[no_mangle]
+pub unsafe extern "C" fn ja2_save_pool_prefix_checked_187(
+    input: Ja2SaveBytes,
+    classes: Ja2SaveBytes,
+    capacity: i32,
+) -> Ja2SavePoolPrefix187 {
+    // SAFETY: Both immutable borrows are confined to this call.
+    let length = match (unsafe { input.borrow() }, unsafe { classes.borrow() }) {
+        (Some(data), Some(flags)) => {
+            inventory::pool_span_187(data, flags, capacity).unwrap_or(0) as u64
+        }
+        _ => 0,
+    };
+    Ja2SavePoolPrefix187 {
+        length,
+        complement: !length,
+    }
 }
 
 /// Checksum in the low 32 bits, or UINT64_MAX for an invalid record extent.

@@ -1,0 +1,132 @@
+--- a/Strategic/Map Screen Interface Map Inventory.cpp
++++ b/Strategic/Map Screen Interface Map Inventory.cpp
+@@ -4132,22 +4132,30 @@
+ 		if (uiNumBytesRead != sizeof count) return FALSE;
+ 		const INT32 capacity = MAP_INVENTORY_POOL_SLOT_COUNT;
+ 		const INT32 last = iLastInventoryPoolPageQ[i];
+-		InventoryPagePlan plan;
+-		const bool valid = PlanInventoryPage(count, last, capacity, plan);
+ #ifdef P710_RUST_SAVE
+ 		Ja2SavePoolCount wire;
+ 		std::memcpy(wire.bytes, &count, sizeof count);
+ 		const auto result = ja2_save_pool_read_plan(wire, last, capacity);
+-		const UINT32 action = !valid ? 0 : !count ? 1 : plan.repage ? 3 : 2;
+-		if (result.count == count && result.action == action) {
+-			if (action == 0) return FALSE;
+-			if (action == 1) continue;
+-			if (action == 3 && result.last == plan.last && result.slots == plan.slots)
+-				plan = {result.slots, result.last, true};
+-		}
++		if (result.count != count || result.action > 3 || result.action == 0)
++			return FALSE;
++		if (result.action == 1) {
++			if (count != 0 || result.last != 0 || result.slots != 0) return FALSE;
++			continue;
++		}
++		if (count == 0) return FALSE;
++		InventoryPagePlan plan{};
++		if (result.action == 2) {
++			if (count < 0 || result.last != 0 || result.slots != 0) return FALSE;
++			plan = {count, last, false};
++		} else {
++			if (result.slots < 0 || (count > 0 && result.slots < count)) return FALSE;
++			plan = {result.slots, result.last, true};
++		}
++#else
++		InventoryPagePlan plan;
++		if (!PlanInventoryPage(count, last, capacity, plan)) return FALSE;
++		if (!count) continue;
+ #endif
+-		if (!valid) return FALSE;
+-		if (!count) continue;
+ 		if (plan.repage) {
+ 			iLastInventoryPoolPageQ[i] = plan.last;
+ 			iCurrentInventoryPoolPageQ[i] = 0;
+@@ -4157,6 +4165,11 @@
+ 			fileman::ReadExtent range;
+ 			if (!PoolExtent(hFile, range))
+ 				return FALSE;
++#ifdef P710_RUST_SAVE
++			if (ja2_save_pool_extent(count, guiCurrentSaveGameVersion >= NIV_SAVEGAME_DATATYPE_CHANGE,
++				range.position, range.size, sizeof(OLD_WORLDITEM_101)) != 1)
++				return FALSE;
++#else
+ 			const bool modern = guiCurrentSaveGameVersion >= NIV_SAVEGAME_DATATYPE_CHANGE;
+ 			constexpr std::size_t worldItemHeader = 18;
+ 			constexpr std::size_t objectHeader = 5;
+@@ -4167,7 +4180,11 @@
+ 			if ((modern && range.size > UINT32_MAX) || range.position > end
+ 				|| static_cast<UINT32>(count) > (end - range.position) / minimum)
+ 				return FALSE;
+-		}
++#endif
++		}
++#ifdef P710_RUST_SAVE
++		if (static_cast<std::uint64_t>(plan.slots) > pInventoryPoolListQ[i].max_size()) return FALSE;
++#endif
+ 		pInventoryPoolListQ[i].resize(plan.slots);
+ 		for (INT32 j = 0; j < count; ++j)
+ 			if (!PoolItem(hFile, pInventoryPoolListQ[i][j]))
+--- a/tests/native-core/native_inventory_pool_save_tests.cpp
++++ b/tests/native-core/native_inventory_pool_save_tests.cpp
+@@ -415,11 +415,12 @@
+     return out;
+ }
+ 
++static unsigned pageMutation = 0, pageMutations = 0;
+ extern "C" Ja2SavePoolReadPlan
+ __wrap_ja2_save_pool_read_plan(
+     Ja2SavePoolCount wire, int32_t last, int32_t capacity)
+ {
+-    const auto out = __real_ja2_save_pool_read_plan(wire, last, capacity);
++    auto out = __real_ja2_save_pool_read_plan(wire, last, capacity);
+     if (capacity != MAP_INVENTORY_POOL_SLOT_COUNT ||
+         out.action >= plans.size())
+         std::abort();
+@@ -429,6 +430,12 @@
+     std::memcpy(&count, wire.bytes, sizeof count);
+     if (out.count != count || (!count && (out.action != 1 || out.last || out.slots)))
+         std::abort();
++    if (out.action == 3 && pageMutation) {
++        if (pageMutation == 1) out.last = 23;
++        else out.slots = -1;
++        ++pageMutations;
++        pageMutation = 0;
++    }
+     return out;
+ }
+ #endif
+@@ -747,6 +754,33 @@
+     check(slotCalls == 56, "Anzahl Größenaufrufe für Grenzfälle");
+     check(plans == std::array<unsigned, 4>{5, 50, 0, 5}, "Planergebnisse der Grenzfälle");
+ #endif
++#ifdef P710_RUST_SAVE
++    // Both actual consuming readers must use the changed Rust answer, then recover.
++    select(modes[3]);
++    for (bool held : {false, true}) {
++        if (held && guiCurrentSaveGameVersion != SAVE_GAME_VERSION) continue;
++        prepare(-1, 0);
++        InventoryPoolSnapshot snapshot;
++        snapshot.selected = true;
++        snapshot.bytes.resize(108);
++        { std::ifstream in(path, std::ios::binary);
++          in.read(reinterpret_cast<char*>(snapshot.bytes.data()), snapshot.bytes.size());
++          check(bool(in), "page mutation input"); }
++        auto consume = [&] { return held ? LoadHeldInventoryPool(snapshot) : LoadInventoryPoolQ(slot); };
++        for (unsigned mutation : {1u, 2u}) {
++            pageMutation = mutation;
++            const auto before = pageMutations;
++            const bool ok = consume();
++            check(pageMutation == 0 && pageMutations == before + 1, "page mutation reached consumer");
++            check(ok == (mutation == 1), "page mutation result");
++            if (ok) check(iLastInventoryPoolPageQ[1] == 23 && pInventoryPoolListQ[1].size() == 6,
++                          "single last field controls actual consumer");
++            check(consume() && iLastInventoryPoolPageQ[1] == 1 && pInventoryPoolListQ[1].size() == 6,
++                  "healthy page followup in same process");
++        }
++    }
++#endif
++
+ }
+ 
+ void lbeRollback(const fs::path& path) {

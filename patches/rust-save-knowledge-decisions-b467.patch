@@ -1,0 +1,393 @@
+--- a/Strategic/Quests.cpp
++++ b/Strategic/Quests.cpp
+@@ -1634,13 +1634,27 @@
+ BOOLEAN SaveQuestInfoToSavedGameFile(HWFILE hFile)
+ {
+ 	UINT32 written = 0;
+-	const auto quests = save_knowledge::Bytes(save_knowledge::Quests, MAX_QUESTS);
++	const auto quests = save_knowledge::Bytes(save_knowledge::Quests, sizeof(gubQuest));
++	if (quests == save_knowledge::Invalid) return FALSE;
+ 	FileWrite(hFile, gubQuest, quests, &written);
+ 	if (written != quests) return FALSE;
+ 
+-	const auto facts = save_knowledge::Bytes(save_knowledge::Facts, NUM_FACTS);
++	const auto facts = save_knowledge::Bytes(save_knowledge::Facts, sizeof(gubFact));
++	if (facts == save_knowledge::Invalid) return FALSE;
+ 	FileWrite(hFile, gubFact, facts, &written);
+ 	return written == facts;
++}
++
++BOOLEAN save_knowledge::LoadQuests(CHAR8** buffer, UINT32 version)
++{
++	static_assert(sizeof(gubQuest) <= UINT8_MAX);
++	const auto n = Bytes(Quests, sizeof(gubQuest), version);
++	if (n == Invalid)
++	{
++		gfBufferLoadFailed = TRUE;
++		return FALSE;
++	}
++	return LoadQuestInfoFromSavedGameFile(buffer, static_cast<UINT8>(n));
+ }
+ 
+ BOOLEAN LoadQuestInfoFromSavedGameFile(CHAR8** ppBuffer, UINT8 MaxQuest)
+@@ -1650,7 +1664,13 @@
+ 		return false;
+ 
+ 	//Save all the states for the facts
+-	if ( !LoadDataFromBuffer(gubFact, *ppBuffer, save_knowledge::Bytes(save_knowledge::Facts, NUM_FACTS), "QuestInfo NUM_FACTS") )
++	const auto facts = save_knowledge::Bytes(save_knowledge::Facts, sizeof(gubFact));
++	if (facts == save_knowledge::Invalid)
++	{
++		gfBufferLoadFailed = TRUE;
++		return FALSE;
++	}
++	if ( !LoadDataFromBuffer(gubFact, *ppBuffer, facts, "QuestInfo NUM_FACTS") )
+ 		return false;
+ 
+ 	return(TRUE);
+@@ -1661,17 +1681,31 @@
+ {
+ 	UINT32 written = 0;
+ 	const auto size = save_knowledge::Bytes(save_knowledge::Lua, sizeof(gubModderLuaData));
++	if (size == save_knowledge::Invalid) return FALSE;
+ 	FileWrite(hFile, gubModderLuaData, size, &written);
+ 	return written == size;
+ }
+ 
++save_knowledge::LuaResult save_knowledge::LoadLua(CHAR8** buffer, UINT32 version)
++{
++	const auto n = Bytes(Lua, sizeof(gubModderLuaData), version);
++	if (n == Invalid)
++	{
++		gfBufferLoadFailed = TRUE;
++		return LuaResult::Failed;
++	}
++	if (!n)
++	{
++		InitLUAModderData();
++		return LuaResult::Initialized;
++	}
++	return LoadDataFromBuffer(gubModderLuaData, *buffer, n, "LUAModderData")
++		? LuaResult::Loaded : LuaResult::Failed;
++}
++
+ BOOLEAN LoadLUAModderDataFromSavedGameFile(CHAR8** ppBuffer)
+ {
+-	//Save all the states for the facts
+-	if ( !LoadDataFromBuffer(gubModderLuaData, *ppBuffer, sizeof(INT32) * MODDER_LUA_DATA_MAX, "LUAModderData") )
+-		return false;
+-
+-	return(TRUE);
++	return save_knowledge::LoadLua(ppBuffer, UINT32_MAX) == save_knowledge::LuaResult::Loaded;
+ }
+ 
+ void InitLUAModderData( )
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -9457,8 +9457,7 @@
+ 
+ 	ReportLoadProgress( L"Quest Info...", 1 );
+ 
+-	LoadQuestInfoFromSavedGameFile(&fileBuffer, save_knowledge::QuestCount(guiCurrentSaveGameVersion));
+-	if ( gfBufferLoadFailed )
++	if (!save_knowledge::LoadQuests(&fileBuffer, guiCurrentSaveGameVersion) || gfBufferLoadFailed)
+ 	{
+ 		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadQuestInfoFromSavedGameFile failed"));
+ 		saveInput.FreeBuffer();
+@@ -9470,30 +9469,24 @@
+ 
+ 	ReportLoadProgress( L"LUA Modder Data...", 1 );
+ 
+-	if (save_knowledge::ReadLua(guiCurrentSaveGameVersion))
+-	{
+-		LoadLUAModderDataFromSavedGameFile(&fileBuffer);
+-		if ( gfBufferLoadFailed )
++	{
++		const auto lua = save_knowledge::LoadLua(&fileBuffer, guiCurrentSaveGameVersion);
++		if (lua == save_knowledge::LuaResult::Failed || gfBufferLoadFailed)
+ 		{
+ 			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadLUAModderDataFromSavedGameFile failed"));
+ 			saveInput.FreeBuffer();
+ 			return(FALSE);
+ 		}
+ #ifdef JA2BETAVERSION
++		if (lua == save_knowledge::LuaResult::Loaded)
+ 			LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "LUA Modder Data");
+-		#endif
+-	}
+-	else
+-	{
+-		//Init LUA Modder Data
+-		InitLUAModderData();
++#endif
+ 	}
+ 
+ 	ReportLoadProgress( L"OppList Info...", 1 );
+ 
+ 
+-	LoadOppListInfoFromSavedGame(&fileBuffer);
+-	if ( gfBufferLoadFailed )
++	if (!LoadOppListInfoFromSavedGame(&fileBuffer) || gfBufferLoadFailed)
+ 	{
+ 		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadOppListInfoFromSavedGame failed"));
+ 		saveInput.FreeBuffer();
+@@ -11014,9 +11007,14 @@
+ template<class T>
+ constexpr OpponentBlock Opponent(save_knowledge::Field field, T& data, const char* label)
+ {
++#ifdef P710_RUST_SAVE
++	static_assert(std::is_array_v<T> && sizeof(T) <= INT32_MAX);
++	return { field, data, sizeof(T), label };
++#else
+ 	using Element = std::remove_all_extents_t<T>;
+ 	static_assert(std::is_array_v<T> && sizeof(T) / sizeof(Element) <= INT32_MAX);
+ 	return { field, data, sizeof(T) / sizeof(Element), label };
++#endif
+ }
+ 
+ using OppField = save_knowledge::Field;
+@@ -11038,6 +11036,7 @@
+ 	for (const auto& block : Opponents)
+ 	{
+ 		const auto size = block.Bytes();
++		if (size == save_knowledge::Invalid) return FALSE;
+ 		FileWrite(hFile, block.data, size, &written);
+ 		if (written != size) return FALSE;
+ 	}
+@@ -11047,8 +11046,16 @@
+ BOOLEAN LoadOppListInfoFromSavedGame(CHAR8** ppBuffer)
+ {
+ 	for (const auto& block : Opponents)
+-		if (!LoadDataFromBuffer(block.data, *ppBuffer, static_cast<INT32>(block.Bytes()), block.label))
++	{
++		const auto size = block.Bytes();
++		if (size == save_knowledge::Invalid)
++		{
++			gfBufferLoadFailed = TRUE;
+ 			return FALSE;
++		}
++		if (!LoadDataFromBuffer(block.data, *ppBuffer, static_cast<INT32>(size), block.label))
++			return FALSE;
++	}
+ 	return TRUE;
+ }
+ 
+--- a/Ja2/SaveKnowledge.h
++++ b/Ja2/SaveKnowledge.h
+@@ -4,6 +4,7 @@
+ #include "Quests.h"
+ #ifdef P710_RUST_SAVE
+ #include "ja2_save.h"
++#include <type_traits>
+ #endif
+ 
+ namespace save_knowledge {
+@@ -14,24 +15,31 @@
+ 
+ // Fixed fields and the writer always use the current layout. Direct calls
+ // to the quest reader with an explicit length remain independent of it.
+-inline UINT32 Bytes(Field field, UINT32 expected, UINT32 version = UINT32_MAX)
++constexpr UINT32 Invalid = UINT32_MAX;
++#ifdef P710_RUST_SAVE
++static_assert(std::is_same_v<decltype(&ja2_save_knowledge_bytes), UINT32 (*)(UINT8, UINT32)>);
++static_assert(std::is_same_v<decltype(&ja2_save_knowledge_bytes_confirm), UINT8 (*)(UINT8, UINT32, UINT32)>);
++#endif
++
++inline UINT32 Bytes(Field field, UINT32 capacity, UINT32 version = UINT32_MAX)
+ {
+ #ifdef P710_RUST_SAVE
+-	const auto n = ja2_save_knowledge_bytes(field, version);
+-	if (n == expected) return n;
++	for (unsigned attempt = 0; attempt < 2; ++attempt)
++	{
++		const auto n = ja2_save_knowledge_bytes(field, version);
++		if (ja2_save_knowledge_bytes_confirm(field, version, n) == 1 &&
++		    n <= capacity && n <= INT32_MAX && (n || field == Lua))
++			return n;
++	}
++	return Invalid;
++#else
++	if (field == Quests && version < QUESTS_DATATYPE_CHANGE) return MAX_OLD_QUESTS;
++	if (field == Lua && version < LUA_MODDERDATA) return 0;
++	return capacity;
+ #endif
+-	return expected;
+ }
+ 
+-inline UINT8 QuestCount(UINT32 version)
+-{
+-	return static_cast<UINT8>(Bytes(Quests,
+-		version < QUESTS_DATATYPE_CHANGE ? MAX_OLD_QUESTS : MAX_QUESTS, version));
++BOOLEAN LoadQuests(CHAR8** buffer, UINT32 version);
++enum class LuaResult { Failed, Initialized, Loaded };
++LuaResult LoadLua(CHAR8** buffer, UINT32 version);
+ }
+-
+-constexpr UINT32 LuaSize = sizeof(INT32) * MODDER_LUA_DATA_MAX;
+-inline bool ReadLua(UINT32 version)
+-{
+-	return Bytes(Lua, version < LUA_MODDERDATA ? 0 : LuaSize, version) != 0;
+-}
+-}
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1033,7 +1033,8 @@
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_knowledge_save_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_knowledge_save_tests PRIVATE P710_RUST_SAVE)
+-  target_link_options(p710_native_knowledge_save_tests PRIVATE "LINKER:--wrap=ja2_save_knowledge_bytes")
++  target_link_options(p710_native_knowledge_save_tests PRIVATE
++    "LINKER:--wrap=ja2_save_knowledge_bytes" "LINKER:--wrap=ja2_save_knowledge_bytes_confirm")
+   add_test(NAME save.quests_dispatch COMMAND p710_native_knowledge_save_tests --quests-dispatch)
+ endif()
+ 
+--- a/tests/native-core/native_knowledge_save_tests.cpp
++++ b/tests/native-core/native_knowledge_save_tests.cpp
+@@ -36,6 +36,7 @@
+ std::vector<CHAR8> bytes;
+ unsigned calls, stop, cases;
+ bool recording, falseReply;
++unsigned rejected;
+ void check(bool valid,const char* why) {
+     if (!valid) {
+         std::fprintf(stderr,"FAIL: quest case %u step %u: %s\n", cases,calls,why);
+@@ -67,14 +68,15 @@
+ #ifdef P710_RUST_SAVE
+ unsigned decisions, expectedVersion;
+ bool loading;
+-unsigned substitution;
++unsigned substitution, attempt, candidate, pendingVersion;
++bool pending;
+ void beginFields(bool read, unsigned version) {
+-    decisions=0;
++    decisions=attempt=0;
+     expectedVersion=version;
+     loading=read;
+ }
+ void endFields(unsigned last) {
+-    check(decisions==(last ? last : count),"number of field decisions");
++    check(!pending && !attempt && decisions==(last ? last : count),"number of field decisions");
+ }
+ #else
+ void beginFields(bool, unsigned) {}
+@@ -84,17 +86,35 @@
+ #ifdef P710_RUST_SAVE
+ extern "C" UINT32 __real_ja2_save_knowledge_bytes(UINT8,UINT32);
+ extern "C" UINT32 __wrap_ja2_save_knowledge_bytes(UINT8 field,UINT32 version) {
+-    check(field<count && field==decisions++,"field order");
++    check(!pending && field<count && field==decisions && ++attempt<=2,"field order or retry limit");
++    pending=true;
++    pendingVersion=version;
+     const bool historical=loading && (field==0 || field==2);
+     check(version==(historical ? expectedVersion : UINT32_MAX),"version source");
+     const auto n=__real_ja2_save_knowledge_bytes(field,version);
+     check(n==(field==0 && version<125 ? 30u : field==2 && version<171 ? 0u : fields[field].bytes),"Rust layout");
+-    switch (substitution) {
+-        case 1:return n==0 ? 4000 : 0;
+-        case 2:return n==30 ? 255 : n==255 ? 30 : n==4000 ? 0 : n+1;
+-        case 3:return UINT32_MAX;
+-        default:return n;
+-    }
++    candidate=n;
++    if (rejected ? rejected==field+1u : attempt==1) {
++        switch (substitution) {
++            case 1:candidate=n==0 ? 4000 : 0;break;
++            case 2:candidate=n==30 ? 255 : n==255 ? 30 : n==4000 ? 0 : n+1;break;
++            case 3:candidate=UINT32_MAX;break;
++        }
++    }
++    return candidate;
++}
++extern "C" UINT8 __real_ja2_save_knowledge_bytes_confirm(UINT8,UINT32,UINT32);
++extern "C" UINT8 __wrap_ja2_save_knowledge_bytes_confirm(UINT8 field,UINT32 version,UINT32 value) {
++    check(pending && field==decisions && version==pendingVersion && value==candidate,"confirmation inputs");
++    pending=false;
++    const auto ok=__real_ja2_save_knowledge_bytes_confirm(field,version,value);
++    const bool fault=substitution && (rejected ? rejected==field+1u : attempt==1);
++    check(ok==(!fault || substitution>3),"Rust confirmation");
++    if (!fault || attempt==2) {
++        ++decisions;
++        attempt=0;
++    }
++    return fault && substitution>3 ? (substitution==4 ? 0 : 2) : ok;
+ }
+ #endif
+ namespace {
+@@ -106,8 +126,8 @@
+     beginFields(false,UINT32_MAX);
+     const bool ok=SaveQuestInfoToSavedGameFile(stream) && SaveLUAModderDataToSavedGameFile(stream) &&
+                   SaveOppListInfoToSavedGame(stream);
+-    endFields(fail);
+-    check(ok==!fail && calls==(fail ? fail : count),"writer result");
++    endFields(rejected ? rejected : fail);
++    check(ok==(!fail && !rejected) && calls==(rejected ? rejected-1 : fail ? fail : count),"writer result");
+     unsigned offset=0;
+     for (unsigned j=0;j<count;++j) {
+         check(!std::memcmp(fields[j].data,fixture[j].data(),fields[j].size),"source unchanged");
+@@ -133,7 +153,7 @@
+         if (!shortField || j+1<=shortField) {
+             check(j+1!=shortField || (n && missing<=n),"truncation");
+             bytes.insert(bytes.end(),start,start+n-(j+1==shortField ? missing : 0));
+-            if (j+1!=shortField) consumed+=n;
++            if (j+1!=shortField && (!rejected || j+1<rejected)) consumed+=n;
+         }
+     }
+     giLoadBufferSize=static_cast<INT32>(bytes.size());
+@@ -141,12 +161,10 @@
+     CHAR8* cursor=gpLoadBufferStart=bytes.data();
+     gfBufferLoadFailed=FALSE;
+     beginFields(true,version);
+-    bool ok=LoadQuestInfoFromSavedGameFile(&cursor,save_knowledge::QuestCount(version));
+-    if (ok) {
+-        if (save_knowledge::ReadLua(version)) ok=LoadLUAModderDataFromSavedGameFile(&cursor);
+-        else InitLUAModderData();
+-    }
++    bool ok=save_knowledge::LoadQuests(&cursor,version);
++    if (ok) ok=save_knowledge::LoadLua(&cursor,version)!=save_knowledge::LuaResult::Failed;
+     if (ok) ok=LoadOppListInfoFromSavedGame(&cursor);
++    if (rejected) shortField=rejected;
+     endFields(shortField);
+     check(ok==!shortField && bool(gfBufferLoadFailed)==!ok,"reader result");
+     check(cursor==bytes.data()+consumed && bytes.back()==0x33,"reader cursor");
+@@ -185,14 +203,35 @@
+ int main(int argc,char** argv) {
+ #ifdef P710_RUST_SAVE
+     if (argc==2 && !std::strcmp(argv[1],"--quests-dispatch")) {
+-        for (auto answer : {1u,2u,3u}) {
++        for (auto answer : {1u,2u,3u,4u,5u}) {
+             substitution=answer;
+             matrix();
+-            substitution=0;
+-            write(0,false);
+-            read(187,0,0);
+-        }
+-        std::puts("PASS: knowledge field substitutions with clean follow-ups");
++            for (unsigned j=1;j<=count;++j) {
++                rejected=j;
++                substitution=answer;
++                write(0,false);
++                rejected=substitution=0;
++                write(0,false);
++                for (unsigned version : {124u,125u,170u,171u}) {
++                    rejected=j;
++                    substitution=answer;
++                    read(version,0,0);
++                    rejected=substitution=0;
++                    read(version,0,0);
++                }
++            }
++        }
++        beginFields(true,124);
++        decisions=1; // Explicit quest length: only the facts request a width.
++        std::memset(gubQuest,0x55,sizeof(gubQuest));
++        CHAR8* cursor=gpLoadBufferStart=bytes.data();
++        giLoadBufferSize=17+NUM_FACTS;
++        check(LoadQuestInfoFromSavedGameFile(&cursor,17) && !gfBufferLoadFailed &&
++              cursor==bytes.data()+giLoadBufferSize && !std::memcmp(gubQuest,bytes.data(),17) &&
++              gubQuest[17]==0x55 && !std::memcmp(gubFact,bytes.data()+17,NUM_FACTS),"direct quest length");
++        endFields(2);
++        gpLoadBufferStart=nullptr;giLoadBufferSize=0;
++        std::puts("PASS: knowledge field retries, rejections and clean follow-ups");
+         return 0;
+     }
+ #endif

@@ -1,0 +1,277 @@
+diff --git a/Ja2/SaveLoadScreen.cpp b/Ja2/SaveLoadScreen.cpp
+--- a/Ja2/SaveLoadScreen.cpp
++++ b/Ja2/SaveLoadScreen.cpp
+@@ -2057,8 +2057,86 @@
+ }
+ 
+ #endif
++#if defined(P710_RUST_SAVE) && !defined(_WIN32)
++namespace {
++struct SaveReadHeaderContext {
++    SAVED_GAME_HEADER* header;
++    INT32 row;
++    UINT16 start;
++    CHAR8 name[512]{};
++    HWFILE file = 0;
++    std::exception_ptr failure;
++};
++extern "C" {
++static Ja2ReadHeaderReply SaveReadHeaderEvent(void* opaque, uint8_t action, uint8_t slot) noexcept
++{
++    auto& state = *static_cast<SaveReadHeaderContext*>(opaque);
++    if (state.failure) return {1, 0, 0};
++    try {
++        switch (action) {
++        case 0:
++            memset(state.header, 0, sizeof(SAVED_GAME_HEADER));
++            return {0, 0, 0};
++        case 1: return {0, ja2_save_slot(state.start, state.row), 0};
++        case 2:
++            CreateSavedGameFileNameFromNumber(slot, state.name);
++            return {0, 0, 0};
++        case 3: return {0, FileExists(state.name) ? 1u : 0u, 0};
++        case 4:
++            state.file = FileOpen(state.name, FILE_ACCESS_READ | FILE_OPEN_EXISTING, FALSE);
++            return {0, state.file ? 1u : 0u, 0};
++        case 5: {
++            UINT32 count = 0;
++            const BOOLEAN result = FileRead(state.file, state.header, sizeof(SAVED_GAME_HEADER), &count);
++            return {0, result ? 1u : 0u, count};
++        }
++        case 6: {
++            const HWFILE file = state.file;
++            state.file = 0;
++            if (file) FileClose(file);
++            return {0, 0, 0};
++        }
++        case 7: {
++            Ja2SaveDescription description{};
++            static_assert(sizeof(description.wide) == sizeof(state.header->sSavedGameDesc));
++            memcpy(description.wide, state.header->sSavedGameDesc, sizeof(description.wide));
++            return {0, ja2_save_header(description, SaveVersionBytes(state.header->zGameVersionNumber)), 0};
++        }
++        case 8:
++            if (slot >= NUM_SAVE_GAMES) return {2, 0, 0};
++            gbSaveGameArray[slot] = FALSE;
++            return {0, 0, 0};
++        case 9:
++#ifdef JA2BETAVERSION
++            wcscpy(state.header->sSavedGameDesc, L"ERROR loading saved game header, file doesn't exist!!");
++#endif
++            return {0, 0, 0};
++        default: return {2, 0, 0};
++        }
++    } catch (...) {
++        state.failure = std::current_exception();
++        return {1, 0, 0};
++    }
++}
++}
++static BOOLEAN RunSaveReadHeader(INT32 row, SAVED_GAME_HEADER* header)
++{
++    if (!header) return FALSE;
++    static_assert(NUM_SAVE_GAMES == 255);
++    SaveReadHeaderContext state{header, row, VAL_SLOT_START, {}, 0, {}};
++    const uint32_t result = ja2_save_read_header(sizeof(SAVED_GAME_HEADER), {&state, &SaveReadHeaderEvent});
++    if (state.failure) std::rethrow_exception(state.failure);
++    if (result > 1) throw std::runtime_error("Spielstandkopf: ungueltige Hostantwort");
++    return result != 0;
++}
++}
++#endif
++
+ BOOLEAN LoadSavedGameHeader( INT32 bEntry, SAVED_GAME_HEADER *pSaveGameHeader )
+ {
++#if defined(P710_RUST_SAVE) && !defined(_WIN32)
++    return RunSaveReadHeader(bEntry, pSaveGameHeader);
++#else
+ 	HWFILE hFile;
+ 	CHAR8		zSavedGameName[512];
+ 	UINT32	uiNumBytesRead = 0;
+@@ -2152,6 +2230,7 @@
+ 	}
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ 
+diff --git a/tests/native-core/native_save_header_tests.cpp b/tests/native-core/native_save_header_tests.cpp
+--- a/tests/native-core/native_save_header_tests.cpp
++++ b/tests/native-core/native_save_header_tests.cpp
+@@ -406,6 +406,121 @@
+ }
+ #endif
+ 
++#include <exception>
++namespace read_header_test {
++static bool active = false;
++static bool throw_read = false;
++static bool nested_read = false;
++static bool alias_false_read = false;
++static unsigned nested_calls = 0;
++static std::exception_ptr exception;
++static HWFILE exception_file = 0;
++#ifdef P710_RUST_SAVE
++static bool mutate = false;
++static unsigned edits = 0;
++static std::vector<std::pair<unsigned, unsigned>> trace;
++extern "C" uint32_t __real_ja2_save_read_header(uint32_t, Ja2ReadHeaderHost);
++struct Proxy {Ja2ReadHeaderHost host;};
++extern "C" Ja2ReadHeaderReply event(void* ctx, uint8_t action, uint8_t slot) noexcept {
++    try {
++    auto& p = *static_cast<Proxy*>(ctx);
++    trace.emplace_back(action, slot);
++    auto reply = p.host.event(p.host.context, action, slot);
++    if (mutate && action == 7) {
++        if (reply.status != 0 || reply.value != 1 || reply.count != 0 || edits != 0)
++            return {2, 0, 0};
++        reply.value = 0;
++        ++edits;
++    }
++    return reply;
++    } catch (...) { return {1, 0, 0}; }
++}
++extern "C" uint32_t __wrap_ja2_save_read_header(uint32_t size, Ja2ReadHeaderHost host) {
++    if (!active) return __real_ja2_save_read_header(size, host);
++    check(size == sizeof(SAVED_GAME_HEADER) && host.context && host.event, "read header ABI arguments");
++    Proxy proxy{host};
++    return __real_ja2_save_read_header(size, {&proxy, &event});
++}
++#endif
++void run(bool dispatch) {
++    const auto fixture = validHeader(L"read-header");
++    writeFixture(8, &fixture, sizeof(fixture));
++    VAL_SLOT_START = 7;
++    SAVED_GAME_HEADER out{};
++    gbSaveGameArray[8] = FALSE;
++    active = true;
++    check(LoadSavedGameHeader(1, &out) && std::memcmp(&out, &fixture, sizeof(out)) == 0 &&
++          !gbSaveGameArray[8], "read header free-slot success");
++#ifdef P710_RUST_SAVE
++    const std::vector<std::pair<unsigned,unsigned>> expected{{0,0},{1,0},{2,8},{3,8},{4,8},{5,8},{6,8},{7,8}};
++    check(trace == expected, "read header exact success sequence");
++    if (dispatch) {
++        trace.clear(); mutate = true; gbSaveGameArray[8] = TRUE;
++        check(!LoadSavedGameHeader(1, &out) && allZero(out) && !gbSaveGameArray[8] && edits == 1,
++              "one positive header answer reaches rollback consumer");
++        auto rejected = expected; rejected.emplace_back(0,8); rejected.emplace_back(8,8);
++        check(trace == rejected, "read header exact rollback sequence");
++        mutate = false; trace.clear();
++        check(LoadSavedGameHeader(1, &out) && std::memcmp(&out, &fixture, sizeof(out)) == 0 &&
++              !gbSaveGameArray[8] && trace == expected, "read header mutation healthy followup");
++    }
++    trace.clear();
++#else
++    (void)dispatch;
++#endif
++    exception = std::make_exception_ptr(std::runtime_error("synthetic header callback"));
++    throw_read = true;
++    bool caught = false;
++    try {LoadSavedGameHeader(1, &out);}
++    catch (...) {caught = std::current_exception() == exception;}
++    throw_read = false;
++    if (exception_file) { FileClose(exception_file); exception_file = 0; }
++    check(caught, "same real C++ exception after consumer return");
++#ifdef P710_RUST_SAVE
++    check(trace == std::vector<std::pair<unsigned,unsigned>>(expected.begin(), expected.begin()+6),
++          "exception has no close or rollback after Rust return");
++    trace.clear();
++#endif
++    check(LoadSavedGameHeader(1, &out) && std::memcmp(&out, &fixture, sizeof(out)) == 0,
++          "read header exception healthy followup");
++    writeFixture(9, &fixture, sizeof(fixture));
++#ifdef P710_RUST_SAVE
++    trace.clear();
++#endif
++    nested_read = true;
++    check(LoadSavedGameHeader(1, &out) && std::memcmp(&out, &fixture, sizeof(out)) == 0 &&
++          nested_calls == 1 && !gbSaveGameArray[8] && gbSaveGameArray[9],
++          "nested scan preserves outer file and selected slot");
++#ifdef P710_RUST_SAVE
++    std::vector<std::pair<unsigned,unsigned>> nested(expected.begin(), expected.begin()+6);
++    for (auto item : expected) {if (item.first > 1) item.second = 9; nested.push_back(item);}
++    nested.insert(nested.end(), expected.begin()+6, expected.end());
++    check(trace == nested, "nested header contexts remain distinct");
++#endif
++    for (bool fail : {false, true}) {
++        auto path = filename(8);
++        const HWFILE alias = FileOpen(path.data(), FILE_ACCESS_READ | FILE_OPEN_EXISTING, FALSE);
++        check(alias && FileSeek(alias, 0, FILE_SEEK_FROM_START), "existing FileMan alias");
++        gbSaveGameArray[8] = TRUE;
++        alias_false_read = fail;
++        const bool ok = LoadSavedGameHeader(1, &out);
++        alias_false_read = false;
++        check(ok == !fail && (fail ? allZero(out) : std::memcmp(&out, &fixture, sizeof(out)) == 0),
++              "aliased file read result and header");
++        check(gbSaveGameArray[8] == !fail && FileGetPos(alias) == sizeof(fixture),
++              "shared alias cursor survives consumer close");
++        check(FileSeek(alias, 0, FILE_SEEK_FROM_START), "remaining alias can seek");
++        UINT32 bytes = 0;
++        check(FileRead(alias, &out, sizeof(out), &bytes) && bytes == sizeof(out) &&
++              std::memcmp(&out, &fixture, sizeof(out)) == 0, "remaining alias still reads");
++        FileClose(alias);
++        check(LoadSavedGameHeader(1, &out) && std::memcmp(&out, &fixture, sizeof(out)) == 0 &&
++              gbSaveGameArray[8] == !fail, "alias failure healthy followup preserves occupancy");
++    }
++    active = false;
++}
++}
++
+ namespace embedded {
+ constexpr unsigned size = 19;
+ char name[] = "saves/block", output[] = "saves/stream";
+@@ -582,6 +697,25 @@
+     return __real__Z10FileDeletePKc(path);
+ }
+ BOOLEAN __wrap__Z8FileReadjPvjPj(HWFILE file, PTR dst, UINT32 n, UINT32* count) {
++    if (read_header_test::active && read_header_test::alias_false_read) {
++        __real__Z8FileReadjPvjPj(file, dst, n, count);
++        return FALSE;
++    }
++
++    if (read_header_test::active && read_header_test::nested_read) {
++        read_header_test::nested_read = false;
++        ++read_header_test::nested_calls;
++        const auto start = VAL_SLOT_START, rows = NUM_SLOT;
++        VAL_SLOT_START = 9; NUM_SLOT = 1;
++        const BOOLEAN result = InitSaveGameArray();
++        VAL_SLOT_START = start; NUM_SLOT = rows;
++        check(result && gbSaveGameArray[9] && !gbSaveGameArray[8], "nested scan occupancy");
++    }
++
++    if (read_header_test::active && read_header_test::throw_read) {
++        read_header_test::exception_file = file;
++        std::rethrow_exception(read_header_test::exception);
++    }
+     if (!p.active || file != p.file) return __real__Z8FileReadjPvjPj(file, dst, n, count);
+     ++p.reads;
+     if (p.fault == Fault::Invalidated) { __real__Z9FileClosej(file); throw p.fault; }
+@@ -4874,6 +5008,12 @@
+         check(InitializeFileManager(nullptr), "original FileMan initialized");
+         VAL_SLOT_START = 0;
+         std::strcpy(gSaveDir, "saves");
++        if (argc == 2 && (!std::strcmp(argv[1], "--read-header") || !std::strcmp(argv[1], "--read-header-dispatch"))) {
++            read_header_test::run(!std::strcmp(argv[1], "--read-header-dispatch"));
++            cleanup();
++            std::cout << "PASS: read header sequence, exception and followup\n";
++            return 0;
++        }
+         if (argc == 2 && (!std::strcmp(argv[1], "--scan") || !std::strcmp(argv[1], "--scan-dispatch"))) {
+             scan_test::run(!std::strcmp(argv[1], "--scan-dispatch"));
+             cleanup();
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1115,6 +1115,11 @@
+     _ZN7fileman11OpenBackendERKNS_11OpenRequestE)
+   target_link_options(p710_native_save_header_tests PRIVATE "LINKER:--wrap=${symbol}")
+ endforeach()
++add_test(NAME save.read_header_matrix COMMAND p710_native_save_header_tests --read-header)
++if(P710_RUST_SAVE)
++  target_link_options(p710_native_save_header_tests PRIVATE "LINKER:--wrap=ja2_save_read_header")
++  add_test(NAME save.read_header_dispatch COMMAND p710_native_save_header_tests --read-header-dispatch)
++endif()
+ add_test(NAME save.scan_matrix COMMAND p710_native_save_header_tests --scan)
+ target_link_options(p710_native_save_header_tests PRIVATE
+   "LINKER:--wrap=_Z29GetNativeFileModificationTimePKcR18NativeFileDateTime")

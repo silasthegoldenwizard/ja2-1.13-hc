@@ -1,0 +1,243 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -7266,6 +7266,19 @@
+ }
+ #endif
+ 
++#ifdef P710_RUST_SAVE
++// A single damaged field leaves two witnesses. Only accept a scalar recheck
++// if both agree with it; never pick either half of a mismatched pair alone.
++template<class Retry>
++static size_t ProfileExtent(Ja2SaveProfileExtent answer, Retry retry) {
++    if (answer.value == answer.copy && answer.complement == ~answer.value) return answer.value;
++    const size_t checked = retry();
++    const unsigned matches = unsigned(answer.value == checked) + unsigned(answer.copy == checked) +
++                             unsigned(answer.complement == ~checked);
++    return matches >= 2 ? checked : 0;
++}
++#endif
++
+ // These bounds describe the native Linux buffer reader, not sizeof(MERCPROFILESTRUCT).
+ static size_t ProfilePrefix(UINT32 version) {
+     static_assert(NIV_SAVEGAME_DATATYPE_CHANGE == 102 && STOMP12_SAVEGAME_DATATYPE_CHANGE == 111 &&
+@@ -7275,21 +7288,25 @@
+ #ifndef _WIN32
+     static_assert(p710::profile101::wireSize == 716 && sizeof(gMercProfiles[0].zName) == 120);
+ #endif
++#ifdef P710_RUST_SAVE
++    return ProfileExtent(ja2_save_profile_prefix_checked(version),
++                         [=] { return ja2_save_profile_prefix(version); });
++#else
+     const size_t native = version < 102 ? 716 : version < 111 ? 724 : version < 113 ? 713 :
+                           version < 141 ? 740 : version < 185 ? 920 : 924;
++    return native;
++#endif
++}
++
++static size_t ProfileSpan(UINT32 version, size_t remaining, size_t prefix, INT32 count) {
+ #ifdef P710_RUST_SAVE
+-    const auto offset = ja2_save_profile_prefix(version);
+-    if (offset == native) return offset;
+-#endif
+-    return native;
+-}
+-
+-static size_t ProfileSpan(UINT32 version, size_t remaining, size_t prefix, INT32 count) {
++    const size_t bytes = ProfileExtent(ja2_save_profile_span_checked(version, remaining, count),
++                                       [=] { return ja2_save_profile_span(version, remaining, count); });
++    if (bytes > remaining || bytes < prefix) return 0;
++    if (version < 111) return bytes == prefix ? bytes : 0;
++    return count >= 0 && bytes - prefix >= sizeof(count) ? bytes : 0;
++#else
+     if (version < 111) {
+-#ifdef P710_RUST_SAVE
+-        const auto bytes = ja2_save_profile_span(version, remaining, count);
+-        if (bytes == prefix && remaining >= bytes) return bytes;
+-#endif
+         return remaining >= prefix ? prefix : 0;
+     }
+     // Independent measured tail sizes, including records, opinions and growth bytes.
+@@ -7297,13 +7314,9 @@
+             version < 156 ? 107 : version < 157 ? 3167 : version < 163 ? 5462 :
+             version < 173 ? 6482 : version < 180 ? 6486 : version < 184 ? 6490 : 6501;
+     const size_t base = prefix + sizeof(INT32) + suffix;
+-#ifdef P710_RUST_SAVE
+-    const auto bytes = ja2_save_profile_span(version, remaining, count);
+-    if (count >= 0 && bytes >= base && bytes <= remaining && (bytes - base) % 12 == 0 &&
+-        (bytes - base) / 12 == static_cast<size_t>(count)) return bytes;
+-#endif
+     if (count < 0 || remaining < base || static_cast<size_t>(count) > (remaining - base) / 12) return 0;
+     return base + static_cast<size_t>(count) * 12;
++#endif
+ }
+ 
+ // Version 187, native Linux layout. This cursor only measures records: it must
+@@ -8565,12 +8578,16 @@
+     // Unknown future layouts stay on the original reader's path.
+     if (version > 187) return true;
+     const size_t prefix = ProfilePrefix(version);
++#ifdef P710_RUST_SAVE
++    if (!prefix || !start || remaining > PTRDIFF_MAX ||
++        remaining > UINTPTR_MAX - reinterpret_cast<uintptr_t>(start)) return false;
++#endif
+     // 102–110 stop at the first POD size check, before any inventory count.
+     const unsigned profiles = version < 102 ? NUM_PROFILES_v111 : version < 111 ? 1 : NUM_PROFILES;
+     for (unsigned i = 0; i < profiles; ++i) {
+         INT32 count = 0;
+         if (version >= 111) {
+-            if (remaining < prefix + sizeof(count)) return false;
++            if (prefix > remaining || remaining - prefix < sizeof(count)) return false;
+             memcpy(&count, start + prefix, sizeof(count));
+         }
+         const auto bytes = ProfileSpan(version, remaining, prefix, count);
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1178,7 +1178,7 @@
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_save_header_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_save_header_tests PRIVATE P710_RUST_SAVE)
+-  foreach(symbol IN ITEMS embedded_step restore_next soldier_slot soldier_keys soldier_span_187 soldier_path_count soldier_waypoint profile_items profile_item opinion_columns expand_opinion profile_prefix profile_span profile_count profile_action header_route quick_load slot hint navigate shortcut turn layout select filename header version field read elements
++  foreach(symbol IN ITEMS embedded_step restore_next soldier_slot soldier_keys soldier_span_187 soldier_path_count soldier_waypoint profile_items profile_item opinion_columns expand_opinion profile_prefix profile_span profile_prefix_checked profile_span_checked profile_count profile_action header_route quick_load slot hint navigate shortcut turn layout select filename header version field read elements
+       history_encode history_decode finance_encode finance_decode
+       history_page finance_page ledger_count ledger_last
+       finance_scan finance_sum finance_debits posting cash_pack cash_unpack
+diff --git a/tests/native-core/native_save_header_tests.cpp b/tests/native-core/native_save_header_tests.cpp
+--- a/tests/native-core/native_save_header_tests.cpp
++++ b/tests/native-core/native_save_header_tests.cpp
+@@ -1902,30 +1902,53 @@
+ 
+ namespace profileBounds {
+ #ifdef P710_RUST_SAVE
+-unsigned fault, prefixes, spans;
+-extern "C" size_t __real_ja2_save_profile_prefix(UINT32);
++unsigned fault, prefixes, spans, prefixRetries, spanRetries;
++bool persistent;
++extern "C" decltype(ja2_save_profile_prefix) __real_ja2_save_profile_prefix;
+ extern "C" size_t __wrap_ja2_save_profile_prefix(UINT32 version) {
++    ++prefixRetries;
++    const auto value = __real_ja2_save_profile_prefix(version);
++    return persistent ? value - 1 : value;
++}
++extern "C" decltype(ja2_save_profile_span) __real_ja2_save_profile_span;
++extern "C" size_t __wrap_ja2_save_profile_span(UINT32 version, size_t remaining, INT32 count) {
++    ++spanRetries;
++    const auto value = __real_ja2_save_profile_span(version, remaining, count);
++    return persistent ? value - 12 : value;
++}
++extern "C" decltype(ja2_save_profile_prefix_checked) __real_ja2_save_profile_prefix_checked;
++extern "C" Ja2SaveProfileExtent __wrap_ja2_save_profile_prefix_checked(UINT32 version) {
++    auto answer = __real_ja2_save_profile_prefix_checked(version);
+     ++prefixes;
+-    const auto offset = __real_ja2_save_profile_prefix(version);
+-    if (fault == 1) return offset - 1;
+-    if (fault == 2) return 0;
+-    if (fault == 3) return SIZE_MAX;
+-    return offset;
+-}
+-extern "C" size_t __real_ja2_save_profile_span(UINT32, size_t, INT32);
+-extern "C" size_t __wrap_ja2_save_profile_span(UINT32 version, size_t remaining, INT32 count) {
++    {
++        switch (fault) {
++            case 1: --answer.value; break;
++            case 2: answer.value = 0; break;
++            case 3: answer.value = SIZE_MAX; break;
++            case 4: ++answer.complement; break;
++            case 13: ++answer.copy; break;
++        }
++    }
++    return answer;
++}
++extern "C" decltype(ja2_save_profile_span_checked) __real_ja2_save_profile_span_checked;
++extern "C" Ja2SaveProfileExtent __wrap_ja2_save_profile_span_checked(UINT32 version, size_t remaining, INT32 count) {
++    auto answer = __real_ja2_save_profile_span_checked(version, remaining, count);
+     ++spans;
+-    const auto n = __real_ja2_save_profile_span(version, remaining, count);
+-    switch (fault) {
+-        case 4: return 0;
+-        case 5: return n ? n - 1 : remaining;
+-        case 6: return n + 1;
+-        case 7: return SIZE_MAX;
+-        case 8: return remaining;
+-        case 9: return n >= 12 ? n - 12 : 12;
+-        case 10: return n + 12;
+-        default: return n;
+-    }
++    {
++        switch (fault) {
++            case 5: answer.value = answer.value ? 0 : 1; break;
++            case 6: --answer.value; break;
++            case 7: ++answer.value; break;
++            case 8: answer.value = SIZE_MAX; break;
++            case 9: answer.value = answer.value == remaining ? remaining + 1 : remaining; break;
++            case 10: answer.value -= 12; break;
++            case 11: answer.value += 12; break;
++            case 12: ++answer.complement; break;
++            case 14: answer.copy -= 12; break;
++        }
++    }
++    return answer;
+ }
+ #endif
+ 
+@@ -1949,11 +1972,13 @@
+         const auto copy = data;
+         auto probe = [&](size_t limit, bool expected, unsigned calls) {
+ #ifdef P710_RUST_SAVE
+-            prefixes = spans = 0;
++            prefixes = spans = prefixRetries = spanRetries = 0;
+ #endif
+             check(NativeTestProfilesFit(data.data() + 1, limit, v) == expected, "profile table extent");
+ #ifdef P710_RUST_SAVE
+-            check(prefixes == 1 && spans == calls, "profile bound dispatch");
++            const bool prefixFault = (fault && fault <= 4) || fault == 13;
++            check(prefixes == 1 && spans == calls && prefixRetries == unsigned(prefixFault) &&
++                  spanRetries == (fault && !prefixFault ? calls : 0u), "profile bound dispatch");
+ #else
+             (void)calls;
+ #endif
+@@ -1975,10 +2000,34 @@
+             }
+             probe(full, true, count);
+         }
++#ifdef P710_RUST_SAVE
++        if (fault) {
++            persistent = true;
++            prefixes = spans = prefixRetries = spanRetries = 0;
++            check(!NativeTestProfilesFit(data.data() + 1, full, v), "repeated profile fault accepted");
++            check(prefixes == 1 && ((fault <= 4 || fault == 13) ?
++                  prefixRetries == 1 && !spans && !spanRetries : !prefixRetries && spans == 1 && spanRetries == 1),
++                  "unbounded profile retry");
++            persistent = false;
++            const unsigned saved = fault;
++            fault = 0;
++            probe(full, true, count);
++            fault = saved;
++        }
++#endif
+         check(copy == data, "profile preflight changed bytes");
+     }
++#ifdef P710_RUST_SAVE
++    CHAR8 byte = 0;
++    check(!NativeTestProfilesFit(&byte, SIZE_MAX, 187) && !NativeTestProfilesFit(nullptr, 928, 187),
++          "invalid profile buffer");
++    prefixes = spans = prefixRetries = spanRetries = 0;
++#endif
+     for (UINT32 v : {188u, 65723u, UINT32_MAX})
+         check(NativeTestProfilesFit(nullptr, 0, v), "future version must not assume current layout");
++#ifdef P710_RUST_SAVE
++    check(!prefixes && !spans && !prefixRetries && !spanRetries, "future version queried profile layout");
++#endif
+ }
+ }
+ 
+@@ -5276,7 +5325,7 @@
+         }
+ #ifdef P710_RUST_SAVE
+         if (argc == 2 && !std::strcmp(argv[1], "--profile-bounds-dispatch")) {
+-            for (unsigned i = 1; i <= 10; ++i) {
++            for (unsigned i = 1; i <= 14; ++i) {
+                 profileBounds::fault = i;
+                 profileBounds::matrix();
+                 profileBounds::fault = 0;

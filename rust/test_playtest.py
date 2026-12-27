@@ -1341,5 +1341,715 @@ class CampaignTests(unittest.TestCase):
             campaign.expect("load_fade", rc=1)
 
 
+class ReadHeaderAbiTests(unittest.TestCase):
+    def test_missing_consumer_is_rejected_by_regular_entry(self):
+        import runpy
+        entry = runpy.run_path(str(Path(__file__).with_name("playtest.py")))["parse_regular_calls"]
+        base = RegularScanCountsTests.data()
+        names = {"ja2_save_scan", "ja2_platform_boot", "ja2_platform_menu_frame",
+                 "ja2_save_read_header", "ja2_save_header"}
+        events = [{"name": name} for name in ("quick_load", "quick_load", "load_screen")]
+        for total, bad, accepted in [(1,0,True), (2,0,True), (0,0,False), (1,1,False)]:
+            data = base + f"\nja2_save_read_header {total} {bad} 1 1\nja2_save_header 1 0"
+            if accepted:
+                self.assertEqual(entry(data, names, events)["ja2_save_read_header"]["aufrufe"], total)
+            else:
+                with self.assertRaises(RuntimeError):
+                    entry(data, names, events)
+
+    def test_regular_header_conservation_and_load_minima(self):
+        import runpy
+        entry = runpy.run_path(str(Path(__file__).with_name("playtest.py")))["parse_regular_calls"]
+        cold = [{"name": n} for n in ("load_screen", "save_page", "save_page", "load_before")]
+        cold.append({"name":"load_return", "rc":1})
+        quick = [{"name": "quick_load", "rc": 1} for _ in range(3)]
+        names = {"ja2_save_scan", "ja2_platform_boot", "ja2_platform_menu_frame",
+                 "ja2_save_read_header", "ja2_save_slot", "ja2_save_header", "ja2_save_version"}
+        def data(read, slot, checked, validate, success, version, lists=4, bad_slot=0, bad_header=0, bad_version=0):
+            return RegularScanCountsTests.data(lists) + (
+                f"\nja2_save_read_header {read} 0 {validate} {success}"
+                f"\nja2_save_slot {slot} {bad_slot}\nja2_save_header {checked} {bad_header}"
+                f"\nja2_save_version {version} {bad_version}")
+        for args in [(8,8,8,8,8,1),(9,9,8,8,8,1),(2,2,1,1,1,1),(1,1,1,1,1,1)]:
+            entry(data(*args), names, cold)
+        for args in [(9,8,8,8,8,1),(0,8,0,0,0,0),(0,0,0,0,0,0),
+                     (8,8,8,7,7,1),(8,8,7,8,8,1),(1,1,1,1,0,1),
+                     (1,1,1,1,1,0)]:
+            with self.subTest(args=args), self.assertRaises(RuntimeError):
+                entry(data(*args), names, cold)
+        entry(data(4,4,4,4,4,1), names, quick)
+        with self.assertRaises(RuntimeError):
+            entry(data(3,3,3,3,3,1), names, quick)  # quick and version need separate heads
+        for key in ("bad_slot", "bad_header", "bad_version"):
+            with self.subTest(key=key), self.assertRaises(RuntimeError):
+                entry(data(8,8,8,8,8,1,**{key:1}), names, cold)
+        entry(data(0,0,0,0,0,0,lists=1), names, [])  # empty menu
+        entry(data(1,1,0,0,0,0,lists=1), names, [])  # failure before Validate
+        entry(data(0,0,0,0,0,0,lists=2), names, [{"name":"load_screen"}])
+        entry(data(0,0,0,0,0,0,lists=2), names, [{"name":"quick_load","rc":0}])
+        entry(data(1,1,0,0,0,0,lists=2), names,
+              [{"name":"load_screen"},{"name":"load_before"},{"name":"load_return","rc":0}])
+        # Existing scan-only subsets remain valid.
+        entry(RegularScanCountsTests.data(), names - {"ja2_save_read_header", "ja2_save_slot", "ja2_save_header", "ja2_save_version"}, cold)
+
+    def test_header_wrapper_observes_arguments_order_and_result(self):
+        with tempfile.TemporaryDirectory() as folder:
+            header = Path(folder) / "ja2_save.h"
+            header.write_text("uint32_t ja2_save_read_header(uint32_t size, struct Ja2ReadHeaderHost host);\n")
+            generated = calls.source([header], {"ja2_save_read_header"}, subset=True)
+            self.assertIn('#include "read_header_calls.h"', generated)
+            self.assertIn("read_header(size, host)", generated)
+            self.assertIn("__real_ja2_save_read_header(size, read_header.host())", generated)
+            self.assertIn("!read_header.valid(observed)", generated)
+
+
+class PoolCaptureCallsTests(unittest.TestCase):
+    def test_pool_wrapper_and_zero_activity(self):
+        name = "ja2_save_pool_capture"
+        with tempfile.TemporaryDirectory() as folder:
+            header = Path(folder) / "ja2_save.h"
+            header.write_text("uint32_t ja2_save_pool_capture(uint8_t slot, struct Ja2PoolCaptureHost host);\n")
+            generated = calls.source([header], {name}, subset=True)
+            self.assertIn('#include "pool_capture_calls.h"', generated)
+            self.assertIn("__real_ja2_save_pool_capture(slot, pool_capture.host())", generated)
+            self.assertIn("!pool_capture.valid(observed)", generated)
+        self.assertEqual(calls.parse(name + " 0 0", {name})[name]["aufrufe"], 0)
+        self.assertEqual(calls.parse(name + " 2 0", {name})[name]["aufrufe"], 2)
+        with self.assertRaises(RuntimeError):
+            calls.parse(name + " 2 1", {name})
+
+
+class ScanAbiTests(unittest.TestCase):
+    def test_scan_wrapper_forwards_through_observed_host(self):
+        with tempfile.TemporaryDirectory() as folder:
+            header = Path(folder) / "ja2_save.h"
+            header.write_text("uint32_t ja2_save_scan(uint8_t mode, uint16_t start, uint16_t rows, struct Ja2ScanHost host);\n")
+            generated = calls.source([header], {"ja2_save_scan"}, subset=True)
+            self.assertIn('#include "scan_calls.h"', generated)
+            self.assertIn("scan(mode, start, rows, host)", generated)
+            self.assertIn("__real_ja2_save_scan(mode, start, rows, scan.host())", generated)
+            self.assertIn("!scan.matches(observed)", generated)
+
+
+class RegularScanCountsTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import runpy
+        cls.entry = staticmethod(runpy.run_path(str(Path(__file__).with_name("playtest.py")))["parse_regular_calls"])
+
+    @staticmethod
+    def data(lists=4, exists=1, status=0, boot=1, menu=0):
+        def line(name, actions):
+            return f"{name} {sum(actions)} 0 " + " ".join(map(str, actions))
+        return "\n".join((
+            f"ja2_save_scan {lists+exists} {status} {lists} {exists}",
+            line("ja2_platform_boot", [0, 0, 0, 0, boot, 0, 0]),
+            line("ja2_platform_menu_frame", [0]*8 + [menu] + [0]*7)))
+
+    def evaluate(self, data, events):
+        return self.entry(data, {"ja2_save_scan", "ja2_platform_boot", "ja2_platform_menu_frame"},
+                          [{"name": name} for name in events])
+
+    def test_supported_regular_traces(self):
+        for events, count in [(["quick_load", "quick_load", "load_screen"], 4),
+                              (["load_screen", "save_page", "save_page"], 4),
+                              (["quick_load"], 2)]:
+            with self.subTest(events=events):
+                self.assertEqual(self.evaluate(self.data(count), events)["ja2_save_scan"]["liste"], count)
+        self.evaluate(self.data(4, boot=0, menu=1), ["load_screen", "save_page", "save_page"])
+
+    def test_actual_launch_rejects_missing_scan_before_downstream_checks(self):
+        import json
+        import runpy
+        from contextlib import ExitStack
+        module = runpy.run_path(str(Path(__file__).with_name("playtest.py")))
+        launch = module["launch"]
+        globals_ = launch.__globals__
+        class Args:
+            rust_calls = True
+            loading_stretch = None
+            def __getattr__(self, name):
+                return False
+        class ReachedNextCheck(Exception):
+            pass
+        for healthy in (True, False):
+            with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
+                root = Path(folder)
+                trace = dict(events=[{"name": n} for n in ("quick_load", "quick_load", "load_screen")],
+                             fades=[], spielstart=[[0]], videoplayer=[], bink_ablauf=[],
+                             rust_calls=self.data() if healthy else self.data(0, 0))
+                runner = Mock(side_effect=lambda *a, **k: (root / "synthetic.json").write_text(json.dumps(trace)))
+                runner.path, runner.args, runner.info = root, Args(), {}
+                runner.loading_data, runner.playlist_data, runner.xml_tables = {}, b"", b""
+                runner.progress_data = {}
+                for key, method, result in [("playlist", "verify", (b"", [])), ("loading", "verify", {}),
+                        ("xml_post", "verify", {}), ("intro", "verify", {}), ("player", "verify", {}),
+                        ("bink", "verify", {}), ("bink", "verify_audio", None), ("smkplay", "verify", {}),
+                        ("menu", "verify", []), ("menu", "stable", {}), ("menu", "verify_widgets", {}),
+                        ("progress", "verify", ([], {}))]:
+                    stack.enter_context(patch.object(globals_[key], method, return_value=result))
+                stack.enter_context(patch.dict(globals_, {
+                    "ledger_options": lambda args: [], "fade_sequence": lambda *a, **k: [],
+                    "all_adapters": lambda profiles: {"synthetic": {"ja2_save_scan", "ja2_platform_boot", "ja2_platform_menu_frame"}},
+                    "check_audio_rows": Mock(side_effect=ReachedNextCheck)}))
+                if healthy:
+                    with self.assertRaises(ReachedNextCheck):
+                        launch(runner, {"rust": []}, "rust", "synthetic", [])
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "Spielstandsuchen"):
+                        launch(runner, {"rust": []}, "rust", "synthetic", [])
+                runner.assert_called_once()  # Nur Testdouble: kein Prozess oder Spiel gestartet.
+
+    def test_missing_extra_swapped_zero_and_bad_callback(self):
+        events = ["quick_load", "quick_load", "load_screen"]
+        for lists, exists, status in [(3,1,0),(5,1,0),(4,0,0),(4,2,0),(1,4,0),(0,0,0),(4,1,1)]:
+            with self.subTest(lists=lists, exists=exists, status=status), self.assertRaises(RuntimeError):
+                self.evaluate(self.data(lists, exists, status), events)
+        with self.assertRaises(RuntimeError):
+            self.evaluate(self.data(4, boot=0), events)
+        with self.assertRaises(RuntimeError):
+            self.evaluate(self.data().replace("ja2_save_scan 5 0", "ja2_save_scan 5"), events)
+        with self.assertRaises(RuntimeError):
+            self.evaluate("\n".join(self.data().splitlines()[1:]), events)
+        self.evaluate(self.data(), events)
+
+
+
+class LatePoolObserverTests(unittest.TestCase):
+    def test_late_host_is_forwarded_and_checked(self):
+        with tempfile.TemporaryDirectory() as folder:
+            header=Path(folder)/"ja2_save.h"
+            header.write_text("uint32_t ja2_save_late_pool(struct Ja2LatePoolHost host);\n")
+            generated=calls.source([header],{"ja2_save_late_pool"},subset=True)
+            self.assertIn('#include "late_pool_calls.h"',generated)
+            self.assertIn('__real_ja2_save_late_pool(late_pool.host())',generated)
+            self.assertIn('!late_pool.valid(observed)',generated)
+
+
+class HeldPoolObserverTests(unittest.TestCase):
+    def test_held_host_is_forwarded_and_checked(self):
+        with tempfile.TemporaryDirectory() as folder:
+            header=Path(folder)/"ja2_save.h"
+            header.write_text("uint32_t ja2_save_held_pool(bool selected, uint32_t version, bool empty, struct Ja2HeldPoolHost host);\n")
+            generated=calls.source([header],{"ja2_save_held_pool"},subset=True)
+            self.assertIn('#include "held_pool_calls.h"',generated)
+            self.assertIn('__real_ja2_save_held_pool(selected, version, empty, held_pool.host())',generated)
+            self.assertIn('!held_pool.valid(observed)',generated)
+
+
+
+
+class LaunchReportTests(unittest.TestCase):
+    def test_save_and_cold_load_have_distinct_counter_reports(self):
+        import ast
+        from parity_cache import require
+
+        # Run the actual legacy checks and counter registration in the same scope,
+        # without requiring a game profile or fixtures for unrelated subsystems.
+        path = Path(__file__).with_name("playtest.py")
+        launch = next(node for node in ast.parse(path.read_text()).body
+                      if isinstance(node, ast.FunctionDef) and node.name == "launch")
+        legacy = ("ja2_save_strategic_ai_span_187", "ja2_save_strategic_ai_prefix_recheck_187")
+        loop = next(node for node in ast.walk(launch) if isinstance(node, ast.For)
+                    and isinstance(node.iter, ast.Tuple) and ast.literal_eval(node.iter) == legacy)
+        block = next(node.body for node in launch.body if isinstance(node, ast.If)
+                     and any(isinstance(stmt, ast.Assign) and ast.unparse(stmt.targets[0]) == "by_run"
+                             for stmt in node.body))
+        start = next(i for i, stmt in enumerate(block)
+                     if isinstance(stmt, ast.Assign) and ast.unparse(stmt.targets[0]) == "by_run")
+        code = compile(ast.Module([loop, *block[start:start + 3]], []), str(path), "exec")
+        run = SimpleNamespace(info={})
+
+        def register(name, visits):
+            counts = {symbol: {"aufrufe": 0} for symbol in legacy}
+            counts["ja2_save_soldier_slot_checked"] = {"aufrufe": visits}
+            exec(code, dict(name=name, counts=counts, run=run, require=require))
+            return counts
+
+        regular = register("01-rust-ohne", 3852)
+        cold = register("kalt-cpp-rust", 1284)
+        with self.assertRaisesRegex(RuntimeError, "Doppelter Zählerbericht für kalt-cpp-rust"):
+            register("kalt-cpp-rust", 0)
+        self.assertEqual(run.info["rust_aufrufe"], {"01-rust-ohne": regular, "kalt-cpp-rust": cold})
+
+
+class SoldierPrefixVisitsTests(unittest.TestCase):
+    def test_actual_visits_and_count_faults(self):
+        import copy
+        names = ["ja2_save_soldier_checked_prefix_187", "ja2_save_soldier_keys",
+                 "ja2_save_soldier_target_187_checked", "ja2_save_soldier_body_187",
+                 "ja2_save_soldier_target_187",
+                 "ja2_save_soldier_body_prefix_187", "ja2_save_soldier_span_187",
+                 "ja2_save_soldier_prefix_187"]
+        counts = {name: {"aufrufe": 0, "status_abweichend": 0} for name in names}
+        counts[names[0]].update(aufrufe=2, ziele=6, koerper=6)
+        counts[names[1]]["aufrufe"] = 6
+        counts[names[2]]["aufrufe"] = 6
+        calls.check_soldier_visits(counts, 2)
+        checked = copy.deepcopy(counts)
+        checked[names[1] + "_checked"] = checked[names[1]]
+        checked[names[1]] = {"aufrufe": 0, "status_abweichend": 0}
+        calls.check_soldier_visits(checked, 2)
+        checked[names[1] + "_checked"]["aufrufe"] -= 1
+        with self.assertRaises(RuntimeError):
+            calls.check_soldier_visits(checked, 2)
+        for name, field in [(names[0], "aufrufe"), (names[0], "ziele"),
+                            (names[0], "koerper"), (names[1], "aufrufe"),
+                            (names[2], "aufrufe"), (names[2], "status_abweichend"),
+                            (names[3], "aufrufe"), (names[4], "aufrufe")]:
+            bad = copy.deepcopy(counts)
+            bad[name][field] += 1
+            with self.assertRaises(RuntimeError):
+                calls.check_soldier_visits(bad, 2)
+
+
+
+class SaveCompatibilityCountsTests(unittest.TestCase):
+    def test_exact_zero_and_missing_or_unexpected_counter(self):
+        from playtest import calls
+        names = {"ja2_save_strategic_ai_prefix_checked_187", "ja2_save_strategic_ai_prefix_recheck_187", "ja2_save_strategic_ai_span_187"}
+        data = "\n".join(n + " 0 0" for n in sorted(names))
+        self.assertEqual(set(calls.parse(data, names)), names)
+        for name in ("ja2_save_strategic_ai_span_187", "ja2_save_strategic_ai_prefix_recheck_187"):
+            with self.assertRaises(RuntimeError):
+                calls.parse(data.replace(name + " 0 0", name + " 1 0"), names)
+            with self.assertRaises(RuntimeError):
+                calls.parse("\n".join(n + " 0 0" for n in names - {name}), names)
+        with self.assertRaises(RuntimeError):
+            calls.parse(data, names - {"ja2_save_strategic_ai_span_187"})
+
+class RebelPrefixCountsTests(unittest.TestCase):
+    def test_old_abi_is_only_for_faults(self):
+        for new, old in [("ja2_save_rebel_prefix_checked_187", "ja2_save_rebel_span_187"),
+                         ("ja2_save_rebel_events_prefix_checked_187", "ja2_save_rebel_events_187")]:
+            names = {new, old}
+            self.assertEqual(len(calls.parse(new + " 1 0\n" + old + " 0 0", names)), 2)
+            self.assertEqual(calls.parse(new + " 1 1\n" + old + " 0 0", names)[new]["status_abweichend"], 1)
+            for data in [new + " 1 0\n" + old + " 1 0", new + " 1 0"]:
+                with self.assertRaises(RuntimeError):
+                    calls.parse(data, names)
+
+
+class ReaderCompatibilityCountsTests(unittest.TestCase):
+    def test_pool_steps(self):
+        plan = "ja2_save_pool_step"
+        for n, selected in ((2, 0), (6, 1), (8, 2)):
+            counts = {plan: {"aufrufe": n, "starts": 2, "auswahl": selected, "status_abweichend": 0},
+                      plan + "_confirm": {"aufrufe": n, "status_abweichend": 0},
+                      "ja2_save_pool_capture": {"aufrufe": selected, "status_abweichend": 0}}
+            self.assertEqual(calls.check_pool_steps(counts, 2), {k for k, v in counts.items() if v["aufrufe"]})
+            for name, row in counts.items():
+                with self.assertRaises(RuntimeError):
+                    calls.check_pool_steps({k: v for k, v in counts.items() if k != name}, 2)
+                for field in row:
+                    with self.assertRaises(RuntimeError):
+                        calls.check_pool_steps({**counts, name: {**row, field: row[field] + 1}}, 2)
+
+    def test_entry_visits(self):
+        for sectors, axes in ((3, 0), (0, 3), (0, 9), (1, 4), (4, 0), (1, 1), (2, 4)):
+            counts = {plan + suffix: {"aufrufe": n, "status_abweichend": 0}
+                      for plan, n in zip(calls.ENTRY_INPUTS, (3, 3, sectors, axes))
+                      for suffix in ("", "_confirm")}
+            if not 3 - sectors <= axes <= 3 * (3 - sectors):
+                with self.assertRaises(RuntimeError):
+                    calls.check_entry_visits(counts, 3)
+                continue
+            self.assertEqual(calls.check_entry_visits(counts, 3), {k for k, v in counts.items() if v["aufrufe"]})
+            for name, row in counts.items():
+                with self.assertRaises(RuntimeError):
+                    calls.check_entry_visits({k: v for k, v in counts.items() if k != name}, 3)
+                for field in row:
+                    with self.assertRaises(RuntimeError):
+                        calls.check_entry_visits({**counts, name: {**row, field: row[field] + 1}}, 3)
+
+    def test_reinforce_visits(self):
+        check = calls.check_reinforce_visits
+        for loads in (1, 3):
+            for draws in (0, 2 * loads):
+                values = (loads, 2 * loads, draws, 42 * loads, 42 * loads)
+                counts = {plan + suffix: {"aufrufe": n, "status_abweichend": 0}
+                          for plan, n in zip(calls.REINFORCE_INPUTS, values)
+                          for suffix in ("", "_confirm")}
+                self.assertEqual(check(counts, loads), {k for k, row in counts.items() if row["aufrufe"]})
+                retry = {k: {**v, "aufrufe": 2 * loads + 2} if "inventory_load" in k else v
+                         for k, v in counts.items()}
+                check(retry, loads, rejected=1)
+                with self.assertRaises(RuntimeError):
+                    check(retry, loads)
+                old = {k: counts[k] for k in calls.REINFORCE_INPUTS}
+                check(old, loads, legacy=True)
+                with self.assertRaises(RuntimeError):
+                    check(old, loads)
+                for name, row in counts.items():
+                    with self.assertRaises(RuntimeError):
+                        check({k: v for k, v in counts.items() if k != name}, loads)
+                    for field in row:
+                        with self.assertRaises(RuntimeError):
+                            check({**counts, name: {**row, field: row[field] + 1}}, loads)
+
+    def test_resume_visits(self):
+        plan = "ja2_save_resume_plan"
+        for expected in (3, 4, 9, 12):
+            counts = {name: {"aufrufe": expected, "status_abweichend": 0}
+                      for name in (plan, plan + "_confirm")}
+            check = calls.check_resume_visits
+            self.assertEqual(check(counts, expected), set(counts))
+            self.assertEqual(check({plan: counts[plan]}, expected, legacy=True), {plan})
+            for name, row in counts.items():
+                with self.assertRaisesRegex(RuntimeError, name):
+                    check({k: v for k, v in counts.items() if k != name}, expected)
+                for field in row:
+                    with self.assertRaisesRegex(RuntimeError, name):
+                        check({**counts, name: {**row, field: row[field] + 1}}, expected)
+
+    def test_pilot_visits(self):
+        check = calls.check_pilot_visits
+        for attempts in (1, 3):
+            counts = {name + suffix: {"aufrufe": 0 if name.endswith("location") else attempts,
+                                      "status_abweichend": 0}
+                      for name in calls.PILOT_INPUTS for suffix in ("", "_confirm")}
+            active = {k for k, v in counts.items() if v["aufrufe"]}
+            self.assertEqual(check(counts, attempts), active)
+            old = {k: v for k, v in counts.items() if not k.endswith("_confirm")}
+            self.assertEqual(check(old, attempts, legacy=True), active.intersection(old))
+            for key, row in counts.items():
+                with self.assertRaisesRegex(RuntimeError, key):
+                    check({k: v for k, v in counts.items() if k != key}, attempts)
+                for field in row:
+                    with self.assertRaisesRegex(RuntimeError, key):
+                        check({**counts, key: {**row, field: row[field] + 1}}, attempts)
+
+    def test_world_visits(self):
+        check = calls.check_world_visits
+        for attempts in (1, 3):
+            counts = {name + suffix: {"aufrufe": attempts,
+                                      "status_abweichend": 0}
+                      for name in calls.WORLD_INPUTS for suffix in ("", "_confirm")}
+            active = {k for k, v in counts.items() if v["aufrufe"]}
+            self.assertEqual(check(counts, attempts), active)
+            old = {k: v for k, v in counts.items() if not k.endswith("_confirm")}
+            self.assertEqual(check(old, attempts, legacy=True), active.intersection(old))
+            for key, row in counts.items():
+                with self.assertRaisesRegex(RuntimeError, key):
+                    check({k: v for k, v in counts.items() if k != key}, attempts)
+                for field in row:
+                    with self.assertRaisesRegex(RuntimeError, key):
+                        check({**counts, key: {**row, field: row[field] + 1}}, attempts)
+
+    def test_postload_visits(self):
+        check = calls.check_postload_visits
+        for attempts in (1, 3):
+            counts = {name + suffix: {"aufrufe": 0 if name.endswith("index") else attempts,
+                                      "status_abweichend": 0}
+                      for name in calls.POSTLOAD_INPUTS for suffix in ("", "_confirm")}
+            active = {k for k, v in counts.items() if v["aufrufe"]}
+            self.assertEqual(check(counts, attempts), active)
+            old = {k: v for k, v in counts.items() if not k.endswith("_confirm")}
+            self.assertEqual(check(old, attempts, legacy=True), active.intersection(old))
+            for key, row in counts.items():
+                with self.assertRaisesRegex(RuntimeError, key):
+                    check({k: v for k, v in counts.items() if k != key}, attempts)
+                for field in row:
+                    with self.assertRaisesRegex(RuntimeError, key):
+                        check({**counts, key: {**row, field: row[field] + 1}}, attempts)
+
+    def test_final_visits(self):
+        check = calls.check_final_visits
+        name = "ja2_save_final_action"
+        for attempts in (1, 3):
+            counts = {name + suffix: {"aufrufe": 3 * attempts, "status_abweichend": 0}
+                      for suffix in ("", "_confirm")}
+            self.assertEqual(set(check(counts, attempts)), set(counts))
+            self.assertEqual(check({name: counts[name]}, attempts, legacy=True), (name,))
+            for key, row in counts.items():
+                with self.assertRaisesRegex(RuntimeError, key):
+                    check({k: v for k, v in counts.items() if k != key}, attempts)
+                for field in row:
+                    with self.assertRaisesRegex(RuntimeError, key):
+                        check({**counts, key: {**row, field: row[field] + 1}}, attempts)
+
+    def test_campaign_visits(self):
+        check = calls.check_campaign_visits
+        name = "ja2_save_campaign_block"
+        for attempts in (1, 3):
+            counts = {name + suffix: {"aufrufe": 11 * attempts, "status_abweichend": 0}
+                      for suffix in ("", "_confirm")}
+            self.assertEqual(set(check(counts, attempts)), set(counts))
+            self.assertEqual(check({name: counts[name]}, attempts, legacy=True), (name,))
+            for key, row in counts.items():
+                with self.assertRaisesRegex(RuntimeError, key):
+                    check({k: v for k, v in counts.items() if k != key}, attempts)
+                for field in row:
+                    with self.assertRaisesRegex(RuntimeError, key):
+                        check({**counts, key: {**row, field: row[field] + 1}}, attempts)
+
+    def test_transfer_visits(self):
+        check = calls.check_transfer_visits
+        name = "ja2_save_file_next"
+        for attempts in (1, 3):
+            counts = {name + suffix: {"aufrufe": 5 * attempts, "status_abweichend": 0}
+                      for suffix in ("", "_confirm")}
+            self.assertEqual(set(check(counts, attempts)), set(counts))
+            self.assertEqual(check({name: counts[name]}, attempts, legacy=True), (name,))
+            for key, row in counts.items():
+                with self.assertRaisesRegex(RuntimeError, key):
+                    check({k: v for k, v in counts.items() if k != key}, attempts)
+                for field in row:
+                    with self.assertRaisesRegex(RuntimeError, key):
+                        check({**counts, key: {**row, field: row[field] + 1}}, attempts)
+
+    def test_mine_visits(self):
+        check = calls.check_mine_visits
+        name = "ja2_save_mine_records"
+        for attempts in (1, 3):
+            counts = {name + suffix: {"aufrufe": 3 * attempts, "status_abweichend": 0}
+                      for suffix in ("", "_confirm")}
+            self.assertEqual(set(check(counts, attempts)), set(counts))
+            self.assertEqual(check({name: counts[name]}, attempts, legacy=True), (name,))
+            for key, row in counts.items():
+                with self.assertRaisesRegex(RuntimeError, key):
+                    check({k: v for k, v in counts.items() if k != key}, attempts)
+                for field in row:
+                    with self.assertRaisesRegex(RuntimeError, key):
+                        check({**counts, key: {**row, field: row[field] + 1}}, attempts)
+
+    def test_section_visits(self):
+        check = calls.check_section_visits
+        name = "ja2_save_section_action"
+        for attempts in (1, 3):
+            counts = {name + suffix: {"aufrufe": 18 * attempts, "status_abweichend": 0}
+                      for suffix in ("", "_confirm")}
+            self.assertEqual(set(check(counts, attempts)), set(counts))
+            self.assertEqual(check({name: counts[name]}, attempts, legacy=True), (name,))
+            for key, row in counts.items():
+                with self.assertRaisesRegex(RuntimeError, key):
+                    check({k: v for k, v in counts.items() if k != key}, attempts)
+                for field in row:
+                    with self.assertRaisesRegex(RuntimeError, key):
+                        check({**counts, key: {**row, field: row[field] + 1}}, attempts)
+
+    def test_schedule_visits(self):
+        check = calls.check_schedule_visits
+        for attempts in (1, 3):
+            old = {"ja2_save_schedule_" + op: {"aufrufe": attempts, "status_abweichend": 0}
+                   for op in ("load", "publication")}
+            self.assertEqual(set(check(old, attempts, legacy=True)), set(old))
+            with self.assertRaises(RuntimeError):
+                check(old, attempts)
+            counts = {**old, **{name + "_confirm": row for name, row in old.items()}}
+            retry = "ja2_save_schedule_load_retry"
+            counts[retry] = {"aufrufe": 0, "status_abweichend": 0}
+            self.assertEqual(set(check(counts, attempts)), set(counts) - {retry})
+            for key, row in counts.items():
+                with self.assertRaisesRegex(RuntimeError, key):
+                    check({k: v for k, v in counts.items() if k != key}, attempts)
+                for field in row:
+                    with self.assertRaisesRegex(RuntimeError, key):
+                        check({**counts, key: {**row, field: row[field] + 1}}, attempts)
+
+    def test_sector_file_visits(self):
+        name = "ja2_save_sector_file"
+        check = calls.check_sector_file_visits
+        for attempts, cold, minimum in ((1, True, 256), (3, False, 1536)):
+            for n in (minimum, minimum + 1):
+                counts = {name + suffix: {"aufrufe": n, "status_abweichend": 0}
+                          for suffix in ("", "_confirm")}
+                self.assertEqual(set(check(counts, attempts, cold=cold)), set(counts))
+                self.assertEqual(check({name: counts[name]}, attempts, cold=cold, legacy=True), (name,))
+                for key, row in counts.items():
+                    with self.assertRaisesRegex(RuntimeError, key):
+                        check({k: v for k, v in counts.items() if k != key}, attempts, cold=cold)
+                    for field in row:
+                        with self.assertRaisesRegex(RuntimeError, key):
+                            check({**counts, key: {**row, field: row[field] + 1}}, attempts, cold=cold)
+            with self.assertRaisesRegex(RuntimeError, name):
+                check({k: {**v, "aufrufe": minimum - 1} for k, v in counts.items()}, attempts, cold=cold)
+
+    def test_knowledge_visits(self):
+        name = "ja2_save_knowledge_bytes"
+        for attempts, cold, minimum in ((1, True, 11), (3, False, 66)):
+            for n in (minimum, minimum + 1):
+                counts = {name + suffix: {"aufrufe": n, "status_abweichend": 0}
+                          for suffix in ("", "_confirm")}
+                check = calls.check_knowledge_visits
+                self.assertEqual(set(check(counts, attempts, cold=cold)), set(counts))
+                old = {name: counts[name]}
+                self.assertEqual(check(old, attempts, cold=cold, legacy=True), (name,))
+                for key, row in counts.items():
+                    with self.assertRaisesRegex(RuntimeError, key):
+                        check({k: v for k, v in counts.items() if k != key}, attempts, cold=cold)
+                    for field in row:
+                        with self.assertRaisesRegex(RuntimeError, key):
+                            check({**counts, key: {**row, field: row[field] + 1}}, attempts, cold=cold)
+            with self.assertRaisesRegex(RuntimeError, name):
+                check({k: {**v, "aufrufe": minimum - 1} for k, v in counts.items()}, attempts, cold=cold)
+
+    def test_quote_visits(self):
+        names = ("ja2_save_npc_quotes", "ja2_save_npc_replacement")
+        for attempts in (1, 3):
+            counts = {name + suffix: {"aufrufe": attempts * 2, "status_abweichend": 0}
+                      for name in names for suffix in ("", "_confirm")}
+            self.assertEqual(set(calls.check_quote_visits(counts, attempts)), set(counts))
+            old = {key: counts[key] for key in names}
+            self.assertEqual(calls.check_quote_visits(old, attempts, legacy=True), names)
+            for key, row in counts.items():
+                with self.assertRaisesRegex(RuntimeError, key):
+                    calls.check_quote_visits({k: v for k, v in counts.items() if k != key}, attempts)
+                for field in row:
+                    with self.assertRaisesRegex(RuntimeError, key):
+                        calls.check_quote_visits({**counts, key: {**row, field: row[field] + 1}}, attempts)
+
+    def test_table_visits(self):
+        name = "ja2_save_table_layout"
+        for attempts in (1, 3):
+            counts = {name + suffix: {"aufrufe": attempts * 3, "status_abweichend": 0}
+                      for suffix in ("", "_confirm")}
+            self.assertEqual(set(calls.check_table_visits(counts, attempts)), set(counts))
+            self.assertEqual(calls.check_table_visits({name: counts[name]}, attempts, legacy=True), (name,))
+            for key, row in counts.items():
+                with self.assertRaisesRegex(RuntimeError, key):
+                    calls.check_table_visits({k: v for k, v in counts.items() if k != key}, attempts)
+                for field in row:
+                    with self.assertRaisesRegex(RuntimeError, key):
+                        calls.check_table_visits({**counts, key: {**row, field: row[field] + 1}}, attempts)
+
+    def test_dealer_visits(self):
+        names = ("ja2_save_dealer_status_count", "ja2_save_dealer_item")
+        for attempts, stock in ((1, 654), (3, 1854), (3, 1932)):
+            counts = {name + suffix: {"aufrufe": attempts if name == names[0] else stock, "status_abweichend": 0}
+                      for name in names for suffix in ("", "_confirm")}
+            self.assertEqual(set(calls.check_dealer_visits(counts, attempts)), set(counts))
+            old = {name: counts[name] for name in names}
+            self.assertEqual(calls.check_dealer_visits(old, attempts, legacy=True), names)
+            for key, row in counts.items():
+                with self.assertRaisesRegex(RuntimeError, key):
+                    calls.check_dealer_visits({k: v for k, v in counts.items() if k != key}, attempts)
+                for field in row:
+                    with self.assertRaisesRegex(RuntimeError, key):
+                        calls.check_dealer_visits({**counts, key: {**row, field: row[field] + 1}}, attempts)
+            for key in (names[1], names[1] + "_confirm"):
+                counts[key]["aufrufe"] = 0
+            with self.assertRaisesRegex(RuntimeError, names[1]):
+                calls.check_dealer_visits(counts, attempts)
+
+    def test_general_visits(self):
+        names = ("ja2_save_general_layout", "ja2_save_general_restore")
+        for attempts in (1, 3):
+            counts = {name + suffix: {"aufrufe": attempts, "status_abweichend": 0}
+                      for name in names for suffix in ("", "_confirm")}
+            self.assertEqual(set(calls.check_general_visits(counts, attempts)), set(counts))
+            old = {name: counts[name] for name in names}
+            self.assertEqual(calls.check_general_visits(old, attempts, legacy=True), names)
+            for key, row in counts.items():
+                with self.assertRaisesRegex(RuntimeError, key):
+                    calls.check_general_visits({k: v for k, v in counts.items() if k != key}, attempts)
+                for field in row:
+                    with self.assertRaisesRegex(RuntimeError, key):
+                        calls.check_general_visits({**counts, key: {**row, field: row[field] + 1}}, attempts)
+
+    def test_team_visits(self):
+        name = "ja2_save_tactical_teams"
+        for loads, rejected in ((3, 0), (1, 0), (1, 1)):
+            counts = {key: {"aufrufe": 2 * loads + rejected, "status_abweichend": 0}
+                      for key in (name, name + "_confirm")}
+            self.assertEqual(set(calls.check_team_visits(counts, loads, rejected)), set(counts))
+            self.assertEqual(calls.check_team_visits({name: counts[name]}, loads, rejected, legacy=True), (name,))
+            for key, row in counts.items():
+                with self.assertRaisesRegex(RuntimeError, key):
+                    calls.check_team_visits({k: v for k, v in counts.items() if k != key}, loads, rejected)
+                for field in row:
+                    with self.assertRaisesRegex(RuntimeError, key):
+                        calls.check_team_visits({**counts, key: {**row, field: row[field] + 1}}, loads, rejected)
+
+    def test_option_visits_with_old_and_checked_reports(self):
+        names = ("ja2_save_option_source", "ja2_save_load_preflight", "ja2_save_load_failure_message")
+        for suffixes in (("",), ("", "_checked", "_confirm")):
+            for messages in (0, 1):
+                counts = {name + suffix: {"aufrufe": 0 if len(suffixes) > 1 and not suffix else visits,
+                                          "status_abweichend": 0}
+                          for name, visits in zip(names, (3, 3, messages)) for suffix in suffixes}
+                self.assertEqual(calls.check_option_visits(counts, 3, messages),
+                                 {key for key, row in counts.items() if row["aufrufe"]})
+                for key, row in counts.items():
+                    for field in row:
+                        bad = {**counts, key: {**row, field: row[field] + 1}}
+                        with self.assertRaisesRegex(RuntimeError, key):
+                            calls.check_option_visits(bad, 3, messages)
+                    with self.assertRaisesRegex(RuntimeError, key):
+                        calls.check_option_visits({k: v for k, v in counts.items() if k != key}, 3, messages)
+
+    def test_prefix_visits_with_old_and_checked_reports(self):
+        for suffixes in (("",), ("_checked", "_confirm")):
+            counts = {old + suffix: {"aufrufe": 3, "status_abweichend": 0}
+                      for old in ("ja2_save_fixed_span", "ja2_save_event_span") for suffix in suffixes}
+            self.assertEqual(set(calls.check_prefix_visits(counts, 3)), set(counts))
+            for name in counts:
+                for visits, errors in ((2, 0), (4, 0), (3, 1)):
+                    bad = {**counts, name: {"aufrufe": visits, "status_abweichend": errors}}
+                    with self.assertRaisesRegex(RuntimeError, name):
+                        calls.check_prefix_visits(bad, 3)
+                missing = counts.copy()
+                del missing[name]
+                with self.assertRaisesRegex(RuntimeError, name):
+                    calls.check_prefix_visits(missing, 3)
+
+    def test_laptop_visits_with_old_and_checked_reports(self):
+        old = "ja2_save_laptop_span"
+        for name in (old, old + "_checked"):
+            counts = {old: {"aufrufe": 0, "status_abweichend": 0}}
+            counts[name] = {"aufrufe": 3, "status_abweichend": 0}
+            self.assertEqual(calls.check_laptop_visits(counts, 3), name)
+            for visits, errors in ((2, 0), (4, 0), (3, 1)):
+                counts[name] = {"aufrufe": visits, "status_abweichend": errors}
+                with self.assertRaises(RuntimeError):
+                    calls.check_laptop_visits(counts, 3)
+
+    def test_embedded_visits_with_old_and_checked_reports(self):
+        for suffix in ("", "_checked"):
+            counts = {"ja2_save_" + name + suffix: {"aufrufe": visits, "status_abweichend": 0}
+                      for name, visits in (("embedded_step", 8), ("restore_next", 16))}
+            self.assertEqual(set(calls.check_embedded_visits(counts, 2)), set(counts))
+            for name in counts:
+                for field, change in (("aufrufe", -1), ("status_abweichend", 1)):
+                    bad = {**counts, name: {**counts[name], field: counts[name][field] + change}}
+                    with self.assertRaisesRegex(RuntimeError, name):
+                        calls.check_embedded_visits(bad, 2)
+        counts["ja2_save_embedded_step"] = counts.pop("ja2_save_embedded_step_checked")
+        with self.assertRaisesRegex(RuntimeError, "embedded_step_checked"):
+            calls.check_embedded_visits(counts, 2)
+
+    def test_profile_visits_with_old_and_checked_reports(self):
+        for suffix in ("", "_checked"):
+            counts = {"ja2_save_profile_" + name: {"aufrufe": visits, "status_abweichend": 0}
+                      for name, visits in (("count" + suffix, 2), ("action" + suffix, 510), ("items", 510))}
+            self.assertEqual(set(calls.check_profile_visits(counts, 2)), set(counts))
+            for name in counts:
+                for field in counts[name]:
+                    bad = {**counts, name: {**counts[name], field: counts[name][field] + 1}}
+                    with self.assertRaisesRegex(RuntimeError, name):
+                        calls.check_profile_visits(bad, 2)
+        counts["ja2_save_profile_count"] = counts.pop("ja2_save_profile_count_checked")
+        with self.assertRaisesRegex(RuntimeError, "count_checked"):
+            calls.check_profile_visits(counts, 2)
+
+
+    def test_explicit_legacy_zero_and_controls(self):
+        for old in ("ja2_save_garrison_count", "ja2_save_garrison_links",
+                    "ja2_save_order_bytes", "ja2_save_renewal_count", "ja2_save_soldier_target_187",
+                    "ja2_save_soldier_slot", "ja2_save_soldier_keys",
+                    "ja2_save_profile_count", "ja2_save_profile_action",
+                    "ja2_save_option_source", "ja2_save_load_preflight", "ja2_save_load_failure_message",
+                    "ja2_save_fixed_span", "ja2_save_event_span",
+                    "ja2_save_laptop_span", "ja2_save_embedded_step", "ja2_save_restore_next",
+                    "ja2_save_profile_prefix", "ja2_save_profile_span"):
+            new = old + "_checked"
+            names = {old, new}
+            self.assertEqual(len(calls.parse(new + " 1 0\n" + old + " 0 0", names)), 2)
+            for data in (new + " 1 0", new + " 1 0\n" + old + " 1 0",
+                         new + " 1 0\n" + old + " 0 1"):
+                with self.assertRaises(RuntimeError):
+                    calls.parse(data, names)
+
+
 if __name__ == "__main__":
     unittest.main()

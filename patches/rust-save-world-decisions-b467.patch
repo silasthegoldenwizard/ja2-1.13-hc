@@ -1,0 +1,331 @@
+--- a/Ja2/SaveWorldRestore.inc
++++ b/Ja2/SaveWorldRestore.inc
+@@ -1,21 +1,48 @@
+ // A sector error opens the exit dialog and deliberately returns TRUE from
+ // LoadSavedGame. Never restore the old version or run final checks in that case.
++#ifdef P710_RUST_SAVE
++static_assert(std::is_same_v<decltype(&ja2_save_restore_sector), UINT8 (*)(UINT32, UINT8)>);
++static_assert(std::is_same_v<decltype(&ja2_save_restore_sector_confirm), UINT8 (*)(UINT32, UINT8, UINT8)>);
++static_assert(std::is_same_v<decltype(&ja2_save_restore_light), UINT8 (*)(INT8)>);
++static_assert(std::is_same_v<decltype(&ja2_save_restore_light_confirm), UINT8 (*)(INT8, UINT8)>);
++static_assert(std::is_same_v<decltype(&ja2_save_end_load), UINT32 (*)(UINT32)>);
++static_assert(std::is_same_v<decltype(&ja2_save_end_load_confirm), UINT8 (*)(UINT32, UINT32)>);
++static_assert(std::is_same_v<decltype(&ja2_save_restore_lock), UINT8 (*)(UINT8)>);
++static_assert(std::is_same_v<decltype(&ja2_save_restore_lock_confirm), UINT8 (*)(UINT8, UINT8)>);
++static_assert(std::is_same_v<decltype(&ja2_save_restore_visibility), UINT32 (*)(UINT32)>);
++static_assert(std::is_same_v<decltype(&ja2_save_restore_visibility_confirm), UINT8 (*)(UINT32, UINT32)>);
++static_assert(std::is_same_v<decltype(&ja2_save_pending_teams), UINT8 (*)(UINT32)>);
++static_assert(std::is_same_v<decltype(&ja2_save_pending_teams_confirm), UINT8 (*)(UINT32, UINT8)>);
++
++// Retry only the pure decision, using the same snapshot for both calls.
++template<typename Result, typename Plan, typename Confirm, typename... Inputs>
++static bool ConfirmWorld(Result& value, Plan plan, Confirm confirm, Inputs... inputs)
++{
++	for (unsigned attempt = 0; attempt < 2; ++attempt)
++	{
++		value = plan(inputs...);
++		if (confirm(inputs..., value) == 1) return true;
++	}
++	return false;
++}
++
++enum class WorldRestore { Continue, ExitDialog, Rejected };
++static WorldRestore RestoreLoadedWorld(BOOLEAN worldLoaded, int slot)
++{
++#else
+ enum class WorldRestore { Continue, ExitDialog };
+ 
+ static WorldRestore RestoreLoadedWorld(BOOLEAN worldLoaded, int slot, UINT8& fallbacks)
+ {
+ 	fallbacks = 0;
+-#ifdef P710_RUST_SAVE
+-	auto select = [&](UINT8 bit, auto proposed, auto expected) {
+-		if (proposed == expected) return proposed;
+-		fallbacks |= bit;
+-		return static_cast<decltype(proposed)>(expected);
+-	};
+ #endif
+ 	const UINT32 version = guiCurrentSaveGameVersion;
++#ifdef P710_RUST_SAVE
++	UINT8 restore;
++	if (!ConfirmWorld(restore, ja2_save_restore_sector, ja2_save_restore_sector_confirm, version, worldLoaded))
++		return WorldRestore::Rejected;
++#else
+ 	bool restore = worldLoaded || version < 50;
+-#ifdef P710_RUST_SAVE
+-	restore = select(1, ja2_save_restore_sector(version, worldLoaded), restore);
+ #endif
+ 	if (restore)
+ 	{
+@@ -35,24 +62,33 @@
+ 	PostSchedules();
+ 	ReportLoadProgress(L"Final Checks...", 1);
+ 
++#ifdef P710_RUST_SAVE
++	UINT8 surface;
++	if (!ConfirmWorld(surface, ja2_save_restore_light, ja2_save_restore_light_confirm, gbWorldSectorZ))
++		return WorldRestore::Rejected;
++#else
+ 	bool surface = gbWorldSectorZ == 0;
+-#ifdef P710_RUST_SAVE
+-	surface = select(2, ja2_save_restore_light(gbWorldSectorZ), surface);
+ #endif
+ 	if (surface) LightSetBaseLevel(GetTimeOfDayAmbientLightLevel());
+ 
+ 	const UINT32 loading = gTacticalStatus.uiFlags;
++#ifdef P710_RUST_SAVE
++	UINT32 resumed;
++	if (!ConfirmWorld(resumed, ja2_save_end_load, ja2_save_end_load_confirm, loading))
++		return WorldRestore::Rejected;
++#else
+ 	UINT32 resumed = loading & ~LOADING_SAVED_GAME;
+-#ifdef P710_RUST_SAVE
+-	resumed = select(4, ja2_save_end_load(loading), resumed);
+ #endif
+ 	gTacticalStatus.uiFlags = resumed;
+ 	ReportLoadProgress(L"Final Checks...", 1);
+ 
+ 	const UINT8 attacks = gTacticalStatus.ubAttackBusyCount;
++#ifdef P710_RUST_SAVE
++	UINT8 busy;
++	if (!ConfirmWorld(busy, ja2_save_restore_lock, ja2_save_restore_lock_confirm, attacks))
++		return WorldRestore::Rejected;
++#else
+ 	bool busy = attacks > 1;
+-#ifdef P710_RUST_SAVE
+-	busy = select(8, ja2_save_restore_lock(attacks), busy);
+ #endif
+ 	if (busy) SetUIBusy(gusSelectedSoldier);
+ 	else UIHandleLUIEndLock(NULL);
+@@ -68,9 +104,12 @@
+ 	LoadCarPortraitValues();
+ 
+ 	const UINT32 flags = gTacticalStatus.uiFlags;
++#ifdef P710_RUST_SAVE
++	UINT32 visible;
++	if (!ConfirmWorld(visible, ja2_save_restore_visibility, ja2_save_restore_visibility_confirm, flags))
++		return WorldRestore::Rejected;
++#else
+ 	UINT32 visible = flags & ~(SHOW_ALL_MERCS | SHOW_ALL_ITEMS);
+-#ifdef P710_RUST_SAVE
+-	visible = select(16, ja2_save_restore_visibility(flags), visible);
+ #endif
+ 	gTacticalStatus.uiFlags = visible;
+ #ifdef JA2BETAVERSION
+@@ -78,9 +117,12 @@
+ #endif
+ 
+ 	const UINT32 current = gTacticalStatus.uiFlags;
++#ifdef P710_RUST_SAVE
++	UINT8 combat;
++	if (!ConfirmWorld(combat, ja2_save_pending_teams, ja2_save_pending_teams_confirm, current))
++		return WorldRestore::Rejected;
++#else
+ 	bool combat = (current & INCOMBAT) != 0;
+-#ifdef P710_RUST_SAVE
+-	combat = select(32, ja2_save_pending_teams(current), combat);
+ #endif
+ 	if (combat)
+ 	{
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -9683,8 +9683,14 @@
+ 	ApplyPostLoadRepairs();
+ #endif
+ 
++#ifdef P710_RUST_SAVE
++	const auto world = RestoreLoadedWorld(SaveGameHeader.fWorldLoaded, ubSavedGameID);
++	if (world == WorldRestore::Rejected) return FALSE;
++	if (world == WorldRestore::ExitDialog)
++#else
+ 	UINT8 worldFallbacks;
+ 	if (RestoreLoadedWorld(SaveGameHeader.fWorldLoaded, ubSavedGameID, worldFallbacks) == WorldRestore::ExitDialog)
++#endif
+ 		return TRUE;
+ 
+ 	ApplyPilotAndCampaignRepairs();
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -776,11 +776,17 @@
+   target_compile_definitions(p710_native_world_save_tests PRIVATE P710_RUST_SAVE)
+   target_link_options(p710_native_world_save_tests PRIVATE
+     "LINKER:--wrap=ja2_save_restore_sector"
++    "LINKER:--wrap=ja2_save_restore_sector_confirm"
+     "LINKER:--wrap=ja2_save_restore_light"
++    "LINKER:--wrap=ja2_save_restore_light_confirm"
+     "LINKER:--wrap=ja2_save_end_load"
++    "LINKER:--wrap=ja2_save_end_load_confirm"
+     "LINKER:--wrap=ja2_save_restore_lock"
++    "LINKER:--wrap=ja2_save_restore_lock_confirm"
+     "LINKER:--wrap=ja2_save_restore_visibility"
+-    "LINKER:--wrap=ja2_save_pending_teams")
++    "LINKER:--wrap=ja2_save_restore_visibility_confirm"
++    "LINKER:--wrap=ja2_save_pending_teams"
++    "LINKER:--wrap=ja2_save_pending_teams_confirm")
+   add_test(NAME save.world_dispatch COMMAND p710_native_world_save_tests --world-dispatch)
+ endif()
+ 
+--- a/tests/native-core/native_world_save_tests.cpp
++++ b/tests/native-core/native_world_save_tests.cpp
+@@ -5,6 +5,7 @@
+ #include <cstring>
+ #include <cwchar>
+ #include <vector>
++#include <type_traits>
+ namespace {
+ using Words=std::vector<UINT32>;
+ Words actions;
+@@ -63,16 +64,59 @@
+ #ifdef P710_RUST_SAVE
+ #include "ja2_save.h"
+ namespace {
+-unsigned plans,substitute;
+-UINT8 rejected;
++unsigned plans,substitute,persistent,confirmations;
++UINT32 proposed;
++bool retry;
+ template<class T> T propose(unsigned id,T value,UINT32 expected){
+-    check(id==++plans && value==expected,"Rust decision");
+-    if(!substitute)return value;
+-    rejected|=1u<<(id-1);
+-    if(substitute==1)return value^1u;
+-    if(substitute==2)return value^T(-1);
+-    return value^(sizeof(T)==1?128u:0x80000000u);
+-}
++    if(!retry)++plans;
++    check(id==plans && value==expected,"Rust decision");
++    if(substitute && (persistent ? persistent==id : !retry)){
++        if(substitute==1)value^=1u;
++        if(substitute==2)value^=T(-1);
++        if(substitute==3)value^=sizeof(T)==1?128u:0x80000000u;
++    }
++    proposed=value;
++    return value;
++}
++UINT8 confirm(unsigned id,UINT32 action,UINT8 valid){
++    check(id==plans && action==proposed,"confirmation order and value");
++    ++confirmations;
++    const bool fault=substitute && (persistent ? persistent==id : !retry);
++    check(valid==!(fault && substitute<=3),"confirmation result");
++    if(fault && substitute>=4)valid=substitute==4?0:255;
++    retry=valid!=1;
++    return valid;
++}
++}
++extern "C" UINT8 __real_ja2_save_restore_sector_confirm(UINT32, UINT8, UINT8);
++extern "C" UINT8 __wrap_ja2_save_restore_sector_confirm(UINT32 version, UINT8 world_loaded, UINT8 action){
++    check(version==guiCurrentSaveGameVersion && world_loaded==SaveGameHeader.fWorldLoaded,"restore_sector inputs");
++    return confirm(1,action,__real_ja2_save_restore_sector_confirm(version, world_loaded,action));
++}
++extern "C" UINT8 __real_ja2_save_restore_light_confirm(INT8, UINT8);
++extern "C" UINT8 __wrap_ja2_save_restore_light_confirm(INT8 level, UINT8 action){
++    check(level==gbWorldSectorZ,"restore_light inputs");
++    return confirm(2,action,__real_ja2_save_restore_light_confirm(level,action));
++}
++extern "C" UINT8 __real_ja2_save_end_load_confirm(UINT32, UINT32);
++extern "C" UINT8 __wrap_ja2_save_end_load_confirm(UINT32 flags, UINT32 action){
++    check(flags==gTacticalStatus.uiFlags,"end_load inputs");
++    return confirm(3,action,__real_ja2_save_end_load_confirm(flags,action));
++}
++extern "C" UINT8 __real_ja2_save_restore_lock_confirm(UINT8, UINT8);
++extern "C" UINT8 __wrap_ja2_save_restore_lock_confirm(UINT8 attack_count, UINT8 action){
++    check(attack_count==gTacticalStatus.ubAttackBusyCount,"restore_lock inputs");
++    return confirm(4,action,__real_ja2_save_restore_lock_confirm(attack_count,action));
++}
++extern "C" UINT8 __real_ja2_save_restore_visibility_confirm(UINT32, UINT32);
++extern "C" UINT8 __wrap_ja2_save_restore_visibility_confirm(UINT32 flags, UINT32 action){
++    check(flags==gTacticalStatus.uiFlags,"restore_visibility inputs");
++    return confirm(5,action,__real_ja2_save_restore_visibility_confirm(flags,action));
++}
++extern "C" UINT8 __real_ja2_save_pending_teams_confirm(UINT32, UINT8);
++extern "C" UINT8 __wrap_ja2_save_pending_teams_confirm(UINT32 flags, UINT8 action){
++    check(flags==gTacticalStatus.uiFlags,"pending_teams inputs");
++    return confirm(6,action,__real_ja2_save_pending_teams_confirm(flags,action));
+ }
+ extern "C" UINT8 __real_ja2_save_restore_sector(UINT32,UINT8);
+ extern "C" UINT8 __wrap_ja2_save_restore_sector(UINT32 v,UINT8 loaded){
+@@ -87,7 +131,7 @@
+ extern "C" UINT32 __real_ja2_save_end_load(UINT32);
+ extern "C" UINT32 __wrap_ja2_save_end_load(UINT32 flags){
+     check(reports==2 && flags==gTacticalStatus.uiFlags,"loading flag");
+-    return propose(3,__real_ja2_save_end_load(flags),flags&0xfeffffffu);
++    return propose(3,__real_ja2_save_end_load(flags),flags&~LOADING_SAVED_GAME);
+ }
+ extern "C" UINT8 __real_ja2_save_restore_lock(UINT8);
+ extern "C" UINT8 __wrap_ja2_save_restore_lock(UINT8 attacks){
+@@ -128,25 +172,39 @@
+ #endif
+ 
+ BOOLEAN isolated(int ubSavedGameID){
+-#ifdef P710_RUST_SAVE
+-    plans=rejected=0;
+-#endif
+-    UINT8 mask=255;
+     betaCalls=0;
+ #ifdef JA2BETAVERSION
+     const bool betaBuild=true;
++#else
++    const bool betaBuild=probeBeta;
++#endif
++#ifdef P710_RUST_SAVE
++    plans=confirmations=0;retry=false;
++    auto invoke=[&](auto restore){
++        const auto status=restore(SaveGameHeader.fWorldLoaded,ubSavedGameID);
++        check((status==decltype(status)::Rejected)==bool(persistent),"world rejection");
++        return status==decltype(status)::ExitDialog;
++    };
++#ifdef JA2BETAVERSION
++    const bool early=invoke(RestoreLoadedWorld);
++#else
++    const bool early=probeBeta?invoke(beta::RestoreLoadedWorld):invoke(RestoreLoadedWorld);
++#endif
++    if(persistent){
++        check(!early && plans==persistent && confirmations==plans+1,"bounded rejection");
++        check(betaCalls==unsigned(betaBuild && plans==6),"beta on rejection");
++        return FALSE;
++    }
++    check(plans==(early?1u:6u) && confirmations==plans*(substitute?2u:1u),"decision count");
++#else
++    UINT8 mask=255;
++#ifdef JA2BETAVERSION
+     const bool early=RestoreLoadedWorld(SaveGameHeader.fWorldLoaded,ubSavedGameID,mask)==WorldRestore::ExitDialog;
+ #else
+-    const bool betaBuild=probeBeta;
+     const bool early=probeBeta
+         ? beta::RestoreLoadedWorld(SaveGameHeader.fWorldLoaded,ubSavedGameID,mask)==beta::WorldRestore::ExitDialog
+         : RestoreLoadedWorld(SaveGameHeader.fWorldLoaded,ubSavedGameID,mask)==WorldRestore::ExitDialog;
+ #endif
+-
+-#ifdef P710_RUST_SAVE
+-    check(plans==(early?1u:6u),"plan count");
+-    check(mask==rejected,"selected adapter branches");
+-#else
+     check(!mask,"native selection");
+ #endif
+     check(reports==(early?0u:5u),"progress count");
+@@ -187,11 +245,23 @@
+ #ifdef P710_RUST_SAVE
+     if(argc==2 && !std::strcmp(argv[1],"--world-dispatch")){
+         matrix();const auto reference=trace;
+-        for(unsigned bad=1;bad<=3;bad++){
++        for(unsigned bad=1;bad<=5;bad++){
+             substitute=bad;matrix();check(trace==reference,"substitution trace");
+             substitute=0;matrix();check(trace==reference,"follow-up trace");
+         }
+-        std::puts("PASS: world substitutions and clean follow-ups");
++        probeBeta=true;
++        auto sample=[](){run(49,255,0,2,2,0x81000050u);};
++        sample();const auto complete=actions;
++        constexpr unsigned lengths[]={0,6,8,9,17,17};
++        for(unsigned stage=1;stage<=6;++stage)for(unsigned bad=1;bad<=5;++bad){
++            persistent=stage;substitute=bad;sample();
++            check(actions==Words(complete.begin(),complete.begin()+10*lengths[stage-1]),"callback prefix");
++            check(guiCurrentSaveGameVersion==49 && gTacticalStatus.ubAttackBusyCount==2 &&
++                  !gfPendingNonPlayerTeam[1] && gfPendingNonPlayerTeam[3],"no pending changes");
++            check(gTacticalStatus.uiFlags==(stage<=3?0x81000050u:stage<=5?0x80000050u:0x80040000u),"confirmed flags");
++            persistent=substitute=0;sample();check(actions==complete,"clean beta follow-up");
++        }
++        std::puts("PASS: world confirmations, persistent rejection and clean follow-ups");
+         return 0;
+     }
+ #endif

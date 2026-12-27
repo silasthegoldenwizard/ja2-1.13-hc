@@ -79,6 +79,11 @@ pub extern "C" fn ja2_save_sector_file(flags: u32, first: u32) -> u32 {
     sector::next_file(flags, first).unwrap_or(10)
 }
 
+#[no_mangle]
+pub extern "C" fn ja2_save_sector_file_confirm(flags: u32, first: u32, candidate: u32) -> u8 {
+    u8::from(first < 10 && sector::next_file(flags, first).unwrap_or(10) == candidate)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -90,6 +95,22 @@ mod tests {
         assert_eq!(next(0x8010_0000, 4), 8);
         assert_eq!(next(0x8010_0000, 9), 10);
         assert_eq!(next(u32::MAX, 256), 10);
+        let confirm: extern "C" fn(u32, u32, u32) -> u8 = ja2_save_sector_file_confirm;
+        for first in 0..10 {
+            for candidate in (0..=11).chain([u32::MAX]) {
+                let expected = match first {
+                    0..=3 => 3,
+                    4..=8 => 8,
+                    _ => 10,
+                };
+                assert_eq!(
+                    confirm(0x8010_0000, first, candidate),
+                    u8::from(candidate == expected)
+                );
+            }
+        }
+        assert_eq!(confirm(0, 10, 10), 0);
+        assert_eq!(confirm(0, u32::MAX, 10), 0);
     }
 
     #[test]

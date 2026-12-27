@@ -1,0 +1,145 @@
+--- a/Ja2/SaveFileTransfers.inc
++++ b/Ja2/SaveFileTransfers.inc
+@@ -4,16 +4,26 @@
+ 
+ static SavedFile AfterFileTransfer(SavedFile file, bool restored, bool failed, UINT8& fallbacks)
+ {
+-    const auto expected = !restored || failed ? SavedFile::Abort :
++#ifdef P710_RUST_SAVE
++    static_assert(std::is_same_v<decltype(&ja2_save_file_next), UINT8 (*)(UINT8, UINT8, UINT8)>);
++    static_assert(std::is_same_v<decltype(&ja2_save_file_next_confirm), UINT8 (*)(UINT8, UINT8, UINT8, UINT8)>);
++    const auto id = static_cast<UINT8>(file);
++    if (file < SavedFile::Finances || file > SavedFile::Quotes) return SavedFile::Abort;
++    for (unsigned attempt = 0; attempt < 2; ++attempt)
++    {
++        const auto next = static_cast<SavedFile>(ja2_save_file_next(id, restored, failed));
++        const auto confirmed = ja2_save_file_next_confirm(id, restored, failed, static_cast<UINT8>(next));
++        if (confirmed == 1 && (next == SavedFile::Abort || next == SavedFile::Done ||
++                               (file < next && next <= SavedFile::Files)))
++            return next;
++        fallbacks |= 1u << (id - 1);
++    }
++    return SavedFile::Abort;
++#else
++    return !restored || failed ? SavedFile::Abort :
+         file == SavedFile::Finances ? SavedFile::History :
+         file == SavedFile::History ? SavedFile::Files : SavedFile::Done;
+-#ifdef P710_RUST_SAVE
+-    const auto id = static_cast<UINT8>(file);
+-    const auto next = static_cast<SavedFile>(ja2_save_file_next(id, restored, failed));
+-    if (next == expected) return next;
+-    fallbacks |= 1u << (id - 1);
+ #endif
+-    return expected;
+ }
+ 
+ template<class Input>
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -878,7 +878,7 @@
+   add_dependencies(p710_native_file_transfer_save_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_file_transfer_save_tests PRIVATE P710_RUST_SAVE)
+   target_link_options(p710_native_file_transfer_save_tests PRIVATE
+-    "LINKER:--wrap=ja2_save_file_next")
++    "LINKER:--wrap=ja2_save_file_next" "LINKER:--wrap=ja2_save_file_next_confirm")
+   add_test(NAME save.file_transfer_dispatch COMMAND p710_native_file_transfer_save_tests --embedded-files-dispatch)
+ endif()
+ 
+--- a/tests/native-core/native_file_transfer_save_tests.cpp
++++ b/tests/native-core/native_file_transfer_save_tests.cpp
+@@ -10,7 +10,10 @@
+ BOOLEAN gfBufferLoadFailed;
+ unsigned sample, reads, progress, frees, selected, mask;
+ #ifdef P710_RUST_SAVE
+-UINT8 replacements;
++unsigned target, fault, attempts, confirmed;
++bool permanent;
++UINT8 reply, expected;
++bool inject() { return reads==target && (permanent || attempts==1); }
+ #endif
+ void check(bool ok, const char* message) {
+     if (!ok) {
+@@ -43,18 +46,31 @@
+ #define DebugMsg(...)
+ }
+ #ifdef P710_RUST_SAVE
++#include <type_traits>
+ #include "ja2_save.h"
+ extern "C" decltype(ja2_save_file_next) __real_ja2_save_file_next;
++extern "C" decltype(ja2_save_file_next_confirm) __real_ja2_save_file_next_confirm;
+ extern "C" UINT8 __wrap_ja2_save_file_next(UINT8 file, UINT8 restored, UINT8 buffer_failed) {
+-    check(++selected==reads && selected==file && file<=5,"decision after each reader");
++    check(selected==confirmed && file==reads && file<=5,"decision after each reader");
++    ++selected;
++    if (file==target) check(++attempts<=2,"bounded decision retry");
+     const auto code=(sample>>(2*(file-1)))&3;
+     check(restored==!(code&1) && buffer_failed==(code>>1),"transfer result and flag");
+     const auto action=__real_ja2_save_file_next(file,restored,buffer_failed);
+     check(action==(code?0:file<3?file+1:6),"Rust transfer action");
+-    if (!replacements) return action;
+-    const UINT8 reply=replacements==8?255:replacements-1;
+-    if (reply!=action) mask|=1u<<(file-1);
++    expected=action;
++    reply=inject() && fault<=255 ? fault : action;
+     return reply;
++}
++extern "C" UINT8 __wrap_ja2_save_file_next_confirm(UINT8 file, UINT8 restored, UINT8 failed, UINT8 candidate) {
++    check(++confirmed==selected && file==reads && file<=5,"paired decision");
++    const auto code=(sample>>(2*(file-1)))&3;
++    check(restored==!(code&1) && failed==(code>>1) && candidate==reply,"original inputs and candidate");
++    const auto ok=__real_ja2_save_file_next_confirm(file,restored,failed,candidate);
++    check(ok==(candidate==expected),"exact confirmation");
++    const UINT8 result=inject() && fault>255 ? fault-256 : ok;
++    if (result!=1) mask|=1u<<(file-1);
++    return result;
+ }
+ #endif
+ namespace {
+@@ -64,7 +80,8 @@
+     for (auto file : {SavedFile::Finances, SavedFile::Maps, SavedFile::Quotes}) {
+         const bool ok=ReadFileTransfers(file,fileBuffer,saveInput,fallbacks);
+ #ifdef P710_RUST_SAVE
+-        check(selected==reads && fallbacks==mask,"decisions and fallback mask");
++        check(selected==confirmed && selected==reads+unsigned(mask!=0) && fallbacks==mask,"retry mask");
++        if (target && reads>=target) check(attempts==2 && mask==(1u<<(target-1)),"two attempts");
+ #else
+         check(!fallbacks,"native decision");
+ #endif
+@@ -79,11 +96,18 @@
+         auto* cursor=bytes;
+         gfBufferLoadFailed=FALSE;
+         reads=progress=frees=selected=mask=0;
++#ifdef P710_RUST_SAVE
++        attempts=confirmed=0;
++#endif
+         Cleanup cleanup;
+         const bool ok=restore(cursor,cleanup);
+         unsigned stop=0;
+         for (unsigned i=0; i<5 && !stop; ++i)
+             if ((sample>>(i*2))&3) stop=i+1;
++#ifdef P710_RUST_SAVE
++        if (permanent && target) stop=target;
++        target=0;
++#endif
+         const unsigned n=stop?stop:5;
+         const auto used=unsigned(cursor-bytes);
+         check(ok==!stop && reads==n && progress==n && frees==unsigned(!ok),"result and cleanup");
+@@ -100,8 +124,16 @@
+ int main(int argc, char** argv) {
+ #ifdef P710_RUST_SAVE
+     if (argc==2 && !std::strcmp(argv[1],"--embedded-files-dispatch")) {
+-        for (replacements=8;replacements;--replacements)
+-            for (unsigned i=0;i<1024;++i) run(i,false);
++        for (unsigned id=1;id<=5;++id)
++            for (unsigned code=0;code<4;++code)
++                for (auto value : {0u,1u,2u,3u,4u,5u,6u,255u,256u,258u})
++                    for (bool lasting : {false,true}) {
++                        if (value==(code?0u:id<3?id+1:6u)) continue;
++                        target=id;
++                        fault=value;
++                        permanent=lasting;
++                        run(code<<(2*(id-1)),false);
++                    }
+         for (unsigned i=0;i<1024;++i) run(i,false);
+         std::puts("PASS: transfer substitutions and clean retries");
+         return 0;

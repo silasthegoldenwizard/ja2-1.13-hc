@@ -1,0 +1,276 @@
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -7904,6 +7904,17 @@
+     std::memcpy(&count, start, sizeof(count));
+     const auto bytes = span - sizeof(count);
+     if (bytes % sizeof(STRATEGICEVENT) || bytes / sizeof(STRATEGICEVENT) != count) return 0;
++#ifdef P710_RUST_SAVE
++    static_assert(sizeof(Ja2SaveObjectPrefix187) == 16 &&
++                  offsetof(Ja2SaveObjectPrefix187, length) == 0 &&
++                  offsetof(Ja2SaveObjectPrefix187, complement) == 8);
++    const Ja2SaveBytes input{reinterpret_cast<const UINT8*>(start), span};
++    const auto pair = ja2_save_rebel_events_prefix_checked_187(input, EVENT_REBELCOMMAND);
++    const auto valid = [span](uint64_t n) { return !n || n == span; };
++    if (pair.complement == ~pair.length && valid(pair.length)) return pair.length;
++    const auto retry = ja2_save_rebel_events_187(input, EVENT_REBELCOMMAND);
++    return valid(retry) ? retry : 0;
++#else
+     const auto* row = reinterpret_cast<const UINT8*>(start) + sizeof(count);
+     size_t expected = span;
+     for (UINT32 i = 0; i < count; ++i, row += sizeof(STRATEGICEVENT)) {
+@@ -7916,23 +7927,28 @@
+             break;
+         }
+     }
++    return expected;
++#endif
++}
++
++size_t RebelSpan187(const CHAR8* start, size_t remaining) {
++    static_assert(sizeof(RebelCommand::SaveInfo) == 1996);
++    const auto bounds = RebelCommand::CurrentSaveBounds();
+ #ifdef P710_RUST_SAVE
+-    const auto result = ja2_save_rebel_events_187({reinterpret_cast<const UINT8*>(start), span}, EVENT_REBELCOMMAND);
+-    if (result == expected) return result;
+-#endif
+-    return expected;
+-}
+-
+-size_t RebelSpan187(const CHAR8* start, size_t remaining) {
+-    const auto bounds = RebelCommand::CurrentSaveBounds();
+-    const size_t native = RebelCommand::FitsSave187(start, remaining, bounds) ? sizeof(RebelCommand::SaveInfo) : 0;
+-#ifdef P710_RUST_SAVE
++    static_assert(sizeof(Ja2SaveObjectPrefix187) == 16 &&
++                  offsetof(Ja2SaveObjectPrefix187, length) == 0 &&
++                  offsetof(Ja2SaveObjectPrefix187, complement) == 8);
+     Ja2RebelBounds wire{bounds.towns, bounds.enabled, {}, bounds.training, bounds.draft};
+     std::copy_n(bounds.first, sizeof(bounds.first), wire.first);
+-    const auto bytes = ja2_save_rebel_span_187({reinterpret_cast<const UINT8*>(start), remaining}, wire);
+-    if (bytes == native) return bytes;
+-#endif
+-    return native;
++    const Ja2SaveBytes input{reinterpret_cast<const UINT8*>(start), remaining};
++    const auto pair = ja2_save_rebel_prefix_checked_187(input, wire);
++    const auto valid = [remaining](uint64_t n) { return !n || (n == 1996 && n <= remaining); };
++    if (pair.complement == ~pair.length && valid(pair.length)) return pair.length;
++    const auto retry = ja2_save_rebel_span_187(input, wire);
++    return valid(retry) ? retry : 0;
++#else
++    return RebelCommand::FitsSave187(start, remaining, bounds) ? sizeof(RebelCommand::SaveInfo) : 0;
++#endif
+ }
+ 
+ size_t MilitiaSpan187(const CHAR8* start, size_t remaining) {
+@@ -7999,7 +8015,7 @@
+ #else
+     return remaining >= total ? total : 0;
+ #endif
+-}
++}
+ 
+ size_t PostalSpan187(const CHAR8* start, size_t remaining) {
+     const auto tables = gPostalService.SaveTables();
+@@ -8015,7 +8031,7 @@
+     SaveSpan187 cursor{start, remaining};
+     return cursor.postal(tables) ? remaining - cursor.left : 0;
+ #endif
+-}
++}
+ 
+ 
+ 
+@@ -8046,7 +8062,7 @@
+     SaveSpan187 cursor{start, remaining};
+     return cursor.backup(retry) ? remaining - cursor.left : 0;
+ #endif
+-}
++}
+ 
+ size_t CursorSpan187(const CHAR8* start, size_t remaining) {
+ #ifdef P710_RUST_SAVE
+@@ -8202,7 +8218,7 @@
+     SaveSpan187 sectors{start, maps}, tail{start + maps, remaining - maps};
+     return tail.mapsAndKnowledge(sectors) ? remaining - maps - tail.left : 0;
+ #endif
+-}
++}
+ 
+ size_t StrategicSpan187(const CHAR8* start, size_t remaining) {
+     static_assert(sizeof(StrategicMapElement) == 48 && sizeof(SECTORINFO) == 160);
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1753,9 +1753,9 @@
+   add_test(NAME save.division_span_dispatch COMMAND p710_native_email_save_tests --division-span-dispatch)
+   target_link_options(p710_native_email_save_tests PRIVATE "LINKER:--wrap=ja2_save_militia_span_187" "LINKER:--wrap=ja2_save_militia_prefix_checked_187")
+   add_test(NAME save.militia_span_dispatch COMMAND p710_native_email_save_tests --militia-span-dispatch)
+-  target_link_options(p710_native_email_save_tests PRIVATE "LINKER:--wrap=ja2_save_rebel_span_187")
++  target_link_options(p710_native_email_save_tests PRIVATE "LINKER:--wrap=ja2_save_rebel_span_187" "LINKER:--wrap=ja2_save_rebel_prefix_checked_187")
+   add_test(NAME save.rebel_span_dispatch COMMAND p710_native_email_save_tests --rebel-span-dispatch)
+-  target_link_options(p710_native_email_save_tests PRIVATE "LINKER:--wrap=ja2_save_rebel_events_187")
++  target_link_options(p710_native_email_save_tests PRIVATE "LINKER:--wrap=ja2_save_rebel_events_187" "LINKER:--wrap=ja2_save_rebel_events_prefix_checked_187")
+   add_test(NAME save.rebel_events_dispatch COMMAND p710_native_email_save_tests --rebel-events-dispatch)
+   add_test(NAME save.mail_dispatch COMMAND p710_native_email_save_tests --mail-dispatch)
+ endif()
+--- a/tests/native-core/native_email_save_tests.cpp
++++ b/tests/native-core/native_email_save_tests.cpp
+@@ -1352,18 +1352,40 @@
+ const UINT8* rebelData;
+ size_t rebelLength, rebelExpected, rebelCalls;
+ unsigned rebelFault;
++unsigned rebelRetries;
+ extern "C" decltype(ja2_save_rebel_span_187) __real_ja2_save_rebel_span_187;
++extern "C" decltype(ja2_save_rebel_prefix_checked_187) __real_ja2_save_rebel_prefix_checked_187;
+ extern "C" size_t __wrap_ja2_save_rebel_span_187(Ja2SaveBytes input, Ja2RebelBounds wire) {
+-    ++rebelCalls;
+-    check(input.data == rebelData && input.len == rebelLength, "rebel span arguments");
+-    const auto bytes = __real_ja2_save_rebel_span_187(input, wire);
+-    check(bytes == rebelExpected, "rebel Rust extent");
++    ++rebelRetries;
++    check(input.data == rebelData && input.len == rebelLength, "unchanged retry input");
++    const auto bounds = RebelCommand::CurrentSaveBounds();
++    check(wire.towns == bounds.towns && wire.enabled == bounds.enabled &&
++          wire.training == bounds.training && wire.draft == bounds.draft &&
++          !std::memcmp(wire.first, bounds.first, 10), "all rebel bounds");
++    const auto n = __real_ja2_save_rebel_span_187(input, wire);
++    check(n == rebelExpected, "original retry extent");
++    return rebelFault == 8 ? SIZE_MAX : n;
++}
++extern "C" Ja2SaveObjectPrefix187 __wrap_ja2_save_rebel_prefix_checked_187(Ja2SaveBytes input, Ja2RebelBounds wire) {
++    ++rebelCalls; rebelRetries = 0;
++    check(input.data == rebelData && input.len == rebelLength, "prefix input");
++    const auto bounds = RebelCommand::CurrentSaveBounds();
++    check(wire.towns == bounds.towns && wire.enabled == bounds.enabled &&
++          wire.training == bounds.training && wire.draft == bounds.draft &&
++          !std::memcmp(wire.first, bounds.first, 10), "all rebel bounds");
++    auto pair = __real_ja2_save_rebel_prefix_checked_187(input, wire);
++    check(pair.length == rebelExpected && pair.complement == ~pair.length, "real prefix fields");
+     switch (rebelFault) {
+-        case 1: return bytes ? 0 : input.len;
+-        case 2: return bytes + 1;
+-        case 3: return SIZE_MAX;
+-        default: return bytes;
+-    }
++    case 1: pair.length = pair.length ? 0 : 1996; break;
++    case 2: ++pair.length; break;
++    case 3: pair.length = SIZE_MAX; pair.complement = ~pair.length; break;
++    case 4: pair.complement ^= 1; break;
++    case 5: pair.complement = ~(pair.length ? uint64_t(0) : uint64_t(1996)); break;
++    case 6: pair.length = 1; pair.complement = ~pair.length; break;
++    case 7: pair.length = input.len + 1; pair.complement = ~pair.length; break;
++    case 8: pair.complement ^= 1; break;
++    }
++    return pair;
+ }
+ #endif
+ void rebelRegion(const Bytes& data, size_t limit, size_t expected, bool capture) {
+@@ -1374,10 +1396,12 @@
+     rebelExpected = expected;
+     rebelCalls = 0;
+ #endif
++    const auto unchanged = data;
+     const auto bytes = NativeTestRebelSpan187(reinterpret_cast<const CHAR8*>(data.data()), limit);
+     check(bytes == expected, "rebel span extent");
+-#ifdef P710_RUST_SAVE
+-    check(rebelCalls == 1, "one rebel span call");
++    check(data == unchanged, "rebel input unchanged");
++#ifdef P710_RUST_SAVE
++    check(rebelCalls == 1 && rebelRetries == unsigned(rebelFault != 0), "one rebel span call");
+ #endif
+     if (capture) {
+         record32(static_cast<UINT32>(limit));
+@@ -1550,19 +1574,34 @@
+ const UINT8* missionData;
+ size_t missionLength, missionExpected, missionCalls;
+ unsigned missionFault;
++unsigned missionRetries;
+ extern "C" decltype(ja2_save_rebel_events_187) __real_ja2_save_rebel_events_187;
++extern "C" decltype(ja2_save_rebel_events_prefix_checked_187) __real_ja2_save_rebel_events_prefix_checked_187;
+ extern "C" size_t __wrap_ja2_save_rebel_events_187(Ja2SaveBytes input, UINT8 callback) {
+-    ++missionCalls;
+-    check(input.data == missionData && input.len == missionLength && callback == EVENT_REBELCOMMAND,
+-          "mission arguments");
+-    const auto bytes = __real_ja2_save_rebel_events_187(input, callback);
+-    check(bytes == missionExpected, "mission Rust extent");
++    ++missionRetries;
++    check(input.data == missionData && input.len == missionLength, "unchanged retry input");
++    check(callback == EVENT_REBELCOMMAND, "mission callback");
++    const auto n = __real_ja2_save_rebel_events_187(input, callback);
++    check(n == missionExpected, "original retry extent");
++    return missionFault == 8 ? SIZE_MAX : n;
++}
++extern "C" Ja2SaveObjectPrefix187 __wrap_ja2_save_rebel_events_prefix_checked_187(Ja2SaveBytes input, UINT8 callback) {
++    ++missionCalls; missionRetries = 0;
++    check(input.data == missionData && input.len == missionLength, "prefix input");
++    check(callback == EVENT_REBELCOMMAND, "mission callback");
++    auto pair = __real_ja2_save_rebel_events_prefix_checked_187(input, callback);
++    check(pair.length == missionExpected && pair.complement == ~pair.length, "real prefix fields");
+     switch (missionFault) {
+-        case 1: return bytes ? 0 : input.len;
+-        case 2: return bytes + 1;
+-        case 3: return SIZE_MAX;
+-        default: return bytes;
+-    }
++    case 1: pair.length = pair.length ? 0 : input.len; break;
++    case 2: ++pair.length; break;
++    case 3: pair.length = SIZE_MAX; pair.complement = ~pair.length; break;
++    case 4: pair.complement ^= 1; break;
++    case 5: pair.complement = ~(pair.length ? uint64_t(0) : uint64_t(input.len)); break;
++    case 6: pair.length = 1; pair.complement = ~pair.length; break;
++    case 7: pair.length = input.len + 1; pair.complement = ~pair.length; break;
++    case 8: pair.complement ^= 1; break;
++    }
++    return pair;
+ }
+ #endif
+ void checkMissionEvents(STRATEGICEVENT* events, unsigned count, bool valid, unsigned fault, bool capture) {
+@@ -1584,7 +1623,9 @@
+     (void)fault;
+ #endif
+     const auto* start = reinterpret_cast<const CHAR8*>(b.data());
++    const auto unchanged = b;
+     const size_t observed = NativeTestRebelEvents187(start, b.size());
++    check(b == unchanged, "event input unchanged");
+     check(observed == expected, "mission extent");
+     if (capture) {
+         record32(count);
+@@ -1594,7 +1635,7 @@
+     put32(b, 0, UINT32_MAX);
+     check(!NativeTestRebelEvents187(start, b.size()), "oversized mission count");
+ #ifdef P710_RUST_SAVE
+-    check(missionCalls == 1, "one mission call");
++    check(missionCalls == 1 && missionRetries == unsigned(missionFault != 0), "one mission call");
+ #endif
+ }
+ void missionSpans(unsigned fault) {
+@@ -1614,7 +1655,16 @@
+         if (argc != 1) {
+ #ifdef P710_RUST_SAVE
+             if (argc == 2 && !std::strcmp(argv[1], "--rebel-events-dispatch")) {
+-                for (unsigned fault = 1; fault <= 3; ++fault) missionSpans(fault);
++                for (unsigned fault = 1; fault <= 7; ++fault) missionSpans(fault);
++                missionSpans(0);
++                missionFault = 8; missionCalls = missionRetries = 0;
++                Bytes invalidRetry(4, 0); missionData = invalidRetry.data();
++                missionLength = 4; missionExpected = 4;
++                check(!NativeTestRebelEvents187(reinterpret_cast<const CHAR8*>(invalidRetry.data()), 4), "invalid mission retry rejected");
++                check(missionCalls == 1 && missionRetries == 1, "bounded invalid mission retry");
++                missionCalls = missionRetries = 0;
++                check(!NativeTestRebelEvents187(nullptr, 4) && !NativeTestRebelEvents187(nullptr, 0), "null event frame rejected");
++                check(!missionCalls && !missionRetries, "invalid frame without Rust");
+                 ShutdownFileManager();
+                 std::cout << "PASS: mission event substitutions and retries\n";
+                 return std::cout ? 0 : 1;
+@@ -1630,7 +1680,12 @@
+ #ifdef P710_RUST_SAVE
+             if (argc == 2 && !std::strcmp(argv[1], "--rebel-span-dispatch")) {
+                 const auto data = writeRebel();
+-                for (unsigned fault = 1; fault <= 3; ++fault) rebelSpans(data, fault);
++                for (unsigned fault = 1; fault <= 7; ++fault) rebelSpans(data, fault);
++                rebelSpans(data, 0);
++                rebelFault = 8; rebelCalls = rebelRetries = 0;
++                rebelData = data.data(); rebelLength = 0; rebelExpected = 0;
++                check(!NativeTestRebelSpan187(reinterpret_cast<const CHAR8*>(data.data()), 0), "invalid rebel retry rejected");
++                check(rebelCalls == 1 && rebelRetries == 1, "bounded invalid rebel retry");
+                 ShutdownFileManager();
+                 std::cout << "PASS: rebel span substitutions and retries\n";
+                 return std::cout ? 0 : 1;

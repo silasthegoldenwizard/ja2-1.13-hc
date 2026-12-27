@@ -35,7 +35,7 @@ pub fn garrison_count(saved: i32, initial: i32, patrols: i32, definitions: u8) -
 
 /// The two variable tails use the loaded patrol count and the effective
 /// garrison count, including any increase required by the active mod.
-pub fn span_187(input: &[u8], initial: i32, definitions: u8) -> Option<usize> {
+pub fn span_and_count_187(input: &[u8], initial: i32, definitions: u8) -> Option<(usize, u16)> {
     let header = input.get(AI..AI + 144)?;
     let saved = i32::from_le_bytes(header[4..8].try_into().ok()?);
     let patrols = i32::from_le_bytes(header[8..12].try_into().ok()?);
@@ -52,7 +52,12 @@ pub fn span_187(input: &[u8], initial: i32, definitions: u8) -> Option<usize> {
     {
         return None;
     }
-    Some(end)
+    Some((end, count as u16))
+}
+
+/// Compatibility entry using the same single-pass parser.
+pub fn span_187(input: &[u8], initial: i32, definitions: u8) -> Option<usize> {
+    span_and_count_187(input, initial, definitions).map(|(length, _)| length)
 }
 
 #[cfg(test)]

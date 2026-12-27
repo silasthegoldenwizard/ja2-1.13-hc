@@ -1,0 +1,912 @@
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -7850,14 +7850,36 @@
+     }
+ };
+ 
++#ifdef P710_RUST_SAVE
++// Only a damaged redundant answer invokes the legacy ABI. Neither branch reads
++// beyond the supplied view; checked conversion precedes every consumer advance.
++template<class Retry>
++size_t ObjectPrefix187(Ja2SaveObjectPrefix187 answer, size_t remaining, size_t minimum, Retry retry) {
++    static_assert(sizeof(Ja2SaveObjectPrefix187) == 16 &&
++                  offsetof(Ja2SaveObjectPrefix187, length) == 0 &&
++                  offsetof(Ja2SaveObjectPrefix187, complement) == 8);
++    const auto valid = [=](UINT64 n) {
++        return n == 0 || (n >= minimum && n <= remaining && n <= SIZE_MAX);
++    };
++    if (answer.complement == ~answer.length && valid(answer.length))
++        return static_cast<size_t>(answer.length);
++    const auto checked = retry();
++    return valid(checked) ? checked : 0;
++}
++#endif
++
+ size_t GeneralSpan187(const CHAR8* start, size_t remaining) {
++#ifdef P710_RUST_SAVE
++    const Ja2SaveBytes input{reinterpret_cast<const UINT8*>(start), remaining};
++    const auto answer = ja2_save_general_prefix_checked_187(input);
++    return ObjectPrefix187(answer, remaining, 4182, [&]() {
++        return ja2_save_general_span_187(input);
++    });
++#else
+     SaveSpan187 cursor{start, remaining};
+     const size_t native = cursor.general() ? remaining - cursor.left : 0;
+-#ifdef P710_RUST_SAVE
+-    const auto bytes = ja2_save_general_span_187({reinterpret_cast<const UINT8*>(start), remaining});
+-    if (bytes == native) return bytes;
+-#endif
+     return native;
++#endif
+ }
+ 
+ #ifdef P710_RUST_SAVE
+@@ -7912,33 +7934,45 @@
+ }
+ 
+ size_t MilitiaSpan187(const CHAR8* start, size_t remaining) {
++#ifdef P710_RUST_SAVE
++    const Ja2SaveBytes input{reinterpret_cast<const UINT8*>(start), remaining};
++    const auto answer = ja2_save_militia_prefix_checked_187(input);
++    return ObjectPrefix187(answer, remaining, 4, [&]() {
++        return ja2_save_militia_span_187(input);
++    });
++#else
+     SaveSpan187 cursor{start, remaining};
+     const size_t native = cursor.militia() ? remaining - cursor.left : 0;
++    return native;
++#endif
++}
++
++size_t DivisionSpan187(const CHAR8* start, size_t remaining) {
+ #ifdef P710_RUST_SAVE
+-    const auto bytes = ja2_save_militia_span_187({reinterpret_cast<const UINT8*>(start), remaining});
+-    if (bytes == native) return bytes;
+-#endif
+-    return native;
+-}
+-
+-size_t DivisionSpan187(const CHAR8* start, size_t remaining) {
++    const Ja2SaveBytes input{reinterpret_cast<const UINT8*>(start), remaining};
++    const auto answer = ja2_save_division_prefix_checked_187(input);
++    return ObjectPrefix187(answer, remaining, 56, [&]() {
++        return ja2_save_division_span_187(input);
++    });
++#else
+     SaveSpan187 cursor{start, remaining};
+     const size_t native = cursor.division() ? remaining - cursor.left : 0;
++    return native;
++#endif
++}
++
++size_t HistorySpan187(const CHAR8* start, size_t remaining) {
+ #ifdef P710_RUST_SAVE
+-    const auto bytes = ja2_save_division_span_187({reinterpret_cast<const UINT8*>(start), remaining});
+-    if (bytes == native) return bytes;
+-#endif
+-    return native;
+-}
+-
+-size_t HistorySpan187(const CHAR8* start, size_t remaining) {
++    const Ja2SaveBytes input{reinterpret_cast<const UINT8*>(start), remaining};
++    const auto answer = ja2_save_history_prefix_checked_187(input);
++    return ObjectPrefix187(answer, remaining, 528, [&]() {
++        return ja2_save_history_span_187(input);
++    });
++#else
+     SaveSpan187 cursor{start, remaining};
+     const size_t native = cursor.history() ? remaining - cursor.left : 0;
+-#ifdef P710_RUST_SAVE
+-    const auto bytes = ja2_save_history_span_187({reinterpret_cast<const UINT8*>(start), remaining});
+-    if (bytes == native) return bytes;
+-#endif
+     return native;
++#endif
+ }
+ 
+ size_t CampaignSpan187(size_t remaining) {
+@@ -7975,23 +8009,7 @@
+     return native;
+ }
+ 
+-#ifdef P710_RUST_SAVE
+-// Only a damaged redundant answer invokes the legacy ABI. Neither branch reads
+-// beyond the supplied view; checked conversion precedes every consumer advance.
+-template<class Retry>
+-size_t ObjectPrefix187(Ja2SaveObjectPrefix187 answer, size_t remaining, size_t minimum, Retry retry) {
+-    static_assert(sizeof(Ja2SaveObjectPrefix187) == 16 &&
+-                  offsetof(Ja2SaveObjectPrefix187, length) == 0 &&
+-                  offsetof(Ja2SaveObjectPrefix187, complement) == 8);
+-    const auto valid = [=](UINT64 n) {
+-        return n == 0 || (n >= minimum && n <= remaining && n <= SIZE_MAX);
+-    };
+-    if (answer.complement == ~answer.length && valid(answer.length))
+-        return static_cast<size_t>(answer.length);
+-    const auto checked = retry();
+-    return valid(checked) ? checked : 0;
+-}
+-#endif
++
+ 
+ size_t DeliverySpan187(const CHAR8* start, size_t remaining, UINT16 slots, size_t capacity) {
+ #ifdef P710_RUST_SAVE
+@@ -8059,23 +8077,31 @@
+ }
+ 
+ size_t ExplosionSpan187(const CHAR8* start, size_t remaining) {
++#ifdef P710_RUST_SAVE
++    const Ja2SaveBytes input{reinterpret_cast<const UINT8*>(start), remaining};
++    const auto answer = ja2_save_explosion_prefix_checked_187(input);
++    return ObjectPrefix187(answer, remaining, 488, [&]() {
++        return ja2_save_explosion_span_187(input);
++    });
++#else
+     SaveSpan187 cursor{start, remaining};
+     const size_t native = cursor.explosions() ? remaining - cursor.left : 0;
++    return native;
++#endif
++}
++
++size_t TurnSpan187(const CHAR8* start, size_t remaining) {
+ #ifdef P710_RUST_SAVE
+-    const auto bytes = ja2_save_explosion_span_187({reinterpret_cast<const UINT8*>(start), remaining});
+-    if (bytes == native) return bytes;
+-#endif
+-    return native;
+-}
+-
+-size_t TurnSpan187(const CHAR8* start, size_t remaining) {
++    const Ja2SaveBytes input{reinterpret_cast<const UINT8*>(start), remaining};
++    const auto answer = ja2_save_turn_prefix_checked_187(input);
++    return ObjectPrefix187(answer, remaining, 2726, [&]() {
++        return ja2_save_turn_span_187(input);
++    });
++#else
+     SaveSpan187 cursor{start, remaining};
+     const size_t native = cursor.turns() ? remaining - cursor.left : 0;
+-#ifdef P710_RUST_SAVE
+-    const auto bytes = ja2_save_turn_span_187({reinterpret_cast<const UINT8*>(start), remaining});
+-    if (bytes == native) return bytes;
+-#endif
+     return native;
++#endif
+ }
+ 
+ size_t FlightSpan187(const CHAR8* start, size_t remaining) {
+@@ -8115,13 +8141,17 @@
+ }
+ 
+ size_t DialogueSpan187(const CHAR8* start, size_t remaining) {
++#ifdef P710_RUST_SAVE
++    const Ja2SaveBytes input{reinterpret_cast<const UINT8*>(start), remaining};
++    const auto answer = ja2_save_dialogue_prefix_checked_187(input);
++    return ObjectPrefix187(answer, remaining, 4374, [&]() {
++        return ja2_save_dialogue_span_187(input);
++    });
++#else
+     SaveSpan187 cursor{start, remaining};
+     const size_t native = cursor.dialogue() ? remaining - cursor.left : 0;
+-#ifdef P710_RUST_SAVE
+-    const auto bytes = ja2_save_dialogue_span_187({reinterpret_cast<const UINT8*>(start), remaining});
+-    if (bytes == native) return bytes;
+-#endif
+     return native;
++#endif
+ }
+ 
+ // maps is the validated offset just after the group mask, relative to start.
+@@ -8139,23 +8169,32 @@
+ }
+ 
+ size_t StrategicSpan187(const CHAR8* start, size_t remaining) {
++    static_assert(sizeof(StrategicMapElement) == 48 && sizeof(SECTORINFO) == 160);
++#ifdef P710_RUST_SAVE
++    const Ja2SaveBytes input{reinterpret_cast<const UINT8*>(start), remaining};
++    const auto answer = ja2_save_strategic_prefix_checked_187(input);
++    return ObjectPrefix187(answer, remaining, 61717, [&]() {
++        return ja2_save_strategic_span_187(input);
++    });
++#else
+     SaveSpan187 cursor{start, remaining};
+     const size_t native = cursor.strategic() ? remaining - cursor.left : 0;
++    return native;
++#endif
++}
++
++size_t FileMailSpan187(const CHAR8* start, size_t remaining) {
+ #ifdef P710_RUST_SAVE
+-    const auto bytes = ja2_save_strategic_span_187({reinterpret_cast<const UINT8*>(start), remaining});
+-    if (bytes == native) return bytes;
+-#endif
+-    return native;
+-}
+-
+-size_t FileMailSpan187(const CHAR8* start, size_t remaining) {
++    const Ja2SaveBytes input{reinterpret_cast<const UINT8*>(start), remaining};
++    const auto answer = ja2_save_file_mail_prefix_checked_187(input);
++    return ObjectPrefix187(answer, remaining, 16, [&]() {
++        return ja2_save_file_mail_span_187(input);
++    });
++#else
+     SaveSpan187 cursor{start, remaining};
+     const size_t native = cursor.filesAndMail() ? remaining - cursor.left : 0;
+-#ifdef P710_RUST_SAVE
+-    const auto bytes = ja2_save_file_mail_span_187({reinterpret_cast<const UINT8*>(start), remaining});
+-    if (bytes == native) return bytes;
+-#endif
+     return native;
++#endif
+ }
+ 
+ size_t SoldierSpan187(const CHAR8* start, size_t remaining, bool verify) {
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -658,9 +658,9 @@
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_explosion_queue_save_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_explosion_queue_save_tests PRIVATE P710_RUST_SAVE)
+-  target_link_options(p710_native_explosion_queue_save_tests PRIVATE "LINKER:--wrap=ja2_save_turn_span_187")
++  target_link_options(p710_native_explosion_queue_save_tests PRIVATE "LINKER:--wrap=ja2_save_turn_span_187" "LINKER:--wrap=ja2_save_turn_prefix_checked_187")
+   add_test(NAME save.turn_span_dispatch COMMAND p710_native_explosion_queue_save_tests --turn-span-dispatch)
+-  target_link_options(p710_native_explosion_queue_save_tests PRIVATE "LINKER:--wrap=ja2_save_explosion_span_187")
++  target_link_options(p710_native_explosion_queue_save_tests PRIVATE "LINKER:--wrap=ja2_save_explosion_span_187" "LINKER:--wrap=ja2_save_explosion_prefix_checked_187")
+   add_test(NAME save.explosion_span_dispatch COMMAND p710_native_explosion_queue_save_tests --explosion-span-dispatch)
+ endif()
+ add_executable(p710_native_physics_save_tests
+@@ -948,7 +948,7 @@
+   target_compile_definitions(p710_native_general_save_tests PRIVATE P710_RUST_SAVE)
+   target_link_options(p710_native_general_save_tests PRIVATE
+     "LINKER:--wrap=ja2_save_general_layout" "LINKER:--wrap=ja2_save_general_restore")
+-  target_link_options(p710_native_general_save_tests PRIVATE "LINKER:--wrap=ja2_save_general_span_187")
++  target_link_options(p710_native_general_save_tests PRIVATE "LINKER:--wrap=ja2_save_general_span_187" "LINKER:--wrap=ja2_save_general_prefix_checked_187")
+   add_test(NAME save.general_span_dispatch COMMAND p710_native_general_save_tests --general-span-dispatch)
+   add_test(NAME save.general_dispatch COMMAND p710_native_general_save_tests --general-dispatch)
+ endif()
+@@ -1007,7 +1007,7 @@
+   add_dependencies(p710_native_npc_save_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_npc_save_tests PRIVATE P710_RUST_SAVE)
+   target_link_options(p710_native_npc_save_tests PRIVATE "LINKER:--wrap=ja2_save_npc_quotes")
+-  target_link_options(p710_native_npc_save_tests PRIVATE "LINKER:--wrap=ja2_save_dialogue_span_187")
++  target_link_options(p710_native_npc_save_tests PRIVATE "LINKER:--wrap=ja2_save_dialogue_span_187" "LINKER:--wrap=ja2_save_dialogue_prefix_checked_187")
+   add_test(NAME save.dialogue_dispatch COMMAND p710_native_npc_save_tests --dialogue-dispatch)
+   target_link_options(p710_native_npc_save_tests PRIVATE "LINKER:--wrap=ja2_save_backup_span_187")
+   add_test(NAME save.backup_span_dispatch COMMAND p710_native_npc_save_tests --backup-span-dispatch)
+@@ -1743,15 +1743,15 @@
+   foreach(symbol IN ITEMS count subject decode body)
+     target_link_options(p710_native_email_save_tests PRIVATE "LINKER:--wrap=ja2_save_mail_${symbol}")
+   endforeach()
+-  target_link_options(p710_native_email_save_tests PRIVATE "LINKER:--wrap=ja2_save_file_mail_span_187")
++  target_link_options(p710_native_email_save_tests PRIVATE "LINKER:--wrap=ja2_save_file_mail_span_187" "LINKER:--wrap=ja2_save_file_mail_prefix_checked_187")
+   add_test(NAME save.file_mail_span_dispatch COMMAND p710_native_email_save_tests --file-mail-span-dispatch)
+   target_link_options(p710_native_email_save_tests PRIVATE "LINKER:--wrap=ja2_save_campaign_span_187")
+   add_test(NAME save.campaign_span_dispatch COMMAND p710_native_email_save_tests --campaign-span-dispatch)
+-  target_link_options(p710_native_email_save_tests PRIVATE "LINKER:--wrap=ja2_save_history_span_187")
++  target_link_options(p710_native_email_save_tests PRIVATE "LINKER:--wrap=ja2_save_history_span_187" "LINKER:--wrap=ja2_save_history_prefix_checked_187")
+   add_test(NAME save.history_span_dispatch COMMAND p710_native_email_save_tests --history-span-dispatch)
+-  target_link_options(p710_native_email_save_tests PRIVATE "LINKER:--wrap=ja2_save_division_span_187")
++  target_link_options(p710_native_email_save_tests PRIVATE "LINKER:--wrap=ja2_save_division_span_187" "LINKER:--wrap=ja2_save_division_prefix_checked_187")
+   add_test(NAME save.division_span_dispatch COMMAND p710_native_email_save_tests --division-span-dispatch)
+-  target_link_options(p710_native_email_save_tests PRIVATE "LINKER:--wrap=ja2_save_militia_span_187")
++  target_link_options(p710_native_email_save_tests PRIVATE "LINKER:--wrap=ja2_save_militia_span_187" "LINKER:--wrap=ja2_save_militia_prefix_checked_187")
+   add_test(NAME save.militia_span_dispatch COMMAND p710_native_email_save_tests --militia-span-dispatch)
+   target_link_options(p710_native_email_save_tests PRIVATE "LINKER:--wrap=ja2_save_rebel_span_187")
+   add_test(NAME save.rebel_span_dispatch COMMAND p710_native_email_save_tests --rebel-span-dispatch)
+@@ -1845,7 +1845,7 @@
+   foreach(symbol IN ITEMS capacity allocate mark)
+     target_link_options(p710_native_strategic_movement_save_tests PRIVATE "LINKER:--wrap=ja2_save_group_${symbol}")
+   endforeach()
+-  target_link_options(p710_native_strategic_movement_save_tests PRIVATE "LINKER:--wrap=ja2_save_strategic_span_187")
++  target_link_options(p710_native_strategic_movement_save_tests PRIVATE "LINKER:--wrap=ja2_save_strategic_span_187" "LINKER:--wrap=ja2_save_strategic_prefix_checked_187")
+   add_test(NAME save.strategic_span_dispatch COMMAND p710_native_strategic_movement_save_tests --strategic-span-dispatch)
+   add_test(NAME save.groups_dispatch COMMAND p710_native_strategic_movement_save_tests --groups-dispatch)
+   foreach(symbol IN ITEMS encode decode layout)
+--- a/tests/native-core/native_email_save_tests.cpp
++++ b/tests/native-core/native_email_save_tests.cpp
+@@ -275,17 +275,29 @@
+ size_t spanLength, spanExpected, spanCalls;
+ unsigned spanFault;
+ extern "C" decltype(ja2_save_file_mail_span_187) __real_ja2_save_file_mail_span_187;
++size_t file_mailRetries;
+ extern "C" size_t __wrap_ja2_save_file_mail_span_187(Ja2SaveBytes input) {
++    check(input.data == spanData && input.len == spanLength, "retry input");
++    check(++file_mailRetries == 1 && spanFault != 0, "exactly one retry after disturbed answer");
+     const auto bytes = __real_ja2_save_file_mail_span_187(input);
+-    check(input.data == spanData && input.len == spanLength && bytes == spanExpected,
+-          "file and mail span arguments and extent");
++    check(bytes == spanExpected, "retry extent");
++    return bytes;
++}
++extern "C" decltype(ja2_save_file_mail_prefix_checked_187) __real_ja2_save_file_mail_prefix_checked_187;
++extern "C" Ja2SaveObjectPrefix187 __wrap_ja2_save_file_mail_prefix_checked_187(Ja2SaveBytes input) {
++    file_mailRetries = 0;
++    auto answer = __real_ja2_save_file_mail_prefix_checked_187(input);
++    check(input.data == spanData && input.len == spanLength, "checked prefix input");
++    check(answer.length == spanExpected && answer.complement == ~answer.length, "checked prefix answer");
+     ++spanCalls;
+     switch (spanFault) {
+-        case 1: return bytes ? 0 : 16;
+-        case 2: return bytes + 1;
+-        case 3: return SIZE_MAX;
+-        default: return bytes;
+-    }
++        case 1: answer.length = answer.length ? 0 : 16; break;
++        case 2: ++answer.length; break;
++        case 3: answer.length = UINT64_MAX; break;
++        case 4: answer.complement ^= 1; break;
++        case 5: answer.length = UINT64_MAX; answer.complement = ~answer.length; break;
++    }
++    return answer;
+ }
+ #endif
+ 
+@@ -327,6 +339,9 @@
+         const auto bytes = NativeTestFileMailSpan187(reinterpret_cast<const CHAR8*>(input.data() + 1), limit);
+ #ifdef P710_RUST_SAVE
+         check(spanCalls == 1, "file and mail span dispatch");
++        check(file_mailRetries == (spanFault ? 1u : 0u), "retry count after consumer");
++        check(file_mailRetries == (spanFault ? 1u : 0u), "retry count after consumer");
++        check(file_mailRetries == (spanFault ? 1u : 0u), "retry count after consumer");
+         spanData = nullptr;
+ #endif
+         check(bytes == expected && std::equal(source.begin(), source.end(), input.begin() + 1) &&
+@@ -666,6 +681,9 @@
+         check(size == (fits ? block.size() : 0), "mail span version capacity");
+ #ifdef P710_RUST_SAVE
+         check(spanCalls == 1, "mail span version dispatch");
++        check(file_mailRetries == (spanFault ? 1u : 0u), "retry count after consumer");
++        check(file_mailRetries == (spanFault ? 1u : 0u), "retry count after consumer");
++        check(file_mailRetries == (spanFault ? 1u : 0u), "retry count after consumer");
+         spanData = nullptr;
+ #endif
+         {
+@@ -766,17 +784,29 @@
+ size_t historyLength, historyExpected, historyCalls;
+ unsigned historyFault;
+ extern "C" decltype(ja2_save_history_span_187) __real_ja2_save_history_span_187;
++size_t historyRetries;
+ extern "C" size_t __wrap_ja2_save_history_span_187(Ja2SaveBytes input) {
++    check(input.data == historyData && input.len == historyLength, "retry input");
++    check(++historyRetries == 1 && historyFault != 0, "exactly one retry after disturbed answer");
++    const auto bytes = __real_ja2_save_history_span_187(input);
++    check(bytes == historyExpected, "retry extent");
++    return bytes;
++}
++extern "C" decltype(ja2_save_history_prefix_checked_187) __real_ja2_save_history_prefix_checked_187;
++extern "C" Ja2SaveObjectPrefix187 __wrap_ja2_save_history_prefix_checked_187(Ja2SaveBytes input) {
++    historyRetries = 0;
++    auto answer = __real_ja2_save_history_prefix_checked_187(input);
++    check(input.data == historyData && input.len == historyLength, "checked prefix input");
++    check(answer.length == historyExpected && answer.complement == ~answer.length, "checked prefix answer");
+     ++historyCalls;
+-    check(input.data == historyData && input.len == historyLength, "history span arguments");
+-    const auto bytes = __real_ja2_save_history_span_187(input);
+-    check(bytes == historyExpected, "history Rust extent");
+     switch (historyFault) {
+-        case 1: return bytes ? 0 : input.len;
+-        case 2: return bytes + 1;
+-        case 3: return SIZE_MAX;
+-        default: return bytes;
+-    }
++        case 1: answer.length = answer.length ? 0 : 16; break;
++        case 2: ++answer.length; break;
++        case 3: answer.length = UINT64_MAX; break;
++        case 4: answer.complement ^= 1; break;
++        case 5: answer.length = UINT64_MAX; answer.complement = ~answer.length; break;
++    }
++    return answer;
+ }
+ #endif
+ void historyRegion(const Bytes& data, size_t limit, size_t expected, bool capture) {
+@@ -791,6 +821,9 @@
+     check(bytes == expected, "history span extent");
+ #ifdef P710_RUST_SAVE
+     check(historyCalls == 1, "one history span call");
++        check(historyRetries == (historyFault ? 1u : 0u), "retry count after consumer");
++        check(historyRetries == (historyFault ? 1u : 0u), "retry count after consumer");
++        check(historyRetries == (historyFault ? 1u : 0u), "retry count after consumer");
+ #endif
+     if (capture) {
+         record32(static_cast<UINT32>(limit));
+@@ -943,17 +976,29 @@
+ size_t divisionLength, divisionExpected, divisionCalls;
+ unsigned divisionFault;
+ extern "C" decltype(ja2_save_division_span_187) __real_ja2_save_division_span_187;
++size_t divisionRetries;
+ extern "C" size_t __wrap_ja2_save_division_span_187(Ja2SaveBytes input) {
++    check(input.data == divisionData && input.len == divisionLength, "retry input");
++    check(++divisionRetries == 1 && divisionFault != 0, "exactly one retry after disturbed answer");
++    const auto bytes = __real_ja2_save_division_span_187(input);
++    check(bytes == divisionExpected, "retry extent");
++    return bytes;
++}
++extern "C" decltype(ja2_save_division_prefix_checked_187) __real_ja2_save_division_prefix_checked_187;
++extern "C" Ja2SaveObjectPrefix187 __wrap_ja2_save_division_prefix_checked_187(Ja2SaveBytes input) {
++    divisionRetries = 0;
++    auto answer = __real_ja2_save_division_prefix_checked_187(input);
++    check(input.data == divisionData && input.len == divisionLength, "checked prefix input");
++    check(answer.length == divisionExpected && answer.complement == ~answer.length, "checked prefix answer");
+     ++divisionCalls;
+-    check(input.data == divisionData && input.len == divisionLength, "division span arguments");
+-    const auto bytes = __real_ja2_save_division_span_187(input);
+-    check(bytes == divisionExpected, "division Rust extent");
+     switch (divisionFault) {
+-        case 1: return bytes ? 0 : input.len;
+-        case 2: return bytes + 1;
+-        case 3: return SIZE_MAX;
+-        default: return bytes;
+-    }
++        case 1: answer.length = answer.length ? 0 : 8; break;
++        case 2: ++answer.length; break;
++        case 3: answer.length = UINT64_MAX; break;
++        case 4: answer.complement ^= 1; break;
++        case 5: answer.length = UINT64_MAX; answer.complement = ~answer.length; break;
++    }
++    return answer;
+ }
+ #endif
+ void divisionRegion(const Bytes& data, size_t limit, size_t expected, bool capture) {
+@@ -968,6 +1013,9 @@
+     check(bytes == expected, "division span extent");
+ #ifdef P710_RUST_SAVE
+     check(divisionCalls == 1, "one division span call");
++        check(divisionRetries == (divisionFault ? 1u : 0u), "retry count after consumer");
++        check(divisionRetries == (divisionFault ? 1u : 0u), "retry count after consumer");
++        check(divisionRetries == (divisionFault ? 1u : 0u), "retry count after consumer");
+ #endif
+     if (capture) {
+         record32(static_cast<UINT32>(limit));
+@@ -1087,17 +1135,29 @@
+ size_t militiaLength, militiaExpected, militiaCalls;
+ unsigned militiaFault;
+ extern "C" decltype(ja2_save_militia_span_187) __real_ja2_save_militia_span_187;
++size_t militiaRetries;
+ extern "C" size_t __wrap_ja2_save_militia_span_187(Ja2SaveBytes input) {
++    check(input.data == militiaData && input.len == militiaLength, "retry input");
++    check(++militiaRetries == 1 && militiaFault != 0, "exactly one retry after disturbed answer");
++    const auto bytes = __real_ja2_save_militia_span_187(input);
++    check(bytes == militiaExpected, "retry extent");
++    return bytes;
++}
++extern "C" decltype(ja2_save_militia_prefix_checked_187) __real_ja2_save_militia_prefix_checked_187;
++extern "C" Ja2SaveObjectPrefix187 __wrap_ja2_save_militia_prefix_checked_187(Ja2SaveBytes input) {
++    militiaRetries = 0;
++    auto answer = __real_ja2_save_militia_prefix_checked_187(input);
++    check(input.data == militiaData && input.len == militiaLength, "checked prefix input");
++    check(answer.length == militiaExpected && answer.complement == ~answer.length, "checked prefix answer");
+     ++militiaCalls;
+-    check(input.data == militiaData && input.len == militiaLength, "militia span arguments");
+-    const auto bytes = __real_ja2_save_militia_span_187(input);
+-    check(bytes == militiaExpected, "militia Rust extent");
+     switch (militiaFault) {
+-        case 1: return bytes ? 0 : input.len;
+-        case 2: return bytes + 1;
+-        case 3: return SIZE_MAX;
+-        default: return bytes;
+-    }
++        case 1: answer.length = answer.length ? 0 : 4; break;
++        case 2: ++answer.length; break;
++        case 3: answer.length = UINT64_MAX; break;
++        case 4: answer.complement ^= 1; break;
++        case 5: answer.length = UINT64_MAX; answer.complement = ~answer.length; break;
++    }
++    return answer;
+ }
+ #endif
+ void militiaRegion(const Bytes& data, size_t limit, size_t expected, bool capture) {
+@@ -1112,6 +1172,9 @@
+     check(bytes == expected, "militia span extent");
+ #ifdef P710_RUST_SAVE
+     check(militiaCalls == 1, "one militia span call");
++        check(militiaRetries == (militiaFault ? 1u : 0u), "retry count after consumer");
++        check(militiaRetries == (militiaFault ? 1u : 0u), "retry count after consumer");
++        check(militiaRetries == (militiaFault ? 1u : 0u), "retry count after consumer");
+ #endif
+     if (capture) {
+         record32(static_cast<UINT32>(limit));
+@@ -1568,8 +1631,17 @@
+             }
+ #ifdef P710_RUST_SAVE
+             if (argc == 2 && !std::strcmp(argv[1], "--militia-span-dispatch")) {
++#ifdef P710_RUST_SAVE
++                for (size_t length : {size_t(0), size_t(1), size_t(SIZE_MAX)}) {
++                    militiaData = nullptr; militiaLength = length; militiaExpected = 0;
++                    militiaCalls = 0; militiaFault = 0;
++                    check(NativeTestMilitiaSpan187(nullptr, length) == 0, "null checked prefix rejected");
++                    check(militiaCalls == 1 && militiaRetries == 0, "null call and retry counts");
++                }
++#endif
++
+                 const auto data = writeMilitia();
+-                for (unsigned fault = 1; fault <= 3; ++fault) militiaSpans(data, fault);
++                for (unsigned fault = 1; fault <= 5; ++fault) militiaSpans(data, fault);
+                 ShutdownFileManager();
+                 std::cout << "PASS: militia span substitutions and retries\n";
+                 return std::cout ? 0 : 1;
+@@ -1584,8 +1656,17 @@
+             }
+ #ifdef P710_RUST_SAVE
+             if (argc == 2 && !std::strcmp(argv[1], "--division-span-dispatch")) {
++#ifdef P710_RUST_SAVE
++                for (size_t length : {size_t(0), size_t(1), size_t(SIZE_MAX)}) {
++                    divisionData = nullptr; divisionLength = length; divisionExpected = 0;
++                    divisionCalls = 0; divisionFault = 0;
++                    check(NativeTestDivisionSpan187(nullptr, length) == 0, "null checked prefix rejected");
++                    check(divisionCalls == 1 && divisionRetries == 0, "null call and retry counts");
++                }
++#endif
++
+                 const auto data = writeDivision();
+-                for (unsigned fault = 1; fault <= 3; ++fault) divisionSpans(data, fault);
++                for (unsigned fault = 1; fault <= 5; ++fault) divisionSpans(data, fault);
+                 ShutdownFileManager();
+                 std::cout << "PASS: division span substitutions and retries\n";
+                 return std::cout ? 0 : 1;
+@@ -1600,8 +1681,17 @@
+             }
+ #ifdef P710_RUST_SAVE
+             if (argc == 2 && !std::strcmp(argv[1], "--history-span-dispatch")) {
++#ifdef P710_RUST_SAVE
++                for (size_t length : {size_t(0), size_t(1), size_t(SIZE_MAX)}) {
++                    historyData = nullptr; historyLength = length; historyExpected = 0;
++                    historyCalls = 0; historyFault = 0;
++                    check(NativeTestHistorySpan187(nullptr, length) == 0, "null checked prefix rejected");
++                    check(historyCalls == 1 && historyRetries == 0, "null call and retry counts");
++                }
++#endif
++
+                 const auto data = writeHistory();
+-                for (unsigned fault = 1; fault <= 3; ++fault) historySpans(data, fault);
++                for (unsigned fault = 1; fault <= 5; ++fault) historySpans(data, fault);
+                 ShutdownFileManager();
+                 std::cout << "PASS: history span substitutions and retries\n";
+                 return std::cout ? 0 : 1;
+@@ -1616,7 +1706,7 @@
+             }
+ #ifdef P710_RUST_SAVE
+             if (argc == 2 && !std::strcmp(argv[1], "--campaign-span-dispatch")) {
+-                for (unsigned fault = 1; fault <= 3; ++fault) {
++                for (unsigned fault = 1; fault <= 5; ++fault) {
+                     campaignSpans(fault);
+                     mailVersions(fault);
+                 }
+@@ -1635,7 +1725,16 @@
+             }
+ #ifdef P710_RUST_SAVE
+             if (argc == 2 && !std::strcmp(argv[1], "--file-mail-span-dispatch")) {
+-                for (unsigned fault = 1; fault <= 3; ++fault) fileMailSpans(fault);
++#ifdef P710_RUST_SAVE
++                for (size_t length : {size_t(0), size_t(1), size_t(SIZE_MAX)}) {
++                    spanData = nullptr; spanLength = length; spanExpected = 0;
++                    spanCalls = 0; spanFault = 0;
++                    check(NativeTestFileMailSpan187(nullptr, length) == 0, "null checked prefix rejected");
++                    check(spanCalls == 1 && file_mailRetries == 0, "null call and retry counts");
++                }
++#endif
++
++                for (unsigned fault = 1; fault <= 5; ++fault) fileMailSpans(fault);
+                 ShutdownFileManager();
+                 std::cout << "PASS: file and mail span substitutions and retries\n";
+                 return std::cout ? 0 : 1;
+--- a/tests/native-core/native_strategic_movement_save_tests.cpp
++++ b/tests/native-core/native_strategic_movement_save_tests.cpp
+@@ -280,17 +280,29 @@
+ size_t spanLength, spanExpected, spanCalls;
+ unsigned spanFault;
+ extern "C" decltype(ja2_save_strategic_span_187) __real_ja2_save_strategic_span_187;
++size_t strategicRetries;
+ extern "C" size_t __wrap_ja2_save_strategic_span_187(Ja2SaveBytes input) {
++    check(input.data == spanData && input.len == spanLength, "retry input");
++    check(++strategicRetries == 1 && spanFault != 0, "exactly one retry after disturbed answer");
+     const auto bytes = __real_ja2_save_strategic_span_187(input);
+-    check(input.data == spanData && input.len == spanLength && bytes == spanExpected,
+-          "strategic span arguments and extent");
++    check(bytes == spanExpected, "retry extent");
++    return bytes;
++}
++extern "C" decltype(ja2_save_strategic_prefix_checked_187) __real_ja2_save_strategic_prefix_checked_187;
++extern "C" Ja2SaveObjectPrefix187 __wrap_ja2_save_strategic_prefix_checked_187(Ja2SaveBytes input) {
++    strategicRetries = 0;
++    auto answer = __real_ja2_save_strategic_prefix_checked_187(input);
++    check(input.data == spanData && input.len == spanLength, "checked prefix input");
++    check(answer.length == spanExpected && answer.complement == ~answer.length, "checked prefix answer");
+     ++spanCalls;
+     switch (spanFault) {
+-        case 1: return bytes ? 0 : 61717;
+-        case 2: return bytes + 1;
+-        case 3: return SIZE_MAX;
+-        default: return bytes;
+-    }
++        case 1: answer.length = answer.length ? 0 : 61717; break;
++        case 2: ++answer.length; break;
++        case 3: answer.length = UINT64_MAX; break;
++        case 4: answer.complement ^= 1; break;
++        case 5: answer.length = UINT64_MAX; answer.complement = ~answer.length; break;
++    }
++    return answer;
+ }
+ #endif
+ 
+@@ -333,6 +345,7 @@
+         const auto size = NativeTestStrategicSpan187(reinterpret_cast<const CHAR8*>(input.data() + 1), limit);
+ #ifdef P710_RUST_SAVE
+         check(spanCalls == 1, "strategic span dispatch");
++        check(strategicRetries == (spanFault ? 1u : 0u), "retry count after consumer");
+         spanData = nullptr;
+ #endif
+         check(size == expected && std::equal(bytes.begin(), bytes.end(), input.begin() + 1) &&
+@@ -1064,7 +1077,16 @@
+ #endif
+ #ifdef P710_RUST_SAVE
+         if (!std::strcmp(argv[1], "--strategic-span-dispatch")) {
+-            for (unsigned fault = 1; fault <= 3; ++fault) strategicSpans(fault);
++#ifdef P710_RUST_SAVE
++                for (size_t length : {size_t(0), size_t(1), size_t(SIZE_MAX)}) {
++                    spanData = nullptr; spanLength = length; spanExpected = 0;
++                    spanCalls = 0; spanFault = 0;
++                    check(NativeTestStrategicSpan187(nullptr, length) == 0, "null checked prefix rejected");
++                    check(spanCalls == 1 && strategicRetries == 0, "null call and retry counts");
++                }
++#endif
++
++            for (unsigned fault = 1; fault <= 5; ++fault) strategicSpans(fault);
+             if (failures) return 1;
+             std::cout << "PASS: strategic span substitutions and retries\n";
+             return 0;
+--- a/tests/native-core/native_npc_save_tests.cpp
++++ b/tests/native-core/native_npc_save_tests.cpp
+@@ -203,17 +203,29 @@
+ unsigned spanFault;
+ }
+ extern "C" decltype(ja2_save_dialogue_span_187) __real_ja2_save_dialogue_span_187;
++size_t dialogueRetries;
+ extern "C" size_t __wrap_ja2_save_dialogue_span_187(Ja2SaveBytes input) {
++    check(input.data == spanData && input.len == spanLength, "retry input");
++    check(++dialogueRetries == 1 && spanFault != 0, "exactly one retry after disturbed answer");
+     const auto bytes = __real_ja2_save_dialogue_span_187(input);
+-    check(input.data == spanData && input.len == spanLength && bytes == spanExpected,
+-          "dialogue arguments and extent");
++    check(bytes == spanExpected, "retry extent");
++    return bytes;
++}
++extern "C" decltype(ja2_save_dialogue_prefix_checked_187) __real_ja2_save_dialogue_prefix_checked_187;
++extern "C" Ja2SaveObjectPrefix187 __wrap_ja2_save_dialogue_prefix_checked_187(Ja2SaveBytes input) {
++    dialogueRetries = 0;
++    auto answer = __real_ja2_save_dialogue_prefix_checked_187(input);
++    check(input.data == spanData && input.len == spanLength, "checked prefix input");
++    check(answer.length == spanExpected && answer.complement == ~answer.length, "checked prefix answer");
+     ++spanCalls;
+     switch (spanFault) {
+-        case 1: return bytes ? 0 : 4374;
+-        case 2: return bytes + 1;
+-        case 3: return SIZE_MAX;
+-        default: return bytes;
+-    }
++        case 1: answer.length = answer.length ? 0 : 4374; break;
++        case 2: ++answer.length; break;
++        case 3: answer.length = UINT64_MAX; break;
++        case 4: answer.complement ^= 1; break;
++        case 5: answer.length = UINT64_MAX; answer.complement = ~answer.length; break;
++    }
++    return answer;
+ }
+ #endif
+ namespace {
+@@ -229,6 +241,7 @@
+     check(bytes == expected, "dialogue extent");
+ #ifdef P710_RUST_SAVE
+     check(spanCalls == 1, "one dialogue call");
++        check(dialogueRetries == (spanFault ? 1u : 0u), "retry count after consumer");
+     spanData = nullptr;
+ #endif
+     record(limit);
+@@ -549,7 +562,16 @@
+     for (auto& profile:gMercProfiles) profile.Type=PROFILETYPE_NONE;
+ #ifdef P710_RUST_SAVE
+     if (argc == 2 && !std::strcmp(argv[1], "--dialogue-dispatch")) {
+-        for (spanFault = 1; spanFault <= 3; ++spanFault) dialogueSpans();
++#ifdef P710_RUST_SAVE
++                for (size_t length : {size_t(0), size_t(1), size_t(SIZE_MAX)}) {
++                    spanData = nullptr; spanLength = length; spanExpected = 0;
++                    spanCalls = 0; spanFault = 0;
++                    check(NativeTestDialogueSpan187(nullptr, length) == 0, "null checked prefix rejected");
++                    check(spanCalls == 1 && dialogueRetries == 0, "null call and retry counts");
++                }
++#endif
++
++        for (spanFault = 1; spanFault <= 5; ++spanFault) dialogueSpans();
+         std::puts("PASS: dialogue substitutions and retries");
+         return 0;
+     }
+--- a/tests/native-core/native_general_save_tests.cpp
++++ b/tests/native-core/native_general_save_tests.cpp
+@@ -147,17 +147,29 @@
+ unsigned spanFault;
+ }
+ extern "C" decltype(ja2_save_general_span_187) __real_ja2_save_general_span_187;
++size_t generalRetries;
+ extern "C" size_t __wrap_ja2_save_general_span_187(Ja2SaveBytes input) {
++    check(input.data == spanData && input.len == spanLength, "retry input");
++    check(++generalRetries == 1 && spanFault != 0, "exactly one retry after disturbed answer");
+     const auto bytes = __real_ja2_save_general_span_187(input);
+-    check(input.data == spanData && input.len == spanLength && bytes == spanExpected,
+-          "general span arguments and extent");
++    check(bytes == spanExpected, "retry extent");
++    return bytes;
++}
++extern "C" decltype(ja2_save_general_prefix_checked_187) __real_ja2_save_general_prefix_checked_187;
++extern "C" Ja2SaveObjectPrefix187 __wrap_ja2_save_general_prefix_checked_187(Ja2SaveBytes input) {
++    generalRetries = 0;
++    auto answer = __real_ja2_save_general_prefix_checked_187(input);
++    check(input.data == spanData && input.len == spanLength, "checked prefix input");
++    check(answer.length == spanExpected && answer.complement == ~answer.length, "checked prefix answer");
+     ++spanCalls;
+     switch (spanFault) {
+-        case 1: return bytes ? 0 : 4182;
+-        case 2: return bytes + 1;
+-        case 3: return SIZE_MAX;
+-        default: return bytes;
+-    }
++        case 1: answer.length = answer.length ? 0 : 4182; break;
++        case 2: ++answer.length; break;
++        case 3: answer.length = UINT64_MAX; break;
++        case 4: answer.complement ^= 1; break;
++        case 5: answer.length = UINT64_MAX; answer.complement = ~answer.length; break;
++    }
++    return answer;
+ }
+ #endif
+ namespace {
+@@ -173,6 +185,7 @@
+     check(bytes == expected, "general span extent");
+ #ifdef P710_RUST_SAVE
+     check(spanCalls == 1, "one general span call");
++        check(generalRetries == (spanFault ? 1u : 0u), "retry count after consumer");
+     spanData = nullptr;
+ #endif
+     emit({UINT32(limit), UINT32(bytes)});
+@@ -258,7 +271,16 @@
+ int main(int argc,char** argv){
+ #ifdef P710_RUST_SAVE
+     if (argc == 2 && !std::strcmp(argv[1], "--general-span-dispatch")) {
+-        for (spanFault = 1; spanFault <= 3; ++spanFault) generalSpans();
++#ifdef P710_RUST_SAVE
++                for (size_t length : {size_t(0), size_t(1), size_t(SIZE_MAX)}) {
++                    spanData = nullptr; spanLength = length; spanExpected = 0;
++                    spanCalls = 0; spanFault = 0;
++                    check(NativeTestGeneralSpan187(nullptr, length) == 0, "null checked prefix rejected");
++                    check(spanCalls == 1 && generalRetries == 0, "null call and retry counts");
++                }
++#endif
++
++        for (spanFault = 1; spanFault <= 5; ++spanFault) generalSpans();
+         std::puts("PASS: general span substitutions and retries");
+         return 0;
+     }
+--- a/tests/native-core/native_explosion_queue_save_tests.cpp
++++ b/tests/native-core/native_explosion_queue_save_tests.cpp
+@@ -203,17 +203,29 @@
+ unsigned spanFault;
+ }
+ extern "C" decltype(ja2_save_turn_span_187) __real_ja2_save_turn_span_187;
++size_t turnRetries;
+ extern "C" size_t __wrap_ja2_save_turn_span_187(Ja2SaveBytes input) {
++    check(input.data == spanData && input.len == spanLength, "retry input");
++    check(++turnRetries == 1 && spanFault != 0, "exactly one retry after disturbed answer");
+     const auto bytes = __real_ja2_save_turn_span_187(input);
+-    check(input.data == spanData && input.len == spanLength && bytes == spanExpected,
+-          "turn span arguments and extent");
++    check(bytes == spanExpected, "retry extent");
++    return bytes;
++}
++extern "C" decltype(ja2_save_turn_prefix_checked_187) __real_ja2_save_turn_prefix_checked_187;
++extern "C" Ja2SaveObjectPrefix187 __wrap_ja2_save_turn_prefix_checked_187(Ja2SaveBytes input) {
++    turnRetries = 0;
++    auto answer = __real_ja2_save_turn_prefix_checked_187(input);
++    check(input.data == spanData && input.len == spanLength, "checked prefix input");
++    check(answer.length == spanExpected && answer.complement == ~answer.length, "checked prefix answer");
+     ++spanCalls;
+     switch (spanFault) {
+-        case 1: return bytes ? 0 : 2726;
+-        case 2: return bytes + 1;
+-        case 3: return SIZE_MAX;
+-        default: return bytes;
+-    }
++        case 1: answer.length = answer.length ? 0 : 2726; break;
++        case 2: ++answer.length; break;
++        case 3: answer.length = UINT64_MAX; break;
++        case 4: answer.complement ^= 1; break;
++        case 5: answer.length = UINT64_MAX; answer.complement = ~answer.length; break;
++    }
++    return answer;
+ }
+ #endif
+ namespace {
+@@ -230,6 +242,7 @@
+     check(bytes == expected, "turn span extent");
+ #ifdef P710_RUST_SAVE
+     check(spanCalls == 1, "one turn span call");
++        check(turnRetries == (spanFault ? 1u : 0u), "retry count after consumer");
+     spanData = nullptr;
+ #endif
+     if (record) {
+@@ -339,17 +352,29 @@
+ unsigned blastFault;
+ }
+ extern "C" decltype(ja2_save_explosion_span_187) __real_ja2_save_explosion_span_187;
++size_t explosionRetries;
+ extern "C" size_t __wrap_ja2_save_explosion_span_187(Ja2SaveBytes input) {
++    check(input.data == blastData && input.len == blastLength, "retry input");
++    check(++explosionRetries == 1 && blastFault != 0, "exactly one retry after disturbed answer");
+     const auto bytes = __real_ja2_save_explosion_span_187(input);
+-    check(input.data == blastData && input.len == blastLength && bytes == blastExpected,
+-          "explosion span arguments and extent");
++    check(bytes == blastExpected, "retry extent");
++    return bytes;
++}
++extern "C" decltype(ja2_save_explosion_prefix_checked_187) __real_ja2_save_explosion_prefix_checked_187;
++extern "C" Ja2SaveObjectPrefix187 __wrap_ja2_save_explosion_prefix_checked_187(Ja2SaveBytes input) {
++    explosionRetries = 0;
++    auto answer = __real_ja2_save_explosion_prefix_checked_187(input);
++    check(input.data == blastData && input.len == blastLength, "checked prefix input");
++    check(answer.length == blastExpected && answer.complement == ~answer.length, "checked prefix answer");
+     ++blastCalls;
+     switch (blastFault) {
+-        case 1: return bytes ? 0 : 488;
+-        case 2: return bytes + 1;
+-        case 3: return SIZE_MAX;
+-        default: return bytes;
+-    }
++        case 1: answer.length = answer.length ? 0 : 488; break;
++        case 2: ++answer.length; break;
++        case 3: answer.length = UINT64_MAX; break;
++        case 4: answer.complement ^= 1; break;
++        case 5: answer.length = UINT64_MAX; answer.complement = ~answer.length; break;
++    }
++    return answer;
+ }
+ #endif
+ namespace {
+@@ -366,6 +391,7 @@
+     check(bytes == expected, "explosion span extent");
+ #ifdef P710_RUST_SAVE
+     check(blastCalls == 1, "one explosion span call");
++        check(explosionRetries == (blastFault ? 1u : 0u), "retry count after consumer");
+     blastData = nullptr;
+ #endif
+     if (blastRecord) {
+@@ -481,7 +507,16 @@
+     try {
+ #ifdef P710_RUST_SAVE
+         if (argc == 2 && !std::strcmp(argv[1], "--explosion-span-dispatch")) {
+-            for (blastFault = 1; blastFault <= 3; ++blastFault) blastSpans();
++#ifdef P710_RUST_SAVE
++                for (size_t length : {size_t(0), size_t(1), size_t(SIZE_MAX)}) {
++                    blastData = nullptr; blastLength = length; blastExpected = 0;
++                    blastCalls = 0; blastFault = 0;
++                    check(NativeTestExplosionSpan187(nullptr, length) == 0, "null checked prefix rejected");
++                    check(blastCalls == 1 && explosionRetries == 0, "null call and retry counts");
++                }
++#endif
++
++            for (blastFault = 1; blastFault <= 5; ++blastFault) blastSpans();
+             std::puts("PASS: explosion span substitutions and retries");
+             return 0;
+         }
+@@ -496,7 +531,16 @@
+ 
+ #ifdef P710_RUST_SAVE
+         if (argc == 2 && !std::strcmp(argv[1], "--turn-span-dispatch")) {
+-            for (spanFault = 1; spanFault <= 3; ++spanFault) turnSpans();
++#ifdef P710_RUST_SAVE
++                for (size_t length : {size_t(0), size_t(1), size_t(SIZE_MAX)}) {
++                    spanData = nullptr; spanLength = length; spanExpected = 0;
++                    spanCalls = 0; spanFault = 0;
++                    check(NativeTestTurnSpan187(nullptr, length) == 0, "null checked prefix rejected");
++                    check(spanCalls == 1 && turnRetries == 0, "null call and retry counts");
++                }
++#endif
++
++            for (spanFault = 1; spanFault <= 5; ++spanFault) turnSpans();
+             std::puts("PASS: turn span substitutions and retries");
+             return 0;
+         }

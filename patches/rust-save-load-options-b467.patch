@@ -1,0 +1,395 @@
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -6910,6 +6910,25 @@
+ 	LOAD_FAILURE_MESSAGE_SQUAD_RESOLUTION = 3,
+ };
+ 
++#ifdef P710_RUST_SAVE
++// Zero can mean acceptance. Require two witnesses for a scalar retry, then
++// confirm even a self-consistent answer against the original Rust inputs.
++template<class Checked, class Retry, class Confirm, class... Args>
++UINT32 LoadDecision(UINT32 maximum, UINT32 invalid, Checked checked, Retry retry,
++                    Confirm confirm, Args... args)
++{
++	const auto answer = checked(args...);
++	UINT32 code = answer.value;
++	if (answer.copy != code || answer.complement != ~code)
++	{
++		code = retry(args...);
++		const unsigned matches = unsigned(answer.value == code) + unsigned(answer.copy == code)
++			+ unsigned(answer.complement == ~code);
++		if (matches < 2) return invalid;
++	}
++	return code <= maximum && confirm(args..., code) == 1 ? code : invalid;
++}
++#else
+ bool InventoryResolutionRejected(UINT8 inventory, INT32 resolution)
+ {
+ 	return inventory == INVENTORY_NEW && resolution >= _640x480 && resolution < _800x600;
+@@ -6938,18 +6957,18 @@
+ 	return LOAD_PREFLIGHT_ACCEPTED;
+ }
+ 
++#endif
++
+ UINT32 ValidateSavedGamePreflight(const GAME_OPTIONS& options, UINT32 version,
+ 	INT32 resolution, bool profileAvailable, bool cheatEnabled)
+ {
+-	const UINT32 expected = ValidateSavedGamePreflightCpp(options, version, resolution,
+-		profileAvailable, cheatEnabled);
+ #ifdef P710_RUST_SAVE
+-	const UINT32 result = ja2_save_load_preflight(options.ubInventorySystem,
+-		options.ubAttachmentSystem, options.ubSquadSize, version, resolution,
+-		profileAvailable ? 1u : 0u, cheatEnabled ? 1u : 0u);
+-	return result == expected ? result : expected;
++	return LoadDecision(LOAD_PREFLIGHT_VERSION, UINT32_MAX,
++		ja2_save_load_preflight_checked, ja2_save_load_preflight, ja2_save_load_preflight_confirm,
++		options.ubInventorySystem, options.ubAttachmentSystem, options.ubSquadSize, version,
++		resolution, UINT8(profileAvailable), UINT8(cheatEnabled));
+ #else
+-	return expected;
++	return ValidateSavedGamePreflightCpp(options, version, resolution, profileAvailable, cheatEnabled);
+ #endif
+ }
+ 
+@@ -7064,6 +7083,7 @@
+ 		status.Team[team].bLastID.i = plan.last[team];
+ }
+ 
++#ifndef P710_RUST_SAVE
+ UINT32 ClassifySavedGameLoadFailureMessageCpp(UINT8 inventory, UINT8 squad,
+ 	INT32 resolution, bool profileAvailable)
+ {
+@@ -7075,6 +7095,8 @@
+ 		return LOAD_FAILURE_MESSAGE_SQUAD_RESOLUTION;
+ 	return LOAD_FAILURE_MESSAGE_GENERIC;
+ }
++
++#endif
+ 
+ class SaveInputGuard
+ {
+@@ -7166,14 +7188,12 @@
+ UINT32 ClassifySavedGameLoadFailureMessage(UINT8 inventory, UINT8 squad,
+ 	INT32 resolution, BOOLEAN profileAvailable)
+ {
+-	const UINT32 expected = ClassifySavedGameLoadFailureMessageCpp(inventory, squad,
+-		resolution, profileAvailable != FALSE);
+ #ifdef P710_RUST_SAVE
+-	const UINT32 result = ja2_save_load_failure_message(inventory, squad, resolution,
+-		profileAvailable ? 1u : 0u);
+-	return result == expected ? result : expected;
++	return LoadDecision(LOAD_FAILURE_MESSAGE_SQUAD_RESOLUTION, LOAD_FAILURE_MESSAGE_GENERIC,
++		ja2_save_load_failure_message_checked, ja2_save_load_failure_message,
++		ja2_save_load_failure_message_confirm, inventory, squad, resolution, UINT8(profileAvailable != FALSE));
+ #else
+-	return expected;
++	return ClassifySavedGameLoadFailureMessageCpp(inventory, squad, resolution, profileAvailable != FALSE);
+ #endif
+ }
+ 
+@@ -7182,14 +7202,13 @@
+ static SaveOptionSource GetSaveOptionSource(UINT32 version)
+ {
+     static_assert(NIV_SAVEGAME_DATATYPE_CHANGE == 102 && MOVED_GENERAL_INFO == 120);
+-    const auto expected = version >= MOVED_GENERAL_INFO ? SaveOptionSource::Front :
++#ifdef P710_RUST_SAVE
++    return static_cast<SaveOptionSource>(LoadDecision(UINT32(SaveOptionSource::Front),
++        UINT32(SaveOptionSource::Invalid), ja2_save_option_source_checked,
++        ja2_save_option_source, ja2_save_option_source_confirm, version));
++#else
++    return version >= MOVED_GENERAL_INFO ? SaveOptionSource::Front :
+         version < NIV_SAVEGAME_DATATYPE_CHANGE ? SaveOptionSource::OldInventory : SaveOptionSource::Header;
+-#ifdef P710_RUST_SAVE
+-    // Do not change the cursor or the fields to commit on a version mismatch.
+-    const auto source = static_cast<SaveOptionSource>(ja2_save_option_source(version));
+-    return source == expected ? source : SaveOptionSource::Invalid;
+-#else
+-    return expected;
+ #endif
+ }
+ 
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1296,6 +1296,8 @@
+     "LINKER:--wrap=ja2_save_completion"
+     "LINKER:--wrap=ja2_save_load_slot"
+     "LINKER:--wrap=ja2_save_option_source"
++    "LINKER:--wrap=ja2_save_option_source_checked"
++    "LINKER:--wrap=ja2_save_option_source_confirm"
+     "LINKER:--wrap=ja2_save_fixed_span"
+     "LINKER:--wrap=ja2_save_fixed_span_checked"
+     "LINKER:--wrap=ja2_save_event_span"
+@@ -1304,7 +1306,11 @@
+     "LINKER:--wrap=ja2_save_laptop_span_checked"
+     "LINKER:--wrap=ja2_save_profile_span_checked"
+     "LINKER:--wrap=ja2_save_load_preflight"
+-    "LINKER:--wrap=ja2_save_load_failure_message")
++    "LINKER:--wrap=ja2_save_load_preflight_checked"
++    "LINKER:--wrap=ja2_save_load_preflight_confirm"
++    "LINKER:--wrap=ja2_save_load_failure_message"
++    "LINKER:--wrap=ja2_save_load_failure_message_checked"
++    "LINKER:--wrap=ja2_save_load_failure_message_confirm")
+   add_test(NAME save.input_dispatch COMMAND p710_native_save_input_tests --dispatch)
+   add_test(NAME save.input_effects COMMAND p710_native_save_input_tests --effects)
+   add_test(NAME save.input_semantic_effects COMMAND p710_native_save_input_tests --semantic-effects)
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -295,6 +295,11 @@
+ bool headerReturns, headerPasses, optionsPasses, semanticMutation;
+ unsigned preflightCalls, messageCalls, semanticInjections;
+ unsigned totalSemanticInjections;
++bool invalidDecision, decisionRetry;
++#ifdef P710_RUST_SAVE
++unsigned sourceRetries, preflightRetries, messageRetries;
++unsigned sourceConfirms, preflightConfirms, messageConfirms;
++#endif
+ unsigned tacticalCalls, tacticalRustCalls, directTacticalRustCalls;
+ unsigned teamRustCalls, laptopRustCalls;
+ bool directTactical;
+@@ -436,6 +441,8 @@
+ void check(bool good) noexcept { if (!good) p.ok = false; }
+ bool has(unsigned fault) noexcept { return (p.spec.faults & fault) != 0; }
+ bool untouched() noexcept {
++    if (decisionRetry)
++        return !gpLoadBufferStart && giLoadBufferSize == 0 && gfBufferLoadFailed == FALSE;
+     if (optionRetry)
+         return !gpLoadBufferStart && giLoadBufferSize == 0 && gfBufferLoadFailed == TRUE;
+     return gpLoadBufferStart == &sentinel && giLoadBufferSize == -217
+@@ -688,7 +695,7 @@
+             const bool noFrontOptions = legacyOptions() || scenario == Scenario::Version || scenario == Scenario::OldCommit ||
+                 scenario == Scenario::TacticalShort109 || scenario == Scenario::TacticalShort110 ||
+                 scenario == Scenario::ClockShort109 || scenario == Scenario::ClockShort110;
+-            if (!noFrontOptions && !sourceEffect)
++            if (!noFrontOptions && !(sourceEffect && invalidDecision))
+                 emit(Options);
+             if (scenario == Scenario::Inventory || (optionCommit && !shortOptions && optionVersion >= 102))
+                 emit(Profile);
+@@ -778,7 +785,7 @@
+         scenario == Scenario::ClockEntry ? 1u : 0u;
+     check(tacticalCalls == (swapFixed ? 0u : expectedTactical));
+ #ifdef P710_RUST_SAVE
+-    check(tacticalRustCalls == tacticalCalls && fixedCalls == expectedTactical);
++    check(tacticalRustCalls == tacticalCalls && fixedCalls == (invalidDecision ? 0u : expectedTactical));
+ #else
+     check(tacticalRustCalls == 0 && fixedCalls == 0);
+ #endif
+@@ -811,12 +818,13 @@
+                 inventory = expectedOptions.ubInventorySystem;
+                 squad = expectedOptions.ubSquadSize;
+             }
++            if (invalidDecision) result = UINT32_MAX;
+             check(attempt.ubInventorySystem == inventory && attempt.ubSquadSize == squad
+                   && attempt.uiPreflightResult == result);
+             if (scenario == Scenario::Inventory)
+-                check(ClassifySavedGameLoadFailureMessage(inventory, squad, iResolution, FALSE) == 1);
++                check(ClassifySavedGameLoadFailureMessage(inventory, squad, iResolution, FALSE) == (invalidDecision ? 0u : 1u));
+             else if (scenario == Scenario::Attachment)
+-                check(ClassifySavedGameLoadFailureMessage(inventory, squad, iResolution, TRUE) == 3);
++                check(ClassifySavedGameLoadFailureMessage(inventory, squad, iResolution, TRUE) == (invalidDecision ? 0u : 3u));
+             else if (scenario == Scenario::Version)
+                 check(ClassifySavedGameLoadFailureMessage(inventory, squad, iResolution, TRUE) == 0);
+         }
+@@ -892,11 +900,33 @@
+     }
+     return value;
+ }
++static Ja2SaveLoadDecision damageDecision(Ja2SaveLoadDecision answer, uint32_t wrong) {
++    switch (prefixFault) {
++    case PrefixFault::Consistent: return {wrong, ~wrong, wrong};
++    case PrefixFault::BadRetry:
++    case PrefixFault::Value: answer.value = wrong; break;
++    case PrefixFault::Copy: answer.copy = wrong; break;
++    case PrefixFault::Complement: answer.complement = ~wrong; break;
++    case PrefixFault::Clean: break;
++    }
++    return answer;
++}
++
+ extern "C" uint32_t __wrap_ja2_save_load_preflight(
+     uint8_t inventory, uint8_t attachment, uint8_t squad, uint32_t version,
+     int32_t resolution, uint8_t profile, uint8_t cheat) {
+-    const uint32_t value = __real_ja2_save_load_preflight(
+-        inventory, attachment, squad, version, resolution, profile, cheat);
++    check(semanticMutation && ++preflightRetries == 1);
++    const auto value = __real_ja2_save_load_preflight(inventory, attachment, squad, version, resolution, profile, cheat);
++    return prefixFault == PrefixFault::BadRetry ? (value ? 0u : 2u) : value;
++}
++extern "C" decltype(ja2_save_load_preflight_checked) __real_ja2_save_load_preflight_checked;
++extern "C" decltype(ja2_save_load_preflight_checked) __wrap_ja2_save_load_preflight_checked;
++extern "C" Ja2SaveLoadDecision __wrap_ja2_save_load_preflight_checked(
++    uint8_t inventory, uint8_t attachment, uint8_t squad, uint32_t version,
++    int32_t resolution, uint8_t profile, uint8_t cheat) {
++    const auto answer = __real_ja2_save_load_preflight_checked(inventory, attachment, squad, version, resolution, profile, cheat);
++    const auto value = answer.value;
++    check(answer.copy == value && answer.complement == ~value);
+     uint32_t expected = 0;
+     if (scenario == Scenario::Inventory) expected = 1;
+     if (scenario == Scenario::Attachment) expected = 2;
+@@ -933,26 +963,60 @@
+               && version == MOVED_GENERAL_INFO && resolution == _1024x768
+               && profile == 1 && cheat == 0);
+     ++preflightCalls;
+-    if (semanticMutation) { ++semanticInjections; ++totalSemanticInjections; return (value + 1) % 5; }
+-    return value;
++    if (semanticMutation && prefixFault != PrefixFault::Clean) { ++semanticInjections; ++totalSemanticInjections; }
++    if (semanticMutation && prefixFault == PrefixFault::Value) return damageDecision(answer, (value + 1) % 5);
++    return semanticMutation ? damageDecision(answer, (value ? 0u : 2u)) : answer;
++}
++extern "C" decltype(ja2_save_load_preflight_confirm) __real_ja2_save_load_preflight_confirm;
++extern "C" decltype(ja2_save_load_preflight_confirm) __wrap_ja2_save_load_preflight_confirm;
++extern "C" uint8_t __wrap_ja2_save_load_preflight_confirm(
++    uint8_t inventory, uint8_t attachment, uint8_t squad, uint32_t version,
++    int32_t resolution, uint8_t profile, uint8_t cheat, uint32_t candidate) {
++    ++preflightConfirms;
++    return __real_ja2_save_load_preflight_confirm(inventory, attachment, squad, version, resolution, profile, cheat, candidate);
+ }
+ extern "C" uint32_t __wrap_ja2_save_load_failure_message(
+     uint8_t inventory, uint8_t squad, int32_t resolution, uint8_t profile) {
+-    const uint32_t value = __real_ja2_save_load_failure_message(
+-        inventory, squad, resolution, profile);
++    check(semanticMutation && ++messageRetries == 1);
++    const auto value = __real_ja2_save_load_failure_message(inventory, squad, resolution, profile);
++    return prefixFault == PrefixFault::BadRetry ? (value + 1) % 4 : value;
++}
++extern "C" decltype(ja2_save_load_failure_message_checked) __real_ja2_save_load_failure_message_checked;
++extern "C" decltype(ja2_save_load_failure_message_checked) __wrap_ja2_save_load_failure_message_checked;
++extern "C" Ja2SaveLoadDecision __wrap_ja2_save_load_failure_message_checked(
++    uint8_t inventory, uint8_t squad, int32_t resolution, uint8_t profile) {
++    const auto answer = __real_ja2_save_load_failure_message_checked(inventory, squad, resolution, profile);
++    const auto value = answer.value;
++    check(answer.copy == value && answer.complement == ~value);
+     uint32_t expected = 0;
+     if (scenario == Scenario::Inventory) expected = 1;
+     if (scenario == Scenario::Attachment) expected = 3;
+     check(!p.active && profile <= 1 && value == expected);
+     ++messageCalls;
+-    if (semanticMutation) { ++semanticInjections; ++totalSemanticInjections; return (value + 1) % 4; }
+-    return value;
++    if (semanticMutation && prefixFault != PrefixFault::Clean) { ++semanticInjections; ++totalSemanticInjections; }
++    return semanticMutation ? damageDecision(answer, (value + 1) % 4) : answer;
++}
++extern "C" decltype(ja2_save_load_failure_message_confirm) __real_ja2_save_load_failure_message_confirm;
++extern "C" decltype(ja2_save_load_failure_message_confirm) __wrap_ja2_save_load_failure_message_confirm;
++extern "C" uint8_t __wrap_ja2_save_load_failure_message_confirm(
++    uint8_t inventory, uint8_t squad, int32_t resolution, uint8_t profile, uint32_t candidate) {
++    ++messageConfirms;
++    return __real_ja2_save_load_failure_message_confirm(inventory, squad, resolution, profile, candidate);
+ }
+ extern "C" decltype(ja2_save_option_source) __real_ja2_save_option_source;
+ extern "C" decltype(ja2_save_option_source) __wrap_ja2_save_option_source;
+ extern "C" uint32_t __wrap_ja2_save_option_source(uint32_t version) {
+-    const auto source = __real_ja2_save_option_source(version);
+-    if (!p.active) return source;
++    check(sourceEffect && ++sourceRetries == 1);
++    const auto value = __real_ja2_save_option_source(version);
++    return prefixFault == PrefixFault::BadRetry ? 1u : value;
++}
++extern "C" decltype(ja2_save_option_source_checked) __real_ja2_save_option_source_checked;
++extern "C" decltype(ja2_save_option_source_checked) __wrap_ja2_save_option_source_checked;
++extern "C" Ja2SaveLoadDecision __wrap_ja2_save_option_source_checked(uint32_t version) {
++    const auto answer = __real_ja2_save_option_source_checked(version);
++    const auto value = answer.value;
++    check(answer.copy == value && answer.complement == ~value);
++    if (!p.active) return answer;
+     ++sourceCalls;
+     const UINT32 expected = optionCommit ? optionVersion : fixedEffect ? fixedVersion : scenario == Scenario::Version || scenario == Scenario::OldCommit ? 64 :
+         scenario == Scenario::TacticalShort109 || scenario == Scenario::ClockShort109 ? 109 :
+@@ -960,8 +1024,14 @@
+     const auto attempt = LastLoadAttemptState();
+     check(headerPasses && p.headerReached && gameStatePreserved() && p.world == 0 && !preflightCalls);
+     check(attempt.fHeaderAvailable && !attempt.fOptionsAvailable && attempt.uiSavedGameVersion == expected);
+-    check(version == expected && source == (expected < 102 ? 0u : expected < 120 ? 1u : 2u));
+-    return sourceEffect ? 1u : source;
++    check(version == expected && value == (expected < 102 ? 0u : expected < 120 ? 1u : 2u));
++    return sourceEffect ? damageDecision(answer, 1u) : answer;
++}
++extern "C" decltype(ja2_save_option_source_confirm) __real_ja2_save_option_source_confirm;
++extern "C" decltype(ja2_save_option_source_confirm) __wrap_ja2_save_option_source_confirm;
++extern "C" uint8_t __wrap_ja2_save_option_source_confirm(uint32_t version, uint32_t candidate) {
++    if (p.active) ++sourceConfirms;
++    return __real_ja2_save_option_source_confirm(version, candidate);
+ }
+ 
+ extern "C" decltype(ja2_save_fixed_span) __real_ja2_save_fixed_span;
+@@ -2017,14 +2087,15 @@
+     constexpr Scenario semanticScenarios[] = {
+         Scenario::Inventory, Scenario::Attachment, Scenario::Version, Scenario::OldCommit
+     };
+-    const unsigned runs = optionCommit ? 5u : fixedEffect ? 2 * prefixRuns : semantic || semanticEffects
++    const unsigned runs = sourceEffect ? prefixRuns : semanticEffects ? 4 * prefixRuns :
++        optionCommit ? 5u : fixedEffect ? 2 * prefixRuns : semantic
+         ? sizeof semanticScenarios / sizeof *semanticScenarios
+         : (eventCases ? (laptopEffect ? sizeof laptopFaults / sizeof *laptopFaults : laptopCases ? laptopAbsentCase + 1u : eventEffects ? 4 * prefixRuns : 3u) : tacticalShort || clockShort ? 2u :
+             (headerReturns || preflight || commit || tacticalReject || tacticalTeamReject || tacticalEntry || clockEntry
+             ? 1u
+             : (effects ? sizeof targets / sizeof *targets : sizeof cases / sizeof *cases)));
+     for (unsigned iCase = 0; iCase < runs; ++iCase) {
+-        scenario = semantic || semanticEffects ? semanticScenarios[iCase] :
++        scenario = semantic || semanticEffects ? semanticScenarios[semanticEffects ? iCase / prefixRuns : iCase] :
+             (tacticalShort ? (iCase ? Scenario::TacticalShort110 : Scenario::TacticalShort109) :
+                 (clockShort ? (iCase ? Scenario::ClockShort110 : Scenario::ClockShort109) :
+                     (preflight ? Scenario::InvalidOptions : (commit ? Scenario::Commit :
+@@ -2033,6 +2104,14 @@
+                             (tacticalEntry ? Scenario::TacticalEntry :
+                                 (clockEntry ? Scenario::ClockEntry : Scenario::Ordinary))))))));
+         prefixFault = prefixFaults[iCase % prefixRuns];
++        decisionRetry = invalidDecision && (sourceEffect || scenario == Scenario::OldCommit);
++        invalidDecision = (sourceEffect || semanticEffects) && prefixRejected();
++        if (sourceEffect) scenario = invalidDecision ? Scenario::InvalidOptions : Scenario::Commit;
++        if (semanticEffects) swapFixed = invalidDecision && scenario == Scenario::OldCommit;
++#ifdef P710_RUST_SAVE
++        sourceRetries = preflightRetries = messageRetries = 0;
++        sourceConfirms = preflightConfirms = messageConfirms = 0;
++#endif
+         fixedRetries = eventRetries = 0;
+         if (fixedEffect) {
+             scenario = Scenario::OldCommit;
+@@ -2086,7 +2165,14 @@
+         if (scenario == Scenario::ClockShort110)
+             p.spec = {headerBytes + sizeof(TacticalStatusType) + 2 * sizeof(INT16) + sizeof(INT8)
+                 + GAME_CLOCK_WIRE_BYTES - 1, 0};
+-        if (optionRetry) {
++        if (decisionRetry) {
++            const auto previous = LastLoadAttemptState();
++            check(gameStatePreserved() && untouched() && !is_networked && gbSaveGameArray[0]
++                  && previous.fPreservedCurrentState && previous.fHeaderAvailable
++                  && previous.uiSavedGameVersion == (sourceEffect ? 120u : 64u)
++                  && previous.fOptionsAvailable == !sourceEffect
++                  && (sourceEffect || previous.uiPreflightResult == UINT32_MAX));
++        } else if (optionRetry) {
+             // Do not reinitialise the engine between the failed read and its retry.
+             const auto previous = LastLoadAttemptState();
+             check(gameStatePreserved() && untouched() && !is_networked && gbSaveGameArray[0]
+@@ -2154,6 +2240,13 @@
+             scenario == Scenario::Attachment || scenario == Scenario::Version ? 1u : 0u;
+         check(preflightCalls == expectedPreflightCalls && messageCalls == expectedMessageCalls);
+         const bool prefixRetry = prefixFault != PrefixFault::Consistent && prefixFault != PrefixFault::Clean;
++        check(sourceRetries == unsigned(sourceEffect && prefixRetry));
++        check(preflightRetries == unsigned(semanticEffects && prefixRetry));
++        check(messageRetries == expectedMessageCalls * unsigned(semanticEffects && prefixRetry));
++        const bool badRetry = prefixFault == PrefixFault::BadRetry;
++        check(sourceConfirms == unsigned(headerPasses && !(sourceEffect && badRetry)));
++        check(preflightConfirms == expectedPreflightCalls * unsigned(!(semanticEffects && badRetry)));
++        check(messageConfirms == expectedMessageCalls * unsigned(!(semanticEffects && badRetry)));
+         check(fixedRetries == unsigned(fixedEffect && prefixRetry));
+         check(eventRetries == unsigned(eventEffects && prefixRetry));
+         if (fixedEffect)
+@@ -2169,7 +2262,7 @@
+         if (laptopCases) check(laptopProfiles == (eventRead ? fixtureProfiles : 0u));
+         // The short header must fail in C++ before any field access or ABI call.
+         if (laptopCases) check(laptopRustCalls == (laptopCase == 0 || laptopCase == laptopAbsentCase ? 0u : 1u));
+-        check(semanticInjections == (semanticEffects
++        check(semanticInjections == (semanticEffects && prefixFault != PrefixFault::Clean
+             ? expectedPreflightCalls + expectedMessageCalls : 0u));
+ #else
+         check(sourceCalls == 0 && eventSpanCalls == 0 && laptopRustCalls == 0);
+@@ -2191,7 +2284,7 @@
+             std::putchar('\n');
+         }
+ 
+-        if (shortOptions) {
++        if (shortOptions || (invalidDecision && (sourceEffect || scenario == Scenario::OldCommit))) {
+             if (!p.ok || p.backendOwned || p.buffer || p.depth || p.frees != 1) return 1;
+             continue;
+         }

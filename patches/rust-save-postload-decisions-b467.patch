@@ -1,0 +1,389 @@
+--- a/Ja2/SavePostLoadRepairs.inc
++++ b/Ja2/SavePostLoadRepairs.inc
+@@ -1,18 +1,38 @@
+ // The clock, mail, order and sector callbacks can change the version.
+ // Sample each input at its original decision, after the previous callback.
++#ifdef P710_RUST_SAVE
++static_assert(std::is_same_v<decltype(&ja2_save_merc_intro), UINT8 (*)(UINT8, UINT32, UINT8, UINT8)>);
++static_assert(std::is_same_v<decltype(&ja2_save_merc_intro_confirm), UINT8 (*)(UINT8, UINT32, UINT8, UINT8, UINT8)>);
++static_assert(std::is_same_v<decltype(&ja2_save_cancel_orders), UINT8 (*)(UINT32)>);
++static_assert(std::is_same_v<decltype(&ja2_save_cancel_orders_confirm), UINT8 (*)(UINT32, UINT8)>);
++static_assert(std::is_same_v<decltype(&ja2_save_tixa_map), UINT8 (*)(UINT32, UINT8, UINT8)>);
++static_assert(std::is_same_v<decltype(&ja2_save_tixa_map_confirm), UINT8 (*)(UINT32, UINT8, UINT8, UINT8)>);
++static_assert(std::is_same_v<decltype(&ja2_save_merc_day), UINT8 (*)(UINT32, UINT8)>);
++static_assert(std::is_same_v<decltype(&ja2_save_merc_day_confirm), UINT8 (*)(UINT32, UINT8, UINT8)>);
++static_assert(std::is_same_v<decltype(&ja2_save_merc_index), UINT8 (*)(UINT32, Ja2MercOffers)>);
++static_assert(std::is_same_v<decltype(&ja2_save_merc_index_confirm), UINT8 (*)(UINT32, Ja2MercOffers, UINT8)>);
++static_assert(sizeof(Ja2MercOffers) == 765 && alignof(Ja2MercOffers) == 1);
++static_assert(std::is_same_v<decltype(Ja2MercOffers::rows), UINT8[255][3]>);
++
++// Only retry the pure decision. Both calls receive the same input snapshot.
++template<typename Plan, typename Confirm, typename... Inputs>
++static bool ConfirmPostLoad(UINT8& result, Plan plan, Confirm confirm, const Inputs&... inputs)
++{
++	for (unsigned attempt = 0; attempt < 2; ++attempt)
++	{
++		result = plan(inputs...);
++		if (confirm(inputs..., result) == 1) return true;
++	}
++	return false;
++}
++#endif
++
++// Zero means success, including the native path. Stop at the first unconfirmed step.
+ static UINT8 ApplyPostLoadRepairs()
+ {
+-	UINT8 fallbacks = 0;
+-#ifdef P710_RUST_SAVE
+-	auto select = [&](UINT8 bit, UINT8 proposed, UINT8 expected) {
+-		if (proposed == expected) return proposed;
+-		fallbacks |= bit;
+-		return expected;
+-	};
+-#endif
+ 	const auto all = gGameExternalOptions.fAllMercsAvailable;
+ 	const UINT32 today = all == TRUE ? GetWorldDay() : 0;
+-	bool bookmarked = false, sent = false;
++	[[maybe_unused]] bool bookmarked = false, sent = false;
+ 	if (today >= 3)
+ 	{
+ 		for (const auto id : LaptopSaveInfo.iBookMarkList)
+@@ -21,9 +41,12 @@
+ 			if (mail->ubSender == 4) { sent = true; break; }
+ 	}
+ #ifndef JA2UB
++#ifdef P710_RUST_SAVE
++	UINT8 intro;
++	if (!ConfirmPostLoad(intro, ja2_save_merc_intro, ja2_save_merc_intro_confirm,
++		all, today, bookmarked, sent)) return 1;
++#else
+ 	bool intro = today >= 3 && !bookmarked && !sent;
+-#ifdef P710_RUST_SAVE
+-	intro = select(1, ja2_save_merc_intro(all, today, bookmarked, sent), intro);
+ #endif
+ 	if (intro)
+ 		AddEmail(MERC_INTRO, MERC_INTRO_LENGTH, SPECK_FROM_MERC, GetWorldTotalMin(),
+@@ -32,9 +55,12 @@
+ 
+ 	UpdatePersistantGroupsFromOldSave(guiCurrentSaveGameVersion);
+ 	const UINT32 orderVersion = guiCurrentSaveGameVersion;
++#ifdef P710_RUST_SAVE
++	UINT8 cancel;
++	if (!ConfirmPostLoad(cancel, ja2_save_cancel_orders, ja2_save_cancel_orders_confirm,
++		orderVersion)) return 1;
++#else
+ 	bool cancel = orderVersion <= 40;
+-#ifdef P710_RUST_SAVE
+-	cancel = select(2, ja2_save_cancel_orders(orderVersion), cancel);
+ #endif
+ 	if (cancel) CancelAllPendingBRPurchaseOrders();
+ 
+@@ -42,9 +68,12 @@
+ 	const bool legacyMap = mapVersion < FIXED_CREPITUS_IN_REALISTIC_GAME_MODE;
+ 	const bool sciFi = legacyMap && gGameOptions.ubGameStyle == STYLE_SCIFI;
+ 	const bool crepitus = sciFi && gGameExternalOptions.fEnableCrepitus;
++#ifdef P710_RUST_SAVE
++	UINT8 alternate;
++	if (!ConfirmPostLoad(alternate, ja2_save_tixa_map, ja2_save_tixa_map_confirm,
++		mapVersion, sciFi, crepitus)) return 1;
++#else
+ 	bool alternate = legacyMap && !crepitus;
+-#ifdef P710_RUST_SAVE
+-	alternate = select(4, ja2_save_tixa_map(mapVersion, sciFi, crepitus), alternate);
+ #endif
+ 	if (alternate)
+ 		if (auto* sector = FindUnderGroundSector(9, 10, 1))
+@@ -53,22 +82,28 @@
+ 	const UINT32 mercVersion = guiCurrentSaveGameVersion;
+ 	const bool legacyMerc = mercVersion < FIXED_MERC_NOT_AVAILABLE_ON_MERC_WEBSITE;
+ 	const UINT8 last = legacyMerc ? LaptopSaveInfo.gubLastMercIndex : 0;
++#ifdef P710_RUST_SAVE
++	UINT8 checkDay;
++	if (!ConfirmPostLoad(checkDay, ja2_save_merc_day, ja2_save_merc_day_confirm,
++		mercVersion, last)) return 1;
++#else
+ 	bool checkDay = legacyMerc && last <= 6;
+-#ifdef P710_RUST_SAVE
+-	checkDay = select(8, ja2_save_merc_day(mercVersion, last), checkDay);
+ #endif
+-	if (!checkDay) return fallbacks;
++	if (!checkDay) return 0;
+ 
+ 	const UINT32 day = GetWorldDay();
+ 	static_assert(NUM_PROFILES == 255);
+ #ifdef P710_RUST_SAVE
+-	static_assert(sizeof(Ja2MercOffers) == 765 && alignof(Ja2MercOffers) == 1);
+ 	Ja2MercOffers offers{};
++	UINT8 index;
++#else
++	UINT8 index = 255; // No correction before day 30.
+ #endif
+-	UINT8 index = 255; // No correction before day 30.
+ 	if (day >= 30)
+ 	{
++#ifndef P710_RUST_SAVE
+ 		UINT8 count = 0;
++#endif
+ 		for (unsigned i = 0; i < NUM_PROFILES; ++i)
+ 		{
+ 			const auto& entry = gConditionsForMercAvailability[i];
+@@ -78,14 +113,17 @@
+ 			offers.rows[i][0] = entry.ProfilId;
+ 			offers.rows[i][1] = entry.NewMercsAvailable;
+ 			offers.rows[i][2] = initial;
++#else
++			if (entry.NewMercsAvailable == TRUE || initial == TRUE) ++count;
+ #endif
+-			if (entry.NewMercsAvailable == TRUE || initial == TRUE) ++count;
+ 		}
++#ifndef P710_RUST_SAVE
+ 		index = count ? count - 1 : 0;
++#endif
+ 	}
+ #ifdef P710_RUST_SAVE
+-	index = select(16, ja2_save_merc_index(day, offers), index);
++	if (!ConfirmPostLoad(index, ja2_save_merc_index, ja2_save_merc_index_confirm, day, offers)) return 1;
+ #endif
+ 	if (index != 255) LaptopSaveInfo.gubLastMercIndex = index;
+-	return fallbacks;
++	return 0;
+ }
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -9677,7 +9677,11 @@
+ 	UINT8 finalFallbacks;
+ 	if (!ReadFinalBlocks(fileBuffer, saveInput, finalFallbacks)) return FALSE;
+ 
++#ifdef P710_RUST_SAVE
++	if (ApplyPostLoadRepairs()) return FALSE;
++#else
+ 	ApplyPostLoadRepairs();
++#endif
+ 
+ 	UINT8 worldFallbacks;
+ 	if (RestoreLoadedWorld(SaveGameHeader.fWorldLoaded, ubSavedGameID, worldFallbacks) == WorldRestore::ExitDialog)
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -753,6 +753,11 @@
+   add_dependencies(p710_native_postload_save_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_postload_save_tests PRIVATE P710_RUST_SAVE)
+   target_link_options(p710_native_postload_save_tests PRIVATE
++    "LINKER:--wrap=ja2_save_merc_intro_confirm"
++    "LINKER:--wrap=ja2_save_cancel_orders_confirm"
++    "LINKER:--wrap=ja2_save_tixa_map_confirm"
++    "LINKER:--wrap=ja2_save_merc_day_confirm"
++    "LINKER:--wrap=ja2_save_merc_index_confirm"
+     "LINKER:--wrap=ja2_save_merc_intro"
+     "LINKER:--wrap=ja2_save_cancel_orders"
+     "LINKER:--wrap=ja2_save_tixa_map"
+--- a/tests/native-core/native_postload_save_tests.cpp
++++ b/tests/native-core/native_postload_save_tests.cpp
+@@ -4,6 +4,7 @@
+ #include <cstdlib>
+ #include <cstring>
+ #include <vector>
++#include <type_traits>
+ namespace {
+ using Words=std::vector<UINT32>;
+ Words actions;
+@@ -13,7 +14,7 @@
+ UINT32 guiCurrentSaveGameVersion,firstDay,followingDay;
+ // Constants and scalar widths verified separately against engine headers.
+ constexpr unsigned MAX_BOOKMARKS=20,NUM_PROFILES=255,STYLE_SCIFI=1,SF_USE_ALTERNATE_MAP=64;
+-constexpr unsigned MERC_INTRO=19,MERC_INTRO_LENGTH=5,SPECK_FROM_MERC=4,TYPE_EMAIL_EMAIL_EDT=0,XML_SPECK_INTRO=18;
++[[maybe_unused]] constexpr unsigned MERC_INTRO=19,MERC_INTRO_LENGTH=5,SPECK_FROM_MERC=4,TYPE_EMAIL_EMAIL_EDT=0,XML_SPECK_INTRO=18;
+ struct { BOOLEAN fAllMercsAvailable,fEnableCrepitus; } gGameExternalOptions;
+ struct { UINT8 ubGameStyle; } gGameOptions;
+ struct { INT32 iBookMarkList[MAX_BOOKMARKS]; UINT8 gubLastMercIndex; } LaptopSaveInfo;
+@@ -38,8 +39,8 @@
+     const auto result=days++?followingDay:firstDay;
+     event(1,result);return result;
+ }
+-UINT32 GetWorldTotalMin(){event(2,43217);return 43217;}
+-void AddEmail(INT32 offset,INT32 length,UINT8 sender,INT32 date,INT32 position,INT16 destination,UINT8 type,UINT16 xml){
++[[maybe_unused]] UINT32 GetWorldTotalMin(){event(2,43217);return 43217;}
++[[maybe_unused]] void AddEmail(INT32 offset,INT32 length,UINT8 sender,INT32 date,INT32 position,INT16 destination,UINT8 type,UINT16 xml){
+     check(offset==19 && length==5 && sender==4 && date==43217 && position==-1 && destination==-1 && !type && xml==18,"intro");
+     event(3,date);
+ }
+@@ -52,45 +53,104 @@
+ #ifdef P710_RUST_SAVE
+ #include "ja2_save.h"
+ namespace {
+-unsigned plans,substitute;
+-UINT8 rejected;
+-UINT8 propose(unsigned id,UINT8 value,UINT8 expected){
+-    check(id==++plans && value==expected,"Rust decision");
+-    if(!substitute)return value;
+-    rejected|=1u<<(id-1);
+-    if(substitute==1)return value==255?254:255;
+-    if(substitute==2)return value?0:1;
+-    return value==2?3:2;
+-}
++unsigned plans, confirmations, substitute, persistent, attempts;
++UINT8 proposed, expectedValue;
++bool retry;
++Words inputs;
++Ja2MercOffers savedOffers;
++UINT8 propose(unsigned id, UINT8 value, UINT8 expected){
++    if (!retry) { ++plans; attempts = 0; }
++    check(id == plans && value == expected && ++attempts <= 2, "Rust decision");
++    expectedValue = value;
++    proposed = value;
++    if ((!persistent || persistent == id) && (!retry || persistent)) {
++        if (substitute == 1) proposed = value == 255 ? 254 : 255;
++        if (substitute == 2) proposed = value ? 0 : 1;
++        if (substitute == 3) proposed = value == 2 ? 3 : 2;
++    }
++    return proposed;
++}
++UINT8 confirm(unsigned id, UINT8 action, UINT8 valid){
++    check(id == plans && action == proposed && valid == (action == expectedValue), "confirmation");
++    ++confirmations;
++    if ((!persistent || persistent == id) && (!retry || persistent)) {
++        if (substitute == 4) valid = 0;
++        if (substitute == 5) valid = 2;
++    }
++    retry = valid != 1;
++    return valid;
++}
++}
++extern "C" UINT8 __real_ja2_save_merc_intro_confirm(UINT8, UINT32, UINT8, UINT8, UINT8);
++extern "C" UINT8 __wrap_ja2_save_merc_intro_confirm(UINT8 all, UINT32 day, UINT8 bookmarked, UINT8 sent, UINT8 action) {
++    check(inputs == Words{all,day,bookmarked,sent}, "confirmation inputs");
++    return confirm(1, action, __real_ja2_save_merc_intro_confirm(all, day, bookmarked, sent, action));
++}
++extern "C" UINT8 __real_ja2_save_cancel_orders_confirm(UINT32, UINT8);
++extern "C" UINT8 __wrap_ja2_save_cancel_orders_confirm(UINT32 version, UINT8 action) {
++    check(inputs == Words{version}, "confirmation inputs");
++    return confirm(2, action, __real_ja2_save_cancel_orders_confirm(version, action));
++}
++extern "C" UINT8 __real_ja2_save_tixa_map_confirm(UINT32, UINT8, UINT8, UINT8);
++extern "C" UINT8 __wrap_ja2_save_tixa_map_confirm(UINT32 version, UINT8 sci_fi, UINT8 crepitus, UINT8 action) {
++    check(inputs == Words{version,sci_fi,crepitus}, "confirmation inputs");
++    return confirm(3, action, __real_ja2_save_tixa_map_confirm(version, sci_fi, crepitus, action));
++}
++extern "C" UINT8 __real_ja2_save_merc_day_confirm(UINT32, UINT8, UINT8);
++extern "C" UINT8 __wrap_ja2_save_merc_day_confirm(UINT32 version, UINT8 last_index, UINT8 action) {
++    check(inputs == Words{version,last_index}, "confirmation inputs");
++    return confirm(4, action, __real_ja2_save_merc_day_confirm(version, last_index, action));
++}
++extern "C" UINT8 __real_ja2_save_merc_index_confirm(UINT32, Ja2MercOffers, UINT8);
++extern "C" UINT8 __wrap_ja2_save_merc_index_confirm(UINT32 day, Ja2MercOffers offers, UINT8 action) {
++    check(inputs == Words{day}, "confirmation inputs");
++    check(!std::memcmp(&savedOffers, &offers, sizeof offers), "confirmation offers");
++    return confirm(5, action, __real_ja2_save_merc_index_confirm(day, offers, action));
+ }
+ extern "C" UINT8 __real_ja2_save_merc_intro(UINT8,UINT32,UINT8,UINT8);
+ extern "C" UINT8 __wrap_ja2_save_merc_intro(UINT8 all,UINT32 day,UINT8 book,UINT8 sent){
+     check(all==gGameExternalOptions.fAllMercsAvailable && day==(all==1?firstDay:0) &&
+           days==unsigned(all==1) && actions.size()==3*days,"intro timing");
++    inputs = {all,day,book,sent};
+     return propose(1,__real_ja2_save_merc_intro(all,day,book,sent),all==1 && day>=3 && !book && !sent);
+ }
+ extern "C" UINT8 __real_ja2_save_cancel_orders(UINT32);
+ extern "C" UINT8 __wrap_ja2_save_cancel_orders(UINT32 v){
+     check(v==guiCurrentSaveGameVersion && actions.size()>=3 && actions[actions.size()-3]==4,"after groups");
++    inputs = {v};
+     return propose(2,__real_ja2_save_cancel_orders(v),v<41);
+ }
+ extern "C" UINT8 __real_ja2_save_tixa_map(UINT32,UINT8,UINT8);
+ extern "C" UINT8 __wrap_ja2_save_tixa_map(UINT32 v,UINT8 style,UINT8 enabled){
+-    check(v==guiCurrentSaveGameVersion,"map version");
++    check(v == guiCurrentSaveGameVersion && style == (v < 122 && gGameOptions.ubGameStyle == 1) &&
++          enabled == (style && gGameExternalOptions.fEnableCrepitus), "conditional map inputs");
++    inputs = {v,style,enabled};
+     return propose(3,__real_ja2_save_tixa_map(v,style,enabled),v<=121 &&
+                    (gGameOptions.ubGameStyle!=1 || !gGameExternalOptions.fEnableCrepitus));
+ }
+ extern "C" UINT8 __real_ja2_save_merc_day(UINT32,UINT8);
+ extern "C" UINT8 __wrap_ja2_save_merc_day(UINT32 v,UINT8 last){
+     check(v==guiCurrentSaveGameVersion && last==(v<123?LaptopSaveInfo.gubLastMercIndex:0),"availability version");
++    inputs = {v,last};
+     return propose(4,__real_ja2_save_merc_day(v,last),v<=122 && last<7);
+ }
+ extern "C" UINT8 __real_ja2_save_merc_index(UINT32,Ja2MercOffers);
+ extern "C" UINT8 __wrap_ja2_save_merc_index(UINT32 day,Ja2MercOffers offers){
+     check(!actions.empty() && actions[actions.size()-3]==1 && day==actions.back(),"second day");
++    Ja2MercOffers snapshot{};
++    if (day >= 30) for (unsigned i = 0; i < NUM_PROFILES; ++i) {
++        const auto& m = gConditionsForMercAvailability[i];
++        if (!m.ProfilId) continue;
++        snapshot.rows[i][0] = m.ProfilId;
++        snapshot.rows[i][1] = m.NewMercsAvailable;
++        if (m.NewMercsAvailable != 1) snapshot.rows[i][2] = m.StartMercsAvailable;
++    }
++    check(!std::memcmp(&offers, &snapshot, sizeof offers), "all 765 bytes");
+     unsigned n=0;
+     for(const auto& m:gConditionsForMercAvailability)
+         n+=m.ProfilId && (m.NewMercsAvailable==1 || m.StartMercsAvailable==1);
++    inputs = {day};
++    savedOffers = offers;
+     return propose(5,__real_ja2_save_merc_index(day,offers),day<30?255:n?n-1:0);
+ }
+ #endif
+@@ -98,12 +158,20 @@
+ #include "SavePostLoadRepairs.inc"
+ void isolated(){
+ #ifdef P710_RUST_SAVE
+-    plans=rejected=0;
++    retry = false;
++    confirmations = plans = 0;
++#ifdef JA2UB
++    ++plans;
++#endif
+ #endif
+     const auto mask=ApplyPostLoadRepairs();
+ #ifdef P710_RUST_SAVE
+     check(plans==(days>unsigned(gGameExternalOptions.fAllMercsAvailable==1)?5u:4u),"plan count");
+-    check(mask==rejected,"selected adapter branches");
++    unsigned decisions = plans;
++#ifdef JA2UB
++    --decisions;
++#endif
++    check(!mask && !retry && confirmations == decisions * (substitute ? 2 : 1), "bounded retry");
+ #else
+     check(!mask,"native selection");
+ #endif
+@@ -159,11 +227,39 @@
+ #ifdef P710_RUST_SAVE
+     if(argc==2 && !std::strcmp(argv[1],"--postload-dispatch")){
+         matrix();const auto reference=trace;
+-        for(unsigned bad=1;bad<=3;bad++){
++        for(unsigned bad=1;bad<=5;bad++){
+             substitute=bad;matrix();check(trace==reference,"substitution trace");
+             substitute=0;matrix();check(trace==reference,"follow-up trace");
+         }
+-        std::puts("PASS: postload substitutions and clean follow-ups");
++        for (unsigned stage = 1; stage <= 5; ++stage) {
++#ifdef JA2UB
++            if (stage == 1) continue;
++#endif
++            for (unsigned bad = 1; bad <= 5; ++bad) {
++                actions.clear(); days = changeAt = confirmations = plans = 0; retry = false;
++#ifdef JA2UB
++                ++plans;
++#endif
++                firstDay = 3; followingDay = 30; guiCurrentSaveGameVersion = 40;
++                gGameExternalOptions = {1, 0}; gGameOptions.ubGameStyle = 1;
++                LaptopSaveInfo = {}; LaptopSaveInfo.gubLastMercIndex = 6; pEmailList = nullptr;
++                testSector.uiFlags = 0; sectorMode = 1;
++                persistent = stage; substitute = bad;
++                check(ApplyPostLoadRepairs() && plans == stage && attempts == 2, "persistent rejection");
++                Words expected{1,40,3};
++#ifndef JA2UB
++                if (stage > 1) expected.insert(expected.end(), {2,40,43217,3,40,43217});
++#endif
++                if (stage > 1) expected.insert(expected.end(), {4,40,40});
++                if (stage > 2) expected.insert(expected.end(), {5,40,0});
++                if (stage > 3) expected.insert(expected.end(), {6,40,1});
++                if (stage > 4) expected.insert(expected.end(), {1,40,30});
++                check(actions == expected && testSector.uiFlags == (stage > 3 ? 64u : 0u) &&
++                      LaptopSaveInfo.gubLastMercIndex == 6, "confirmed prefix only");
++                persistent = substitute = 0; matrix(); check(trace == reference, "clean follow-up");
++            }
++        }
++        std::puts("PASS: postload confirmations, persistent rejection and clean follow-ups");
+         return 0;
+     }
+ #endif

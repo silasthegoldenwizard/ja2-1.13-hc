@@ -1,0 +1,322 @@
+--- a/TacticalAI/NPC.cpp
++++ b/TacticalAI/NPC.cpp
+@@ -10,6 +10,7 @@
+ #include <utility>
+ #ifdef P710_RUST_SAVE
+ #include "ja2_save.h"
++#include <type_traits>
+ #endif
+ 	#include "Isometric Utils.h"
+ 	#include "Quests.h"
+@@ -3373,24 +3374,38 @@
+ constexpr UINT32 RefreshCount = sizeof(QuoteRefresh) / sizeof(QuoteRefresh[0]);
+ struct QuoteLoadPlan { UINT32 profiles, sectors, firstRefresh; };
+ 
++#ifdef P710_RUST_SAVE
++static_assert(std::is_same_v<decltype(&ja2_save_npc_quotes), Ja2SaveNpcQuotes (*)(UINT32, UINT8)>);
++static_assert(std::is_same_v<decltype(&ja2_save_npc_quotes_confirm), UINT8 (*)(UINT32, UINT8, Ja2SaveNpcQuotes)>);
++static_assert(std::is_same_v<decltype(&ja2_save_npc_replacement), UINT8 (*)(UINT32, UINT8, UINT32, UINT32)>);
++static_assert(std::is_same_v<decltype(&ja2_save_npc_replacement_confirm), UINT8 (*)(UINT32, UINT8, UINT32, UINT32, UINT8)>);
++static_assert(sizeof(Ja2SaveNpcQuotes) == 4 && alignof(Ja2SaveNpcQuotes) == alignof(UINT16));
++static_assert(std::is_same_v<decltype(Ja2SaveNpcQuotes::profiles), UINT16> && offsetof(Ja2SaveNpcQuotes, profiles) == 0);
++static_assert(std::is_same_v<decltype(Ja2SaveNpcQuotes::sectors), UINT8> && offsetof(Ja2SaveNpcQuotes, sectors) == 2);
++static_assert(std::is_same_v<decltype(Ja2SaveNpcQuotes::first_refresh), UINT8> && offsetof(Ja2SaveNpcQuotes, first_refresh) == 3);
++#endif
++
+ QuoteLoadPlan QuotePlan(UINT32 version, bool backup)
+ {
+ 	static_assert(STOMP12_SAVEGAME_DATATYPE_CHANGE == 111 && WALDO_CAN_REPAIR_HELICOPTER == 149);
++#ifdef P710_RUST_SAVE
++	static_assert(RefreshCount == 11 && NUM_PROFILES == 255 && NUM_CIVQUOTE_SECTORS == 20);
++	for (unsigned attempt = 0; attempt < 2; ++attempt)
++	{
++		const auto plan = ja2_save_npc_quotes(version, backup);
++		if (ja2_save_npc_quotes_confirm(version, backup, plan) == 1 &&
++		    plan.first_refresh <= RefreshCount && plan.sectors <= NUM_CIVQUOTE_SECTORS)
++			return {plan.profiles, plan.sectors, plan.first_refresh};
++	}
++	return {}; // No valid plan has zero profiles.
++#else
+ 	const UINT32 profiles = !backup && version < 44 ? MAX_NUM_SOLDIERS :
+ 		version < 111 ? NUM_PROFILES_v111 : NUM_PROFILES;
+ 	const UINT32 sectors = !backup && version >= 56 ? NUM_CIVQUOTE_SECTORS : 0;
+-#ifdef P710_RUST_SAVE
+-	const auto result = ja2_save_npc_quotes(version, backup);
+-	const auto first = result.first_refresh;
+-	if (result.profiles == profiles && result.sectors == sectors && first <= RefreshCount &&
+-	    (backup ? first == RefreshCount :
+-	     ((!first || QuoteRefresh[first - 1].before <= version) &&
+-	      (first == RefreshCount || QuoteRefresh[first].before > version))))
+-		return {result.profiles, result.sectors, first};
+-#endif
+ 	UINT32 index = backup ? RefreshCount : 0;
+ 	while (index < RefreshCount && QuoteRefresh[index].before <= version) ++index;
+ 	return {profiles, sectors, index};
++#endif
+ }
+ 
+ // A backup retains only the first record, but consumes the entire block.
+@@ -3498,6 +3513,13 @@
+ 
+ bool ReplaceQuotes(CHAR8** buffer, UINT32 version, bool backup, const QuoteLoadPlan& plan)
+ {
++#ifdef P710_RUST_SAVE
++	if (!plan.profiles)
++	{
++		gfBufferLoadFailed = TRUE;
++		return false;
++	}
++#endif
+ 	PendingQuotes pending;
+ 	UINT32 profiles = 0, sectors = 0;
+ 	// Pre-44 main blocks requested more profiles than fit in the roster.
+@@ -3508,12 +3530,21 @@
+ 		       ReadQuoteSlot(buffer, pending.civilians[sectors], false, true)) ++sectors;
+ 
+ 	enum : UINT8 { Keep, Profiles, WithCivilians, Backup };
++#ifdef P710_RUST_SAVE
++	UINT8 action = Keep;
++	for (unsigned attempt = 0; attempt < 2; ++attempt)
++	{
++		const auto result = ja2_save_npc_replacement(version, backup, profiles, sectors);
++		if (ja2_save_npc_replacement_confirm(version, backup, profiles, sectors, result) == 1 &&
++		    result <= Backup)
++		{
++			action = result;
++			break;
++		}
++	}
++#else
+ 	const UINT8 native = profiles != plan.profiles || sectors != plan.sectors ? Keep :
+ 		backup ? Backup : sectors ? WithCivilians : Profiles;
+-#ifdef P710_RUST_SAVE
+-	const auto result = ja2_save_npc_replacement(version, backup, profiles, sectors);
+-	const UINT8 action = result == native ? result : native;
+-#else
+ 	(void)version;
+ 	const UINT8 action = native;
+ #endif
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1012,7 +1012,9 @@
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_npc_save_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_npc_save_tests PRIVATE P710_RUST_SAVE)
+-  target_link_options(p710_native_npc_save_tests PRIVATE "LINKER:--wrap=ja2_save_npc_quotes")
++  target_link_options(p710_native_npc_save_tests PRIVATE
++    "LINKER:--wrap=ja2_save_npc_quotes" "LINKER:--wrap=ja2_save_npc_quotes_confirm"
++    "LINKER:--wrap=ja2_save_npc_replacement_confirm" "LINKER:--wrap=free" "LINKER:--wrap=_Z10FileExistsPKc")
+   target_link_options(p710_native_npc_save_tests PRIVATE "LINKER:--wrap=ja2_save_dialogue_span_187" "LINKER:--wrap=ja2_save_dialogue_prefix_checked_187")
+   add_test(NAME save.dialogue_dispatch COMMAND p710_native_npc_save_tests --dialogue-dispatch)
+   target_link_options(p710_native_npc_save_tests PRIVATE "LINKER:--wrap=ja2_save_backup_span_187" "LINKER:--wrap=ja2_save_backup_prefix_checked_187")
+--- a/tests/native-core/native_npc_save_tests.cpp
++++ b/tests/native-core/native_npc_save_tests.cpp
+@@ -65,27 +65,52 @@
+ #include "ja2_save.h"
+ namespace {
+ unsigned substitution,decisions,expectedVersion,replacements,completedProfiles,completedSectors;
+-bool secondList;
++bool secondList,persistent,tracking;
++unsigned planChecks,actionChecks,replacementFault,allocated,released,refreshes;
++void* tentative[4];
++Ja2SaveNpcQuotes candidatePlan;
++UINT8 candidateAction;
++bool disturb(unsigned attempt){return persistent || attempt==1;}
+ void startPlan(unsigned version,bool backup){
+-    expectedVersion=version;secondList=backup;decisions=replacements=0;
+-}
+-void finishPlan(){check(decisions==1 && replacements==1,"one plan and replacement per reader");}
++    expectedVersion=version;secondList=backup;decisions=replacements=planChecks=actionChecks=0;
++}
++void finishPlan(){
++    check(decisions==(substitution?2u:1u) && planChecks==decisions,"bounded plan confirmation");
++    const unsigned expected=persistent && substitution?0:replacementFault?2:1;
++    check(replacements==expected && actionChecks==expected,"bounded replacement confirmation");
++}
+ }
+ extern "C" Ja2SaveNpcQuotes __real_ja2_save_npc_quotes(UINT32,UINT8);
+ extern "C" Ja2SaveNpcQuotes __wrap_ja2_save_npc_quotes(UINT32 v,UINT8 backup){
+-    check(!decisions++ && v==expectedVersion && backup==secondList,"plan version and source");
++    check(decisions==planChecks && ++decisions<=2 && !replacements && v==expectedVersion && backup==secondList,"plan version and source");
+     auto plan=__real_ja2_save_npc_quotes(v,backup);
+     unsigned skipped=0;
+     for (unsigned before : {88,89,90,92,93,94,95,96,97,98,149}) skipped+=backup || before<=v;
+     check(plan.profiles==(!backup && v<44?1284:v<111?170:255) &&
+           plan.sectors==(!backup && v>=56?20:0) && plan.first_refresh==skipped,"Rust plan");
+-    switch (substitution) {
++    if (disturb(decisions)) switch (substitution) {
+         case 1:plan.profiles=plan.profiles==170?255:170;break;
+         case 2:plan.sectors=plan.sectors?0:20;break;
+         case 3:plan.first_refresh=skipped?skipped-1:1;break;
+         case 4:plan.first_refresh=255;break;
+     }
++    candidatePlan=plan;
+     return plan;
++}
++extern "C" decltype(ja2_save_npc_quotes_confirm) __real_ja2_save_npc_quotes_confirm;
++extern "C" UINT8 __wrap_ja2_save_npc_quotes_confirm(UINT32 v,UINT8 backup,Ja2SaveNpcQuotes p){
++    check(++planChecks==decisions && v==expectedVersion && backup==secondList &&
++          !std::memcmp(&candidatePlan,&p,sizeof(p)),"original plan inputs and candidate");
++    const auto status=__real_ja2_save_npc_quotes_confirm(v,backup,p);
++    check(status==!(disturb(decisions) && substitution && substitution<=4),"plan confirmation");
++    if (disturb(decisions) && substitution>=5) return substitution==5?0:2;
++    return status;
++}
++extern "C" BOOLEAN __wrap__Z10FileExistsPKc(const char*){++refreshes;return FALSE;}
++extern "C" void __real_free(void*);
++extern "C" void __wrap_free(void* p){
++    if (tracking && p) for (auto& slot:tentative) if (slot==p){slot=nullptr;++released;}
++    __real_free(p);
+ }
+ #else
+ namespace {
+@@ -298,7 +323,14 @@
+ extern "C" void* __real_malloc(size_t);
+ extern "C" void* __wrap_malloc(size_t n) {
+     if (failQuoteAllocation && n == current && !--failQuoteAllocation) return nullptr;
+-    return __real_malloc(n);
++    void* p=__real_malloc(n);
++#ifdef P710_RUST_SAVE
++    if (tracking && n==current){
++        check(p && allocated<4,"pending row allocation");
++        tentative[allocated++]=p;
++    }
++#endif
++    return p;
+ }
+ namespace {
+ void quoteAllocationFailures(bool backup) {
+@@ -443,12 +475,9 @@
+ }
+ 
+ #ifdef P710_RUST_SAVE
+-namespace {
+-unsigned replacementFault;
+-}
+ extern "C" decltype(ja2_save_npc_replacement) __real_ja2_save_npc_replacement;
+ extern "C" UINT8 __wrap_ja2_save_npc_replacement(UINT32 version, UINT8 backup, UINT32 profiles, UINT32 sectors) {
+-    check(decisions==1 && !replacements++ && version==expectedVersion && backup==secondList,
++    check(decisions==planChecks && replacements==actionChecks && ++replacements<=2 && version==expectedVersion && backup==secondList,
+           "replacement order or version");
+     const unsigned n=version<111?170:255, s=!backup && version>=56?20:0;
+     check(profiles<=(!backup && version<44?255:n) && sectors<=s && (!sectors || profiles==n),
+@@ -458,10 +487,79 @@
+     check(action==(!ready?0:backup?3:s?2:1),"Rust replacement");
+     completedProfiles=profiles;
+     completedSectors=sectors;
+-    if (replacementFault==1) return action?0:1;
+-    if (replacementFault==2) return action==3?2:3;
+-    if (replacementFault==3) return 255;
+-    return action;
++    candidateAction=action;
++    if (disturb(replacements)) {
++        if (replacementFault==1) candidateAction=action?0:1;
++        if (replacementFault==2) candidateAction=action==3?2:3;
++        if (replacementFault==3) candidateAction=255;
++    }
++    return candidateAction;
++}
++extern "C" decltype(ja2_save_npc_replacement_confirm) __real_ja2_save_npc_replacement_confirm;
++extern "C" UINT8 __wrap_ja2_save_npc_replacement_confirm(UINT32 v,UINT8 backup,UINT32 n,UINT32 s,UINT8 candidate){
++    check(++actionChecks==replacements && v==expectedVersion && backup==secondList &&
++          n==completedProfiles && s==completedSectors && candidate==candidateAction,"original replacement inputs");
++    const auto status=__real_ja2_save_npc_replacement_confirm(v,backup,n,s,candidate);
++    check(status==!(disturb(replacements) && replacementFault && replacementFault<=3),"action confirmation");
++    if (disturb(replacements) && replacementFault>=4) return replacementFault==4?0:2;
++    return status;
++}
++namespace {
++void rejected(bool early,unsigned fault,bool backup,unsigned arg,unsigned version){
++    clear();
++    Fixture old(backup,arg,version,1,71),next(backup,arg,version,1,31);
++    old.read();
++    std::array<NPCQuoteInfo,NUM_NPC_QUOTE_RECORDS> tail{};
++    const bool watch=!backup && arg==87;
++    if (watch) {
++        gpNPCQuoteInfoArray[254]=tail.data();
++        gMercProfiles[254].Type=PROFILETYPE_AIM;
++    }
++    auto snapshot=[] {
++        std::vector<NPCQuoteInfo*> owners;
++        for (auto* p:gpNPCQuoteInfoArray) owners.push_back(p);
++        for (auto* p:gpBackupNPCQuoteInfoArray) owners.push_back(p);
++        for (auto* p:gpCivQuoteInfoArray) owners.push_back(p);
++        return owners;
++    };
++    const auto before=snapshot();
++    auto cursor=gpLoadBufferStart=next.input.data();
++    giLoadBufferSize=next.input.size();gfBufferLoadFailed=FALSE;
++    startPlan(backup?version:arg,backup);
++    (early?substitution:replacementFault)=fault;
++    allocated=released=refreshes=0;
++    tracking=persistent=true;
++    const bool ok=backup?LoadBackupNPCInfoFromSavedGame(&cursor,arg):LoadNPCInfoFromSavedGameFile(&cursor,arg);
++    tracking=false;
++    finishPlan();
++    persistent=false;
++    substitution=replacementFault=0;
++    check(!ok && gfBufferLoadFailed && cursor==next.input.data()+(early?0:next.input.size()),"failure channel and cursor");
++    check(allocated==(early?0u:next.civilians?4u:2u) && released==allocated,"pending rows freed");
++    check(snapshot()==before && !refreshes,"old owners and no refresh");
++    if (watch) gpNPCQuoteInfoArray[254]=nullptr;
++    old.checkLive();
++    gpLoadBufferStart=nullptr;giLoadBufferSize=0;gfBufferLoadFailed=FALSE;
++    if (watch) {
++        gpNPCQuoteInfoArray[254]=tail.data();
++        startPlan(arg,false);
++        cursor=gpLoadBufferStart=next.input.data();giLoadBufferSize=next.input.size();
++        check(LoadNPCInfoFromSavedGameFile(&cursor,arg) && !gfBufferLoadFailed && refreshes==1 &&
++              cursor==next.input.data()+next.input.size() && gpNPCQuoteInfoArray[254]==tail.data(),"refresh after retry");
++        finishPlan();
++        gpNPCQuoteInfoArray[254]=nullptr;gMercProfiles[254].Type=PROFILETYPE_NONE;
++        gpLoadBufferStart=nullptr;giLoadBufferSize=0;
++        next.checkLive();
++    } else next.read();
++    clear();
++}
++void rejections(bool early,unsigned fault){
++    for (bool backup:{false,true}) {
++        for (unsigned v:{44u,52u,53u,55u,56u,87u,110u,111u,187u}) rejected(early,fault,backup,v,v);
++        rejected(early,fault,backup,110,111);
++        rejected(early,fault,backup,111,110);
++    }
++}
+ }
+ #endif
+ namespace {
+@@ -555,8 +653,13 @@
+     }
+ #ifdef P710_RUST_SAVE
+     if (argc==2 && !std::strcmp(argv[1],"--quote-replace-dispatch")) {
+-        for (replacementFault=1;replacementFault<=3;++replacementFault) replacementMatrix();
+-        std::puts("PASS: NPC replacement substitutions");
++        for (unsigned fault=1;fault<=5;++fault) {
++            replacementFault=fault;
++            replacementMatrix();
++            replacementFault=0;
++            rejections(false,fault);
++        }
++        std::puts("PASS: NPC replacement retries and late rejections");
+         return 0;
+     }
+ #endif
+@@ -604,16 +707,17 @@
+     }
+ #ifdef P710_RUST_SAVE
+     if (argc==2 && !std::strcmp(argv[1],"--npc-dispatch")) {
+-        for (auto answer : {1u,2u,3u,4u}) {
++        for (auto answer : {1u,2u,3u,4u,5u,6u}) {
+             substitution=answer;
+             legacyLimit();matrix();
+             substitution=0;
++            rejections(true,answer);
+             for (bool second : {false,true}) {
+                 Fixture f(second,187,187,1,73);
+                 f.read();f.write();clear();
+             }
+         }
+-        std::puts("PASS: NPC quote substitutions with clean follow-ups");
++        std::puts("PASS: NPC plan retries and early rejections");
+         return 0;
+     }
+ #endif

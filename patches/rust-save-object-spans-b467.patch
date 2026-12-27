@@ -1,0 +1,501 @@
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -7959,17 +7959,38 @@
+     return native;
+ }
+ 
++#ifdef P710_RUST_SAVE
++// Only a damaged redundant answer invokes the legacy ABI. Neither branch reads
++// beyond the supplied view; checked conversion precedes every consumer advance.
++template<class Retry>
++size_t ObjectPrefix187(Ja2SaveObjectPrefix187 answer, size_t remaining, size_t minimum, Retry retry) {
++    static_assert(sizeof(Ja2SaveObjectPrefix187) == 16 &&
++                  offsetof(Ja2SaveObjectPrefix187, length) == 0 &&
++                  offsetof(Ja2SaveObjectPrefix187, complement) == 8);
++    const auto valid = [=](UINT64 n) {
++        return n == 0 || (n >= minimum && n <= remaining && n <= SIZE_MAX);
++    };
++    if (answer.complement == ~answer.length && valid(answer.length))
++        return static_cast<size_t>(answer.length);
++    const auto checked = retry();
++    return valid(checked) ? checked : 0;
++}
++#endif
++
+ size_t DeliverySpan187(const CHAR8* start, size_t remaining, UINT16 slots, size_t capacity) {
+-    SaveSpan187 cursor{start, remaining};
+-    const size_t native = cursor.delivery(slots, capacity) ? remaining - cursor.left : 0;
+ #ifdef P710_RUST_SAVE
+     UINT8 classes[MAXITEMS];
+     SaveItemClasses187(classes);
+-    const auto bytes = ja2_save_delivery_span_187(
+-        {reinterpret_cast<const UINT8*>(start), remaining}, {classes, sizeof(classes)}, slots, capacity);
+-    if (bytes == native) return bytes;
+-#endif
++    const Ja2SaveBytes input{reinterpret_cast<const UINT8*>(start), remaining}, flags{classes, sizeof(classes)};
++    const auto answer = ja2_save_delivery_prefix_checked_187(input, flags, slots, capacity);
++    return ObjectPrefix187(answer, remaining, 1315 + size_t(slots) * 4, [&]() {
++        return ja2_save_delivery_span_187(input, flags, slots, capacity);
++    });
++#else
++    SaveSpan187 cursor{start, remaining};
++    const size_t native = cursor.delivery(slots, capacity) ? remaining - cursor.left : 0;
+     return native;
++#endif
+ }
+ 
+ size_t BackupSpan187(const CHAR8* start, size_t remaining, BOOLEAN retry) {
+@@ -7984,16 +8005,19 @@
+ }
+ 
+ size_t CursorSpan187(const CHAR8* start, size_t remaining) {
+-    SaveSpan187 cursor{start, remaining};
+-    const size_t native = cursor.cursorItems() ? remaining - cursor.left : 0;
+ #ifdef P710_RUST_SAVE
+     UINT8 classes[MAXITEMS];
+     SaveItemClasses187(classes);
+-    const auto bytes = ja2_save_cursor_span_187(
+-        {reinterpret_cast<const UINT8*>(start), remaining}, {classes, sizeof(classes)});
+-    if (bytes == native) return bytes;
+-#endif
++    const Ja2SaveBytes input{reinterpret_cast<const UINT8*>(start), remaining}, flags{classes, sizeof(classes)};
++    const auto answer = ja2_save_cursor_prefix_checked_187(input, flags);
++    return ObjectPrefix187(answer, remaining, 23437, [&]() {
++        return ja2_save_cursor_span_187(input, flags);
++    });
++#else
++    SaveSpan187 cursor{start, remaining};
++    const size_t native = cursor.cursorItems() ? remaining - cursor.left : 0;
+     return native;
++#endif
+ }
+ 
+ size_t StrategicAiSpan187(const CHAR8* start, size_t remaining, const CHAR8* sectors) {
+@@ -8039,16 +8063,19 @@
+ }
+ 
+ size_t FlightSpan187(const CHAR8* start, size_t remaining) {
+-    SaveSpan187 cursor{start, remaining};
+-    const size_t native = cursor.flight() ? remaining - cursor.left : 0;
+ #ifdef P710_RUST_SAVE
+     UINT8 classes[MAXITEMS];
+     SaveItemClasses187(classes);
+-    const auto bytes = ja2_save_flight_span_187(
+-        {reinterpret_cast<const UINT8*>(start), remaining}, {classes, sizeof(classes)});
+-    if (bytes == native) return bytes;
+-#endif
++    const Ja2SaveBytes input{reinterpret_cast<const UINT8*>(start), remaining}, flags{classes, sizeof(classes)};
++    const auto answer = ja2_save_flight_prefix_checked_187(input, flags);
++    return ObjectPrefix187(answer, remaining, 8, [&]() {
++        return ja2_save_flight_span_187(input, flags);
++    });
++#else
++    SaveSpan187 cursor{start, remaining};
++    const size_t native = cursor.flight() ? remaining - cursor.left : 0;
+     return native;
++#endif
+ }
+ 
+ size_t DealerSpan187(const CHAR8* start, size_t remaining) {
+@@ -8056,16 +8083,19 @@
+         SIZEOF_DEALER_SPECIAL_ITEM_POD == 17 && SIZEOF_OBJECTTYPE_POD == 5);
+     static_assert(offsetof(ObjectData, gun.usGunAmmoItem) == 6 && offsetof(ObjectData, misc.usBombItem) == 4 &&
+         offsetof(ObjectData, misc.bActionValue) == 10 && ACTION_ITEM == 234 && ACTION_ITEM_BLOW_UP == 3);
+-    SaveSpan187 cursor{start, remaining};
+-    const size_t native = cursor.dealers() ? remaining - cursor.left : 0;
+ #ifdef P710_RUST_SAVE
+     UINT8 classes[MAXITEMS];
+     SaveItemClasses187(classes);
+-    const auto bytes = ja2_save_dealer_span_187(
+-        {reinterpret_cast<const UINT8*>(start), remaining}, {classes, sizeof(classes)}, gMAXITEMS_READ);
+-    if (bytes == native) return bytes;
+-#endif
++    const Ja2SaveBytes input{reinterpret_cast<const UINT8*>(start), remaining}, flags{classes, sizeof(classes)};
++    const auto answer = ja2_save_dealer_prefix_checked_187(input, flags, gMAXITEMS_READ);
++    return ObjectPrefix187(answer, remaining, 3841604, [&]() {
++        return ja2_save_dealer_span_187(input, flags, gMAXITEMS_READ);
++    });
++#else
++    SaveSpan187 cursor{start, remaining};
++    const size_t native = cursor.dealers() ? remaining - cursor.left : 0;
+     return native;
++#endif
+ }
+ 
+ size_t DialogueSpan187(const CHAR8* start, size_t remaining) {
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -674,7 +674,7 @@
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_physics_save_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_physics_save_tests PRIVATE P710_RUST_SAVE)
+-  target_link_options(p710_native_physics_save_tests PRIVATE "LINKER:--wrap=ja2_save_flight_span_187")
++  target_link_options(p710_native_physics_save_tests PRIVATE "LINKER:--wrap=ja2_save_flight_span_187" "LINKER:--wrap=ja2_save_flight_prefix_checked_187")
+   target_link_options(p710_native_physics_save_tests PRIVATE "LINKER:--wrap=ja2_save_physics_step")
+   add_test(NAME save.physics_replace_dispatch COMMAND p710_native_physics_save_tests --physics-replace-dispatch)
+   add_test(NAME save.flight_span_dispatch COMMAND p710_native_physics_save_tests --flight-span-dispatch)
+@@ -967,7 +967,7 @@
+   add_dependencies(p710_native_dealer_layout_save_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_dealer_layout_save_tests PRIVATE P710_RUST_SAVE)
+   target_link_options(p710_native_dealer_layout_save_tests PRIVATE "LINKER:--wrap=ja2_save_dealer_status_count")
+-  target_link_options(p710_native_dealer_layout_save_tests PRIVATE "LINKER:--wrap=ja2_save_dealer_span_187")
++  target_link_options(p710_native_dealer_layout_save_tests PRIVATE "LINKER:--wrap=ja2_save_dealer_span_187" "LINKER:--wrap=ja2_save_dealer_prefix_checked_187")
+   target_link_options(p710_native_dealer_layout_save_tests PRIVATE "LINKER:--wrap=ja2_save_dealer_item")
+   add_test(NAME save.dealer_replace_dispatch COMMAND p710_native_dealer_layout_save_tests --dealer-replace-dispatch)
+   add_test(NAME save.dealer_span_dispatch COMMAND p710_native_dealer_layout_save_tests --dealer-span-dispatch)
+@@ -1895,7 +1895,7 @@
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_leave_item_save_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_leave_item_save_tests PRIVATE P710_RUST_SAVE)
+-  target_link_options(p710_native_leave_item_save_tests PRIVATE "LINKER:--wrap=ja2_save_delivery_span_187")
++  target_link_options(p710_native_leave_item_save_tests PRIVATE "LINKER:--wrap=ja2_save_delivery_span_187" "LINKER:--wrap=ja2_save_delivery_prefix_checked_187")
+   target_link_options(p710_native_leave_item_save_tests PRIVATE "LINKER:--wrap=ja2_save_leave_action")
+   target_link_options(p710_native_leave_item_save_tests PRIVATE "LINKER:--wrap=ja2_save_order_bytes")
+   target_link_options(p710_native_leave_item_save_tests PRIVATE "LINKER:--wrap=ja2_save_renewal_count")
+@@ -1913,7 +1913,7 @@
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_item_cursor_save_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_item_cursor_save_tests PRIVATE P710_RUST_SAVE)
+-  target_link_options(p710_native_item_cursor_save_tests PRIVATE "LINKER:--wrap=ja2_save_cursor_span_187")
++  target_link_options(p710_native_item_cursor_save_tests PRIVATE "LINKER:--wrap=ja2_save_cursor_span_187" "LINKER:--wrap=ja2_save_cursor_prefix_checked_187")
+   target_link_options(p710_native_item_cursor_save_tests PRIVATE "LINKER:--wrap=ja2_save_cursor_source")
+   add_test(NAME save.cursor_replace_dispatch COMMAND p710_native_item_cursor_save_tests --cursor-replace-dispatch)
+   add_test(NAME save.cursor_span_dispatch COMMAND p710_native_item_cursor_save_tests --cursor-span-dispatch)
+--- a/tests/native-core/native_dealer_layout_save_tests.cpp
++++ b/tests/native-core/native_dealer_layout_save_tests.cpp
+@@ -154,7 +154,10 @@
+ unsigned spanFault;
+ }
+ extern "C" decltype(ja2_save_dealer_span_187) __real_ja2_save_dealer_span_187;
++extern "C" decltype(ja2_save_dealer_prefix_checked_187) __real_ja2_save_dealer_prefix_checked_187;
++size_t spanRetries;
+ extern "C" size_t __wrap_ja2_save_dealer_span_187(Ja2SaveBytes input, Ja2SaveBytes flags, UINT32 limit) {
++    ++spanRetries;
+     const auto bytes = __real_ja2_save_dealer_span_187(input, flags, limit);
+     check(limit == gMAXITEMS_READ && flags.data && flags.len == MAXITEMS, "dealer class view");
+     for (unsigned i = 0; i < MAXITEMS; ++i) {
+@@ -164,13 +167,35 @@
+     }
+     check(input.data == spanData && input.len == spanLength && bytes == spanExpected,
+           "dealer span arguments and extent");
++    return spanFault == 10 ? SIZE_MAX : bytes;
++}
++extern "C" Ja2SaveObjectPrefix187 __wrap_ja2_save_dealer_prefix_checked_187(Ja2SaveBytes input, Ja2SaveBytes flags, UINT32 limit) {
++    auto answer = __real_ja2_save_dealer_prefix_checked_187(input, flags, limit);
++    const auto bytes = answer.length;
++    check(limit == gMAXITEMS_READ && flags.data && flags.len == MAXITEMS, "dealer class view");
++    for (unsigned i = 0; i < MAXITEMS; ++i) {
++        const auto type = Item[i].usItemClass;
++        check(flags.data[i] == (unsigned(type == IC_LBEGEAR) + 2 * bool(type & (IC_GUN | IC_LAUNCHER))),
++              "dealer item class");
++    }
++    check(input.data == spanData && input.len == spanLength && bytes == spanExpected,
++          "dealer span arguments and extent");
++    check(answer.complement == ~answer.length, "original complement");
+     ++spanCalls;
+     switch (spanFault) {
+-        case 1: return bytes ? 0 : 3841604;
+-        case 2: return bytes + 1;
+-        case 3: return SIZE_MAX;
+-        default: return bytes;
+-    }
++        case 1: answer.length = bytes ? 0 : 1; break;
++        case 2: answer.length = bytes + 1; break;
++        case 3: answer.length = UINT64_MAX; break;
++        case 4: answer.complement = 0; break;
++        case 5: answer.complement ^= 1; break;
++        case 6: answer.length = 0; break;
++        case 7: answer.length = input.len; break;
++        case 8: answer.complement = ~UINT64(input.len); break;
++        case 9: answer.length = 0; answer.complement = ~UINT64(0); break;
++        case 10: answer.complement ^= 1; break;
++        default: break;
++    }
++    return answer;
+ }
+ #endif
+ namespace {
+@@ -181,11 +206,17 @@
+     spanLength = limit;
+     spanExpected = expected;
+     spanCalls = 0;
++    spanRetries = 0;
+ #endif
+     const auto bytes = NativeTestDealerSpan187(data.data(), limit);
+-    check(bytes == expected, "dealer span extent");
++    size_t wanted = expected;
++#ifdef P710_RUST_SAVE
++    if (spanFault == 9 || spanFault == 10) wanted = 0;
++#endif
++    check(bytes == wanted, "dealer span extent");
+ #ifdef P710_RUST_SAVE
+     check(spanCalls == 1, "one dealer span call");
++    check(spanRetries == (spanFault == 0 || spanFault == 9 || (spanFault == 6 && expected == 0) || ((spanFault == 7 || spanFault == 8) && expected == limit) ? 0u : 1u), "bounded legacy retry count");
+     spanData = nullptr;
+ #endif
+     emit({UINT32(limit), UINT32(bytes)});
+@@ -377,7 +408,7 @@
+ 
+ #ifdef P710_RUST_SAVE
+     if (argc == 2 && !std::strcmp(argv[1], "--dealer-span-dispatch")) {
+-        for (spanFault = 1; spanFault <= 3; ++spanFault) dealerSpans();
++        for (spanFault = 1; spanFault <= 10; ++spanFault) dealerSpans();
+         std::puts("PASS: dealer span substitutions and retries");
+         return 0;
+     }
+--- a/tests/native-core/native_item_cursor_save_tests.cpp
++++ b/tests/native-core/native_item_cursor_save_tests.cpp
+@@ -112,19 +112,40 @@
+ UINT8 spanClasses[MAXITEMS];
+ }
+ extern "C" decltype(ja2_save_cursor_span_187) __real_ja2_save_cursor_span_187;
++extern "C" decltype(ja2_save_cursor_prefix_checked_187) __real_ja2_save_cursor_prefix_checked_187;
++size_t spanRetries;
+ extern "C" size_t __wrap_ja2_save_cursor_span_187(Ja2SaveBytes input, Ja2SaveBytes flags) {
++    ++spanRetries;
+     const auto bytes = __real_ja2_save_cursor_span_187(input, flags);
+     check(flags.data && flags.len == MAXITEMS && !std::memcmp(flags.data, spanClasses, MAXITEMS),
+           "cursor class view");
+     check(input.data == spanData && input.len == spanLength && bytes == spanExpected,
+           "cursor span arguments and extent");
++    return spanFault == 10 ? SIZE_MAX : bytes;
++}
++extern "C" Ja2SaveObjectPrefix187 __wrap_ja2_save_cursor_prefix_checked_187(Ja2SaveBytes input, Ja2SaveBytes flags) {
++    auto answer = __real_ja2_save_cursor_prefix_checked_187(input, flags);
++    const auto bytes = answer.length;
++    check(flags.data && flags.len == MAXITEMS && !std::memcmp(flags.data, spanClasses, MAXITEMS),
++          "cursor class view");
++    check(input.data == spanData && input.len == spanLength && bytes == spanExpected,
++          "cursor span arguments and extent");
++    check(answer.complement == ~answer.length, "original complement");
+     ++spanCalls;
+     switch (spanFault) {
+-        case 1: return bytes ? 0 : 23437;
+-        case 2: return bytes + 1;
+-        case 3: return SIZE_MAX;
+-        default: return bytes;
+-    }
++        case 1: answer.length = bytes ? 0 : 1; break;
++        case 2: answer.length = bytes + 1; break;
++        case 3: answer.length = UINT64_MAX; break;
++        case 4: answer.complement = 0; break;
++        case 5: answer.complement ^= 1; break;
++        case 6: answer.length = 0; break;
++        case 7: answer.length = input.len; break;
++        case 8: answer.complement = ~UINT64(input.len); break;
++        case 9: answer.length = 0; answer.complement = ~UINT64(0); break;
++        case 10: answer.complement ^= 1; break;
++        default: break;
++    }
++    return answer;
+ }
+ #endif
+ namespace {
+@@ -136,11 +157,17 @@
+     spanLength = limit;
+     spanExpected = expected;
+     spanCalls = 0;
++    spanRetries = 0;
+ #endif
+     const auto bytes = NativeTestCursorSpan187(reinterpret_cast<const CHAR8*>(data.data()), limit);
+-    check(bytes == expected, "cursor span extent");
++    size_t wanted = expected;
++#ifdef P710_RUST_SAVE
++    if (spanFault == 9 || spanFault == 10) wanted = 0;
++#endif
++    check(bytes == wanted, "cursor span extent");
+ #ifdef P710_RUST_SAVE
+     check(spanCalls == 1, "one cursor span call");
++    check(spanRetries == (spanFault == 0 || spanFault == 9 || (spanFault == 6 && expected == 0) || ((spanFault == 7 || spanFault == 8) && expected == limit) ? 0u : 1u), "bounded legacy retry count");
+     spanData = nullptr;
+ #endif
+     if (failures) std::exit(1);
+@@ -404,7 +431,7 @@
+ 
+ #ifdef P710_RUST_SAVE
+     if (argc == 2 && !std::strcmp(argv[1], "--cursor-span-dispatch")) {
+-        for (spanFault = 1; spanFault <= 3; ++spanFault) cursorSpans();
++        for (spanFault = 1; spanFault <= 10; ++spanFault) cursorSpans();
+         std::puts("PASS: cursor span substitutions and retries");
+         return 0;
+     }
+--- a/tests/native-core/native_leave_item_save_tests.cpp
++++ b/tests/native-core/native_leave_item_save_tests.cpp
+@@ -186,20 +186,42 @@
+ UINT8 spanClasses[MAXITEMS];
+ }
+ extern "C" decltype(ja2_save_delivery_span_187) __real_ja2_save_delivery_span_187;
++extern "C" decltype(ja2_save_delivery_prefix_checked_187) __real_ja2_save_delivery_prefix_checked_187;
++size_t spanRetries;
+ extern "C" size_t __wrap_ja2_save_delivery_span_187(Ja2SaveBytes input, Ja2SaveBytes flags, UINT16 slots, size_t capacity) {
++    ++spanRetries;
+     const auto bytes = __real_ja2_save_delivery_span_187(input, flags, slots, capacity);
+     check(slots == expectedSlots && capacity == ContractRenewalList.size(), "delivery table size");
+     check(flags.data && flags.len == MAXITEMS && !std::memcmp(flags.data, spanClasses, MAXITEMS),
+           "delivery class view");
+     check(input.data == spanData && input.len == spanLength && bytes == spanExpected,
+           "delivery span arguments and extent");
++    return spanFault == 10 ? SIZE_MAX : bytes;
++}
++extern "C" Ja2SaveObjectPrefix187 __wrap_ja2_save_delivery_prefix_checked_187(Ja2SaveBytes input, Ja2SaveBytes flags, UINT16 slots, size_t capacity) {
++    auto answer = __real_ja2_save_delivery_prefix_checked_187(input, flags, slots, capacity);
++    const auto bytes = answer.length;
++    check(slots == expectedSlots && capacity == ContractRenewalList.size(), "delivery table size");
++    check(flags.data && flags.len == MAXITEMS && !std::memcmp(flags.data, spanClasses, MAXITEMS),
++          "delivery class view");
++    check(input.data == spanData && input.len == spanLength && bytes == spanExpected,
++          "delivery span arguments and extent");
++    check(answer.complement == ~answer.length, "original complement");
+     ++spanCalls;
+     switch (spanFault) {
+-        case 1: return bytes ? 0 : 1315;
+-        case 2: return bytes + 1;
+-        case 3: return SIZE_MAX;
+-        default: return bytes;
+-    }
++        case 1: answer.length = bytes ? 0 : 1; break;
++        case 2: answer.length = bytes + 1; break;
++        case 3: answer.length = UINT64_MAX; break;
++        case 4: answer.complement = 0; break;
++        case 5: answer.complement ^= 1; break;
++        case 6: answer.length = 0; break;
++        case 7: answer.length = input.len; break;
++        case 8: answer.complement = ~UINT64(input.len); break;
++        case 9: answer.length = 0; answer.complement = ~UINT64(0); break;
++        case 10: answer.complement ^= 1; break;
++        default: break;
++    }
++    return answer;
+ }
+ #endif
+ namespace {
+@@ -212,11 +234,17 @@
+     expectedSlots = slots;
+     spanExpected = expected;
+     spanCalls = 0;
++    spanRetries = 0;
+ #endif
+     const auto bytes = NativeTestDeliverySpan187(reinterpret_cast<const CHAR8*>(data.data()), limit, slots);
+-    check(bytes == expected, "delivery span extent");
++    size_t wanted = expected;
++#ifdef P710_RUST_SAVE
++    if (spanFault == 9 || spanFault == 10) wanted = 0;
++#endif
++    check(bytes == wanted, "delivery span extent");
+ #ifdef P710_RUST_SAVE
+     check(spanCalls == 1, "one delivery span call");
++    check(spanRetries == (spanFault == 0 || spanFault == 9 || (spanFault == 6 && expected == 0) || ((spanFault == 7 || spanFault == 8) && expected == limit) ? 0u : 1u), "bounded legacy retry count");
+     spanData = nullptr;
+ #endif
+     if (failures) std::exit(1);
+@@ -765,7 +793,7 @@
+         bool ok=ReadDeliverySteps(cursor,cleanup,187,bits);
+ #ifdef P710_RUST_SAVE
+         observeOrders = false;
+-        check(orderCalls == (limitNow >= start + 4 ? 2u : 0u), "order decision in preflight and reader");
++        check(orderCalls == (limitNow >= start + 4 ? 1u : 0u), "order decision only in reader");
+ #endif
+         check(!denyOrders, "order reservation reached");
+         if (!pass && mode == 3)
+@@ -891,8 +919,8 @@
+ #ifdef P710_RUST_SAVE
+         observeRenewals = false;
+         const bool reachesCount = n <= 260 && size >= leaveOffset(n);
+-        check(renewalCalls == (reachesCount ? (pass || !refuse ? 2u : 1u) : 0u),
+-              "renewal decision in preflight and reader");
++        check(renewalCalls == (reachesCount ? (pass || !refuse ? 1u : 0u) : 0u),
++              "renewal decision only in reader");
+ #endif
+         check(ok == (valid && size == bytes.size() && (pass || !refuse)) && !threw &&
+               bool(gfBufferLoadFailed) == !ok && cleanup.calls == unsigned(!ok), "renewal result and cleanup");
+@@ -989,7 +1017,7 @@
+     }
+ #ifdef P710_RUST_SAVE
+     if (argc == 2 && !std::strcmp(argv[1], "--delivery-span-dispatch")) {
+-        for (spanFault = 1; spanFault <= 3; ++spanFault) deliveryMatrix();
++        for (spanFault = 1; spanFault <= 10; ++spanFault) deliveryMatrix();
+         std::puts("PASS: delivery span substitutions and retries");
+         return 0;
+     }
+--- a/tests/native-core/native_physics_save_tests.cpp
++++ b/tests/native-core/native_physics_save_tests.cpp
+@@ -105,7 +105,10 @@
+ unsigned spanFault;
+ }
+ extern "C" decltype(ja2_save_flight_span_187) __real_ja2_save_flight_span_187;
++extern "C" decltype(ja2_save_flight_prefix_checked_187) __real_ja2_save_flight_prefix_checked_187;
++size_t spanRetries;
+ extern "C" size_t __wrap_ja2_save_flight_span_187(Ja2SaveBytes input, Ja2SaveBytes flags) {
++    ++spanRetries;
+     const auto bytes = __real_ja2_save_flight_span_187(input, flags);
+     check(flags.data && flags.len == MAXITEMS, "flight class view");
+     for (unsigned i = 0; i < MAXITEMS; ++i) {
+@@ -115,13 +118,35 @@
+     }
+     check(input.data == spanData && input.len == spanLength && bytes == spanExpected,
+           "flight span arguments and extent");
++    return spanFault == 10 ? SIZE_MAX : bytes;
++}
++extern "C" Ja2SaveObjectPrefix187 __wrap_ja2_save_flight_prefix_checked_187(Ja2SaveBytes input, Ja2SaveBytes flags) {
++    auto answer = __real_ja2_save_flight_prefix_checked_187(input, flags);
++    const auto bytes = answer.length;
++    check(flags.data && flags.len == MAXITEMS, "flight class view");
++    for (unsigned i = 0; i < MAXITEMS; ++i) {
++        const auto type = Item[i].usItemClass;
++        check(flags.data[i] == (unsigned(type == IC_LBEGEAR) + 2 * bool(type & (IC_GUN | IC_LAUNCHER))),
++              "flight item class");
++    }
++    check(input.data == spanData && input.len == spanLength && bytes == spanExpected,
++          "flight span arguments and extent");
++    check(answer.complement == ~answer.length, "original complement");
+     ++spanCalls;
+     switch (spanFault) {
+-        case 1: return bytes ? 0 : 8;
+-        case 2: return bytes + 1;
+-        case 3: return SIZE_MAX;
+-        default: return bytes;
+-    }
++        case 1: answer.length = bytes ? 0 : 1; break;
++        case 2: answer.length = bytes + 1; break;
++        case 3: answer.length = UINT64_MAX; break;
++        case 4: answer.complement = 0; break;
++        case 5: answer.complement ^= 1; break;
++        case 6: answer.length = 0; break;
++        case 7: answer.length = input.len; break;
++        case 8: answer.complement = ~UINT64(input.len); break;
++        case 9: answer.length = 0; answer.complement = ~UINT64(0); break;
++        case 10: answer.complement ^= 1; break;
++        default: break;
++    }
++    return answer;
+ }
+ #endif
+ namespace {
+@@ -133,11 +158,17 @@
+     spanLength = limit;
+     spanExpected = expected;
+     spanCalls = 0;
++    spanRetries = 0;
+ #endif
+     const auto bytes = NativeTestFlightSpan187(reinterpret_cast<const CHAR8*>(data.data()), limit);
+-    check(bytes == expected, "flight span extent");
++    size_t wanted = expected;
++#ifdef P710_RUST_SAVE
++    if (spanFault == 9 || spanFault == 10) wanted = 0;
++#endif
++    check(bytes == wanted, "flight span extent");
+ #ifdef P710_RUST_SAVE
+     check(spanCalls == 1, "one flight span call");
++    check(spanRetries == (spanFault == 0 || spanFault == 9 || (spanFault == 6 && expected == 0) || ((spanFault == 7 || spanFault == 8) && expected == limit) ? 0u : 1u), "bounded legacy retry count");
+     spanData = nullptr;
+ #endif
+     if (record) {
+@@ -384,7 +415,7 @@
+ 
+ #ifdef P710_RUST_SAVE
+         if (argc == 2 && !std::strcmp(argv[1], "--flight-span-dispatch")) {
+-            for (spanFault = 1; spanFault <= 3; ++spanFault) flightSpans();
++            for (spanFault = 1; spanFault <= 10; ++spanFault) flightSpans();
+             std::puts("PASS: flight span substitutions and retries");
+             return 0;
+         }

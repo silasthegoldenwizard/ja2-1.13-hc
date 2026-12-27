@@ -44,6 +44,15 @@ def adapter_symbols(profile, source):
     return profile.get("symbols_by_adapter", {}).get(source, profile["symbols"])
 
 
+def complete_exports(references):
+    """Export closure for the one retained SAVE compatibility definition."""
+    names = set(references)
+    pair = {"ja2_save_strategic_ai_prefix_checked_187", "ja2_save_strategic_ai_prefix_recheck_187"}
+    if pair <= names:
+        names.add("ja2_save_strategic_ai_span_187")
+    return names
+
+
 SHARED_ADAPTERS = {"NativeRuntime.cpp": {"ini", "viewport", "platform"},
                    "environment.cpp": {"events", "audio"},
                    "files.cpp": {"save", "laptop"},
@@ -165,7 +174,7 @@ def check_trace(output, adapters, build, paths, *, counter=None):
                     f"Falsche Definition von {symbol}")
             definitions[symbol] = archive
     require(references == adapters, "Die verlinkten Spieladapter weichen von der erwarteten ABI ab")
-    require(set(definitions) == set().union(*adapters.values())
+    require(set(definitions) == complete_exports(set().union(*adapters.values()))
             and set(definitions.values()) == {build / a for a in ARCHIVES.values()},
             "Unvollständige Definitionen in den Rust-Archiven")
     require(wrappers == (set(definitions) if counter is not None else set()), "Unvollständige Aufrufzähler im Testlink")

@@ -1,0 +1,289 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -8317,20 +8317,37 @@
+ 
+ UINT16 SavedGarrisonCount(INT32 saved, INT32 initial, INT32 patrols, UINT8 definitions)
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(sizeof(Ja2SaveGarrisonDecision) == 4 &&
++                  offsetof(Ja2SaveGarrisonDecision, value) == 0 &&
++                  offsetof(Ja2SaveGarrisonDecision, complement) == 2);
++    const auto decision = ja2_save_garrison_count_checked(saved, initial, patrols, definitions);
++    if (decision.value <= 256 && decision.complement == static_cast<UINT16>(~decision.value))
++        return decision.value;
++    const auto rechecked = ja2_save_garrison_count(saved, initial, patrols, definitions);
++    return rechecked <= 256 ? rechecked : 0;
++#else
+     UINT16 native = 0;
+     if (saved >= 0 && patrols >= 0 && patrols <= MAX_PATROL_GROUPS && definitions <= MAX_ARMY_COMPOSITIONS) {
+         const INT32 rows = saved < initial ? initial : saved;
+         native = static_cast<UINT16>(rows > MAX_GARRISON_GROUPS ? MAX_GARRISON_GROUPS : rows);
+     }
++    return native;
++#endif
++}
++
++UINT16 SavedGarrisonLinks(const UINT8 (&ids)[256], UINT16 count, UINT8 revision, bool repairN7)
++{
+ #ifdef P710_RUST_SAVE
+-    const auto result = ja2_save_garrison_count(saved, initial, patrols, definitions);
+-    if (result == native) return result;
+-#endif
+-    return native;
+-}
+-
+-UINT16 SavedGarrisonLinks(const UINT8 (&ids)[256], UINT16 count, UINT8 revision, bool repairN7)
+-{
++    static_assert(sizeof(Ja2SaveGarrisonDecision) == 4 &&
++                  offsetof(Ja2SaveGarrisonDecision, value) == 0 &&
++                  offsetof(Ja2SaveGarrisonDecision, complement) == 2);
++    const auto decision = ja2_save_garrison_links_checked({ids, sizeof(ids)}, count, revision, repairN7);
++    if (decision.value <= 256 && decision.complement == static_cast<UINT16>(~decision.value))
++        return decision.value;
++    const auto rechecked = ja2_save_garrison_links({ids, sizeof(ids)}, count, revision, repairN7);
++    return rechecked <= 256 ? rechecked : 0;
++#else
+     static_assert(SEC_C5 == 36 && SEC_N7 == 214 && NO_GARRISON == 255);
+     UINT16 native = 256;
+     for (UINT16 i = 0; i < 256; ++i) {
+@@ -8341,11 +8358,8 @@
+             break;
+         }
+     }
+-#ifdef P710_RUST_SAVE
+-    const auto result = ja2_save_garrison_links({ids, sizeof(ids)}, count, revision, repairN7);
+-    if (result == native) return result;
+-#endif
+     return native;
++#endif
+ }
+ 
+ std::size_t InventoryPoolSpan187(const UINT8* data, std::size_t length, INT32 capacity) {
+diff --git a/tests/native-core/native_strategic_ai_save_tests.cpp b/tests/native-core/native_strategic_ai_save_tests.cpp
+--- a/tests/native-core/native_strategic_ai_save_tests.cpp
++++ b/tests/native-core/native_strategic_ai_save_tests.cpp
+@@ -420,23 +420,31 @@
+ namespace {
+ UINT8 expectedLinks[256];
+ #ifdef P710_RUST_SAVE
+-unsigned linkFault, linkCalls;
++unsigned linkFault, linkCalls, linkRechecks;
++bool doubleLinkFault;
+ unsigned expectedCount, expectedRevision, expectedRepair, expectedSector;
+ #endif
+ }
+ #ifdef P710_RUST_SAVE
+ extern "C" decltype(ja2_save_garrison_links) __real_ja2_save_garrison_links;
+-extern "C" UINT16 __wrap_ja2_save_garrison_links(Ja2SaveBytes links,UINT16 count,UINT8 revision,UINT8 repair){
++extern "C" decltype(ja2_save_garrison_links_checked) __real_ja2_save_garrison_links_checked;
++extern "C" UINT16 __wrap_ja2_save_garrison_links(Ja2SaveBytes links,UINT16 count,UINT8 revision,UINT8 repair) { ++linkRechecks; if (doubleLinkFault) return UINT16_MAX; return __real_ja2_save_garrison_links(links,count,revision,repair); }
++extern "C" Ja2SaveGarrisonDecision __wrap_ja2_save_garrison_links_checked(Ja2SaveBytes links,UINT16 count,UINT8 revision,UINT8 repair){
+     ++linkCalls;
+     check(links.len==256 && links.data && !std::memcmp(links.data,expectedLinks,256),"surface sectors");
+     check(count==expectedCount && revision==expectedRevision && repair==expectedRepair,"garrison parameters");
+-    auto result=__real_ja2_save_garrison_links(links,count,revision,repair);
++    auto pair=__real_ja2_save_garrison_links_checked(links,count,revision,repair);
++    const auto result=pair.value;
+     check(result==expectedSector,"first broken link");
+     switch(linkFault){
+-        case 1:return result==256?0:256;
+-        case 2:return UINT16_MAX;
+-        case 3:return result?result-1:1;
+-        default:return result;
++        case 1:return Ja2SaveGarrisonDecision{UINT16(result==256?0:256), UINT16(~result)};
++        case 2:return Ja2SaveGarrisonDecision{UINT16(UINT16_MAX), UINT16(~result)};
++        case 3:return Ja2SaveGarrisonDecision{UINT16(result?result-1:1), UINT16(~result)};
++        case 4:return Ja2SaveGarrisonDecision{UINT16(result), UINT16(~result ^ 1)};
++        case 5:return Ja2SaveGarrisonDecision{UINT16(result), 0};
++        case 6:return Ja2SaveGarrisonDecision{257, UINT16(~UINT16(257))};
++        case 7:return Ja2SaveGarrisonDecision{UINT16_MAX, 0};
++        default:return pair;
+     }
+ }
+ #endif
+@@ -458,7 +466,7 @@
+     const auto extent=deniedStart+count;
+ #ifdef P710_RUST_SAVE
+     expectedCount=count;expectedRevision=revision;expectedRepair=0;
+-    expectedSector=early?256:sector;linkCalls=0;
++    expectedSector=early?256:sector;linkCalls=0;linkRechecks=0;
+     strategyData=data.data();strategyLength=data.size();strategyExpected=extent;strategyCalls=0;
+ #endif
+     const auto span=NativeTestGarrisonLinks187(reinterpret_cast<const CHAR8*>(data.data()),data.size(),
+@@ -466,7 +474,7 @@
+     check(span==(early?extent:0),"sector preflight");
+ #ifdef P710_RUST_SAVE
+     check(strategyCalls==1 && strategyRechecks==unsigned(strategyFault!=0) && linkCalls==1,"one span and one link decision");
+-    expectedRepair=n7;expectedSector=late?256:sector;linkCalls=0;
++    expectedRepair=n7;expectedSector=late?256:sector;linkCalls=0;linkRechecks=0;
+ #endif
+     for (unsigned i=0;i<256;++i) SectorInfo[i].ubGarrisonID=expectedLinks[i];
+     gGameOptions.ubDifficultyLevel=world?DIF_LEVEL_EASY:2;
+@@ -487,7 +495,7 @@
+         check(accepted,"usable links");
+     }
+ #ifdef P710_RUST_SAVE
+-    check(linkCalls==1,"one live link decision");
++    check(linkCalls==1 && linkRechecks==unsigned(linkFault!=0),"one live link decision and bounded recheck");
+ #endif
+     if (strategyRecord) {
+         const UINT32 row[]={count,revision,sector,SectorInfo[sector].ubGarrisonID,
+@@ -519,24 +527,32 @@
+ 
+ #ifdef P710_RUST_SAVE
+ namespace {
+-unsigned countFault, countCalls;
++unsigned countFault, countCalls, countRechecks;
++bool doubleCountFault;
+ INT32 expectedSaved, expectedInitial, expectedPatrols;
+ UINT8 expectedDefinitions;
+ UINT16 expectedRows;
+ bool checkCount;
+ }
+ extern "C" decltype(ja2_save_garrison_count) __real_ja2_save_garrison_count;
+-extern "C" UINT16 __wrap_ja2_save_garrison_count(INT32 saved, INT32 initial, INT32 patrols, UINT8 definitions) {
+-    const auto count=__real_ja2_save_garrison_count(saved,initial,patrols,definitions);
+-    if (!checkCount) return count;
++extern "C" decltype(ja2_save_garrison_count_checked) __real_ja2_save_garrison_count_checked;
++extern "C" UINT16 __wrap_ja2_save_garrison_count(INT32 saved, INT32 initial, INT32 patrols, UINT8 definitions) { ++countRechecks; if (doubleCountFault) return UINT16_MAX; return __real_ja2_save_garrison_count(saved,initial,patrols,definitions); }
++extern "C" Ja2SaveGarrisonDecision __wrap_ja2_save_garrison_count_checked(INT32 saved, INT32 initial, INT32 patrols, UINT8 definitions) {
++    const auto pair=__real_ja2_save_garrison_count_checked(saved,initial,patrols,definitions);
++    const auto count=pair.value;
++    if (!checkCount) return Ja2SaveGarrisonDecision{UINT16(count), UINT16(~count)};
+     ++countCalls;
+     check(saved==expectedSaved && initial==expectedInitial && patrols==expectedPatrols &&
+           definitions==expectedDefinitions && count==expectedRows,"effective table size");
+     switch (countFault) {
+-        case 1:return count?0:1;
+-        case 2:return count==256?255:count+1;
+-        case 3:return UINT16_MAX;
+-        default:return count;
++        case 1:return Ja2SaveGarrisonDecision{UINT16(count?0:1), UINT16(~count)};
++        case 2:return Ja2SaveGarrisonDecision{UINT16(count==256?255:count+1), UINT16(~count)};
++        case 3:return Ja2SaveGarrisonDecision{UINT16(UINT16_MAX), UINT16(~count)};
++        case 4:return Ja2SaveGarrisonDecision{UINT16(count), UINT16(~count ^ 1)};
++        case 5:return Ja2SaveGarrisonDecision{UINT16(count), 0};
++        case 6:return Ja2SaveGarrisonDecision{257, UINT16(~UINT16(257))};
++        case 7:return Ja2SaveGarrisonDecision{UINT16_MAX, 0};
++        default:return pair;
+     }
+ }
+ #endif
+@@ -573,10 +589,10 @@
+     const bool valid=saved>=0 && limit>0 && patrols>=0 && patrols<=50 && definitions<=60;
+     for (unsigned i=0;i<256;++i) SectorInfo[i].ubGarrisonID=expectedLinks[i]=NO_GARRISON;
+ #ifdef P710_RUST_SAVE
+-    expectedCount=limit;expectedRevision=29;expectedRepair=0;expectedSector=256;linkCalls=0;
+-#endif
+-#ifdef P710_RUST_SAVE
+-    countCalls=0; checkCount=true;
++    expectedCount=limit;expectedRevision=29;expectedRepair=0;expectedSector=256;linkCalls=0;linkRechecks=0;
++#endif
++#ifdef P710_RUST_SAVE
++    countCalls=0;countRechecks=0; checkCount=true;
+     expectedSaved=saved; expectedInitial=initial; expectedPatrols=patrols;
+     expectedDefinitions=definitions; expectedRows=valid?limit:0;
+     strategyData=bytes.data(); strategyLength=bytes.size(); strategyCalls=0;
+@@ -605,7 +621,7 @@
+     }
+ #ifdef P710_RUST_SAVE
+     checkCount=false;
+-    check(countCalls==1,"one more header decision in the reader");
++    check(countCalls==1 && countRechecks==unsigned(countFault!=0),"one reader count and bounded recheck");
+     check(linkCalls==unsigned(valid),"garrison decision before allocation");
+ #endif
+     const UINT32 row[]{slots,UINT32(patrols),definitions,fail,used,gfBufferLoadFailed,allocations338,released338};
+@@ -624,6 +640,58 @@
+ }
+ }
+ 
++
++#ifdef P710_RUST_SAVE
++void checkedConsumerRecovery() {
++    const auto killsPerPoint=zDiffSetting[gGameOptions.ubDifficultyLevel].iNumKillsPerProgressPoint;
++    zDiffSetting[gGameOptions.ubDifficultyLevel].iNumKillsPerProgressPoint=10;
++    for (bool count : {true,false}) {
++        auto bytes=strategyFixture(1,0);
++        seedPublishedState();iOrigGarrisonArraySize=57;
++        std::memset(expectedLinks,255,256);
++        for(unsigned j=0;j<256;++j) SectorInfo[j].ubGarrisonID=255;
++        expectedCount=57;expectedRevision=29;expectedRepair=0;expectedSector=256;
++        expectedSaved=1;expectedInitial=57;expectedPatrols=0;expectedDefinitions=1;expectedRows=57;
++        checkCount=true;countFault=count?6:0;linkFault=count?0:6;
++        doubleCountFault=count;doubleLinkFault=!count;
++        countRechecks=linkRechecks=0;allocations338=released338=0;reject338=5;
++        { BufferBounds bounds(bytes);auto cursor=gpLoadBufferStart+aiStart;
++          check(!LoadStrategicAI(&cursor) && gfBufferLoadFailed,"consumer double fault rejected"); }
++        reject338=0;
++        check(countRechecks==unsigned(count) && linkRechecks==unsigned(!count),"consumer one fallback");
++        check(allocations338==0 && released338==0,"double fault private allocation cleanup");
++        checkPublishedStateUnchanged("double fault retains published tables");
++        doubleCountFault=doubleLinkFault=false;countFault=linkFault=0;countRechecks=linkRechecks=0;
++        { BufferBounds bounds(bytes);auto cursor=gpLoadBufferStart+aiStart;
++          check(LoadStrategicAI(&cursor) && !gfBufferLoadFailed,"healthy following load succeeds"); }
++        check(!countRechecks && !linkRechecks && giGarrisonArraySize==57,"healthy following publication");
++        checkCount=false;cleanupAfterFailedLoad();
++    }
++    zDiffSetting[gGameOptions.ubDifficultyLevel].iNumKillsPerProgressPoint=killsPerPoint;
++}
++void checkedDoubleFaults() {
++    checkCount=false;
++    countFault=0;countRechecks=0;
++    check(SavedGarrisonCount(-1,57,0,1)==0 && countRechecks==0,"healthy count refusal");
++    // Enable argument checking for a valid header and force both responses unusable.
++    checkCount=true;expectedSaved=1;expectedInitial=57;expectedPatrols=0;
++    expectedDefinitions=1;expectedRows=57;countFault=6;doubleCountFault=true;countRechecks=0;
++    check(SavedGarrisonCount(1,57,0,1)==0 && countRechecks==1,"double count fault safely rejected");
++    doubleCountFault=false;countFault=0;countRechecks=0;
++    check(SavedGarrisonCount(1,57,0,1)==57 && countRechecks==0,"count recovers without fallback");
++    checkCount=false;
++    for (unsigned sector : {0u,255u}) {
++        std::memset(expectedLinks,255,256);expectedLinks[sector]=1;
++        expectedCount=1;expectedRevision=29;expectedRepair=0;expectedSector=sector;
++        linkFault=0;linkRechecks=0;
++        check(SavedGarrisonLinks(expectedLinks,1,29,false)==sector && linkRechecks==0,"healthy sector refusal");
++        linkFault=6;doubleLinkFault=true;linkRechecks=0;
++        check(SavedGarrisonLinks(expectedLinks,1,29,false)==0 && linkRechecks==1,"double links fault safely rejected");
++        doubleLinkFault=false;linkFault=0;linkRechecks=0;
++        check(SavedGarrisonLinks(expectedLinks,1,29,false)==sector && linkRechecks==0,"links recover");
++    }
++}
++#endif
+ int main(int argc, char** argv) {
+     try {
+         strategyRecord = argc == 2 && !std::strcmp(argv[1], "--ai-allocation-record");
+@@ -636,7 +704,7 @@
+         if (argc == 2 && !std::strcmp(argv[1], "--ai-allocation-dispatch")) {
+             for (strategyFault=1;strategyFault<=11;++strategyFault) allocationMatrix();
+             strategyFault=0;
+-            for (countFault=1;countFault<=3;++countFault) allocationMatrix();
++            for (countFault=1;countFault<=7;++countFault) allocationMatrix();
+             countFault=0;
+             allocationMatrix();
+             std::puts("PASS: strategic AI size substitutions and retries");
+@@ -653,7 +721,10 @@
+         if (argc == 2 && !std::strcmp(argv[1], "--garrison-links-dispatch")) {
+             for (strategyFault=1;strategyFault<=11;++strategyFault) linkMatrix();
+             strategyFault=0;
+-            for (linkFault = 1; linkFault <= 3; ++linkFault) linkMatrix();
++            checkedDoubleFaults();
++            checkedConsumerRecovery();
++            for (linkFault = 1; linkFault <= 7; ++linkFault) linkMatrix();
++            linkFault=0;linkMatrix();
+             std::puts("PASS: garrison link substitutions and retries");
+             return 0;
+         }
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -717,7 +717,9 @@
+   add_dependencies(p710_native_strategic_ai_save_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_strategic_ai_save_tests PRIVATE P710_RUST_SAVE)
+   target_link_options(p710_native_strategic_ai_save_tests PRIVATE "LINKER:--wrap=ja2_save_garrison_links")
++  target_link_options(p710_native_strategic_ai_save_tests PRIVATE "LINKER:--wrap=ja2_save_garrison_links_checked")
+   target_link_options(p710_native_strategic_ai_save_tests PRIVATE "LINKER:--wrap=ja2_save_garrison_count")
++  target_link_options(p710_native_strategic_ai_save_tests PRIVATE "LINKER:--wrap=ja2_save_garrison_count_checked")
+   add_test(NAME save.ai_allocation_dispatch COMMAND p710_native_strategic_ai_save_tests --ai-allocation-dispatch)
+   add_test(NAME save.garrison_links_dispatch COMMAND p710_native_strategic_ai_save_tests --garrison-links-dispatch)
+   target_link_options(p710_native_strategic_ai_save_tests PRIVATE "LINKER:--wrap=ja2_save_strategic_ai_prefix_checked_187" "LINKER:--wrap=ja2_save_strategic_ai_prefix_recheck_187")

@@ -1,0 +1,159 @@
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -829,8 +829,46 @@
+ 	return TRUE;
+ }
+ 
++#ifdef P710_RUST_SAVE
++// Each nested Save owns its exception until its Rust frame has returned.
++template<class Action> struct ObjectWriteHost {
++    Action& action;
++    std::exception_ptr exception;
++    static Ja2ObjectWriteReply Event(void* context, uint8_t action, uint32_t value, uint8_t map) noexcept {
++        auto& self = *static_cast<ObjectWriteHost*>(context);
++        if (self.exception) return {1, 0};
++        try { return {0, self.action(action, value, map != 0)}; }
++        catch (...) { self.exception = std::current_exception(); return {1, 0}; }
++    }
++};
++template<class Action> static BOOLEAN RunObjectWrite(Action& action, uint8_t kind, bool map) {
++    ObjectWriteHost<Action> host{action, {}};
++    const auto result = ja2_save_object_write({&host, ObjectWriteHost<Action>::Event}, kind, map);
++    if (host.exception) std::rethrow_exception(host.exception);
++    return result == 1;
++}
++#endif
++
+ BOOLEAN LBENODE::Save( HWFILE hFile, bool fSavingMap )
+ {
++#ifdef P710_RUST_SAVE
++    std::vector<OBJECTTYPE>::iterator iter;
++    auto action = [&](uint8_t op, uint32_t value, bool map) -> uint32_t {
++        UINT32 written;
++        int count = static_cast<int>(value);
++        switch (op) {
++        case 0: return static_cast<int>(inv.size());
++        case 1: return FileWrite(hFile, this, SIZEOF_LBENODE_POD, &written);
++        case 2: return FileWrite(hFile, &count, sizeof(int), &written);
++        case 3: iter = inv.begin(); return 1;
++        case 4: return iter != inv.end();
++        case 5: ++iter; return 1;
++        case 6: return iter->Save(hFile, map);
++        }
++        return 0;
++    };
++    return RunObjectWrite(action, 0, fSavingMap);
++#else
+ 	UINT32 uiNumBytesWritten;
+ 	int size = inv.size();
+ 
+@@ -849,6 +887,7 @@
+ 		}
+ 	}
+ 	return TRUE;
++#endif
+ }
+ 
+ static UINT32 SavedDealerStatusCount(UINT32 version)
+@@ -5050,6 +5089,26 @@
+ 
+ BOOLEAN StackedObjectData::Save( HWFILE hFile, bool fSavingMap )
+ {
++#ifdef P710_RUST_SAVE
++    attachmentList::iterator iter;
++    auto action = [&](uint8_t op, uint32_t value, bool map) -> uint32_t {
++        UINT32 written;
++        int count = static_cast<int>(value);
++        switch (op) {
++        case 1: return FileWrite(hFile, &data, sizeof(ObjectData), &written);
++        case 2: return FileWrite(hFile, &count, sizeof(int), &written);
++        case 3: iter = attachments.begin(); return 1;
++        case 4: return iter != attachments.end();
++        case 5: ++iter; return 1;
++        case 6: return iter->Save(hFile, map);
++        case 7: return iter->exists() == true;
++        case 8: return UsingNewAttachmentSystem() == true;
++        case 9: DebugBreakpoint(); return 1;
++        }
++        return 0;
++    };
++    return RunObjectWrite(action, 1, fSavingMap);
++#else
+ 	//if we are saving this to a map file it will be loaded with FileRead
+ 	UINT32 uiNumBytesWritten;
+ 	int size = 0;
+@@ -5081,6 +5140,7 @@
+ 		}
+ 	}
+ 	return TRUE;
++#endif
+ }
+ 
+ BOOLEAN OBJECTTYPE::Load( HWFILE hFile )
+@@ -5181,6 +5241,28 @@
+ 
+ BOOLEAN OBJECTTYPE::Save( HWFILE hFile, bool fSavingMap )
+ {
++#ifdef P710_RUST_SAVE
++    StackedObjects::iterator iter;
++    LBENODE* node = nullptr;
++    auto action = [&](uint8_t op, uint32_t value, bool map) -> uint32_t {
++        UINT32 written;
++        int count = static_cast<int>(value);
++        switch (op) {
++        case 0: return static_cast<int>(objectStack.size());
++        case 1: return FileWrite(hFile, this, SIZEOF_OBJECTTYPE_POD, &written);
++        case 2: return FileWrite(hFile, &count, sizeof(int), &written);
++        case 3: iter = objectStack.begin(); return 1;
++        case 4: return iter != objectStack.end();
++        case 5: ++iter; return 1;
++        case 6: return iter->Save(hFile, map);
++        case 10: return IsActiveLBE(static_cast<int>(value)) == true;
++        case 14: node = GetLBEPointer(static_cast<int>(value)); return node != nullptr;
++        case 11: return node->Save(hFile, map);
++        }
++        return 0;
++    };
++    return RunObjectWrite(action, 2, fSavingMap);
++#else
+ 	//if we are saving this to a map file it will be loaded with FileRead
+ 	UINT32 uiNumBytesWritten;
+ 	int size = objectStack.size();
+@@ -5217,6 +5299,7 @@
+ 		}
+ 	}
+ 	return TRUE;
++#endif
+ }
+ 
+ BOOLEAN Inventory::Load( HWFILE hFile )
+@@ -5267,6 +5350,21 @@
+ 
+ BOOLEAN Inventory::Save( HWFILE hFile, bool fSavingMap )
+ {
++#ifdef P710_RUST_SAVE
++    auto action = [&](uint8_t op, uint32_t value, bool map) -> uint32_t {
++        UINT32 written;
++        int count = static_cast<int>(value);
++        switch (op) {
++        case 0: return size();
++        case 2: return FileWrite(hFile, &count, sizeof(int), &written);
++        case 6: return inv[value].Save(hFile, map);
++        case 12: return FileWrite(hFile, &bNewItemCount[value], sizeof(int), &written);
++        case 13: return FileWrite(hFile, &bNewItemCycleCount[value], sizeof(int), &written);
++        }
++        return 0;
++    };
++    return RunObjectWrite(action, 3, fSavingMap);
++#else
+ 	UINT32 uiNumBytesWritten;
+ 	int sizeInventory = size();//how many items are in the stack?
+ 	if ( !FileWrite( hFile, &sizeInventory, sizeof(int), &uiNumBytesWritten ) )
+@@ -5291,6 +5389,7 @@
+ 		}
+ 	}
+ 	return TRUE;
++#endif
+ }
+ 
+ // Snap: Initializes gSaveDir global, creating the save directory if necessary

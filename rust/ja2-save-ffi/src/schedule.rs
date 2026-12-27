@@ -30,10 +30,30 @@ pub extern "C" fn ja2_save_schedule_load(count: u8, hosed: u8) -> u32 {
     schedule::load(count, hosed != 0)
 }
 
+/// Separate recovery call so a substituted first result can be corrected once.
+#[no_mangle]
+pub extern "C" fn ja2_save_schedule_load_retry(count: u8, hosed: u8) -> u32 {
+    schedule::load(count, hosed != 0)
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_schedule_load_confirm(count: u8, hosed: u8, candidate: u32) -> u8 {
+    u8::from(candidate == schedule::load(count, hosed != 0))
+}
+
 /// Next schedule ID (including zero), or UINT16_MAX to keep the current list.
 #[no_mangle]
 pub extern "C" fn ja2_save_schedule_publication(expected: u32, staged: u32) -> u16 {
     schedule::publication(expected, staged).map_or(u16::MAX, u16::from)
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_schedule_publication_confirm(
+    expected: u32,
+    staged: u32,
+    candidate: u16,
+) -> u8 {
+    u8::from(candidate == schedule::publication(expected, staged).map_or(u16::MAX, u16::from))
 }
 
 #[no_mangle]
@@ -78,6 +98,26 @@ pub extern "C" fn ja2_save_schedule_empty(input: Ja2ScheduleActions) -> i8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn confirms_original_count_and_publication() {
+        for count in 0..=u8::MAX {
+            for retry in [0, 1, 2, 255] {
+                let n = u32::from(count) + if retry == 0 { 0 } else { 256 };
+                assert_eq!(ja2_save_schedule_load(count, retry), n);
+                assert_eq!(ja2_save_schedule_load_retry(count, retry), n);
+                assert_eq!(ja2_save_schedule_load_confirm(count, retry, n), 1);
+                assert_eq!(ja2_save_schedule_load_confirm(count, retry, n ^ 256), 0);
+                let id = u16::from(count.wrapping_add(1));
+                for staged in [n, n ^ 1, u32::MAX] {
+                    let confirm = |v| ja2_save_schedule_publication_confirm(n, staged, v);
+                    assert_eq!(confirm(id), u8::from(staged == n));
+                    assert_eq!(confirm(u16::MAX), u8::from(staged != n));
+                    assert_eq!(confirm(256), 0);
+                }
+            }
+        }
+    }
 
     #[test]
     fn publication_distinguishes_wrap_from_rejection() {

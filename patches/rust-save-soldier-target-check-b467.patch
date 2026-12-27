@@ -1,0 +1,204 @@
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -7328,12 +7328,21 @@
+     static_assert(TOTAL_SOLDIERS == 1284 && sizeof(SoldierID) == 2 &&
+         sizeof(MercPtrs) / sizeof(*MercPtrs) == TOTAL_SOLDIERS &&
+         sizeof(Menptr) / sizeof(*Menptr) == TOTAL_SOLDIERS);
+-    const UINT16 native = raw < TOTAL_SOLDIERS ? raw : UINT16_MAX;
+-#ifdef P710_RUST_SAVE
+-    const auto slot = ja2_save_soldier_target_187(raw);
+-    if (slot == native) return slot != UINT16_MAX;
+-#endif
+-    return native != UINT16_MAX;
++#ifdef P710_RUST_SAVE
++    // Both ABIs must identify the original index inside the actual array.
++    const auto usable = [raw](UINT16 slot) {
++        return slot == raw && slot < sizeof(MercPtrs) / sizeof(*MercPtrs);
++    };
++    const auto answer = ja2_save_soldier_target_187_checked(raw);
++    if (answer.slot == answer.copy && answer.complement == UINT16(~answer.slot)) {
++        if (answer.slot == UINT16_MAX) return false;
++        if (usable(answer.slot)) return true;
++    }
++    return usable(ja2_save_soldier_target_187(raw));
++#else
++    const UINT16 native = raw < TOTAL_SOLDIERS ? raw : UINT16_MAX;
++    return native != UINT16_MAX;
++#endif
+ }
+ 
+ struct SaveSpan187 {
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1195,6 +1195,7 @@
+   target_link_options(p710_native_save_header_tests PRIVATE "LINKER:--wrap=ja2_save_soldier_body_187")
+   add_test(NAME save.soldier_body_dispatch COMMAND p710_native_save_header_tests --soldier-body-dispatch)
+   target_link_options(p710_native_save_header_tests PRIVATE "LINKER:--wrap=ja2_save_soldier_target_187")
++  target_link_options(p710_native_save_header_tests PRIVATE "LINKER:--wrap=ja2_save_soldier_target_187_checked")
+   add_test(NAME save.soldier_target_dispatch COMMAND p710_native_save_header_tests --soldier-target-dispatch)
+   add_test(NAME save.profile_checksum_dispatch COMMAND p710_native_save_header_tests --profile-checksum-dispatch)
+   add_test(NAME save.profile_bounds_dispatch COMMAND p710_native_save_header_tests --profile-bounds-dispatch)
+--- a/tests/native-core/native_save_header_tests.cpp
++++ b/tests/native-core/native_save_header_tests.cpp
+@@ -4926,12 +4926,13 @@
+ }
+ 
+ #ifdef P710_RUST_SAVE
+-unsigned checkedTargetVisits, checkedFault;
++unsigned checkedTargetVisits, checkedFault, checkedTables;
+ extern "C" decltype(ja2_save_soldier_checked_prefix_187) __real_ja2_save_soldier_checked_prefix_187;
+ extern "C" Ja2SaveSoldierPrefix187 __wrap_ja2_save_soldier_checked_prefix_187(Ja2SaveBytes input, Ja2SaveBytes classes) {
+     auto answer = __real_ja2_save_soldier_checked_prefix_187(input, classes);
+     check(answer.complement == ~answer.length && answer.checks_complement == ~answer.checks,
+           "checked soldier protected fields");
++    ++checkedTables;
+     checkedTargetVisits = static_cast<unsigned>(answer.checks & 0xffff);
+     soldier_body::calls += static_cast<unsigned>((answer.checks >> 16) & 0xffff);
+     if (checkedFault == 1) answer.length = answer.length ? 0 : input.len;
+@@ -4954,18 +4955,46 @@
+ #ifdef P710_RUST_SAVE
+ bool observe;
+ UINT16 expected;
+-unsigned calls, fault;
++unsigned calls, retries, fault, retryFault;
++extern "C" decltype(ja2_save_soldier_target_187_checked) __real_ja2_save_soldier_target_187_checked;
++extern "C" Ja2SaveSoldierTarget187 __wrap_ja2_save_soldier_target_187_checked(UINT16 raw) {
++    auto answer = __real_ja2_save_soldier_target_187_checked(raw);
++    if (!observe) return answer;
++    check(raw == expected && answer.slot == (raw <= 1283 ? raw : UINT16_MAX) &&
++          answer.copy == answer.slot && answer.complement == UINT16(~answer.slot), "protected target");
++    ++calls;
++    if (fault == 1) answer.slot = answer.slot == UINT16_MAX ? 0 : UINT16_MAX;
++    if (fault == 2 || fault == 3) {
++        answer.slot = fault == 3 ? 1284 : raw == 1 ? 2 : 1;
++        answer.complement = UINT16(~answer.slot);
++        answer.copy = answer.slot;
++    }
++    if (fault == 4) answer.complement ^= 1;
++    if (fault == 5) answer.copy ^= 1;
++    if (fault == 6) answer = {UINT16_MAX, 0, UINT16_MAX};
++    return answer;
++}
+ extern "C" decltype(ja2_save_soldier_target_187) __real_ja2_save_soldier_target_187;
+ extern "C" UINT16 __wrap_ja2_save_soldier_target_187(UINT16 raw) {
+     const auto slot = __real_ja2_save_soldier_target_187(raw);
+     if (!observe) return slot;
+     check(raw == expected && slot == (raw <= 1283 ? raw : UINT16_MAX), "soldier target argument");
+-    ++calls;
+-    if (fault == 1) return slot == UINT16_MAX ? 0 : UINT16_MAX;
+-    if (fault == 2) return slot == 1 ? 2 : 1;
+-    if (fault == 3) return 1284;
++    check(++retries == calls, "one target retry after checked answer");
++    if (retryFault == 1) return raw == 1 ? 2 : 1;
++    if (retryFault == 2) return 1284;
++    if (retryFault == 3) return UINT16_MAX;
+     return slot;
+ }
++
++void reset() {
++    calls = retries = checkedTables = checkedTargetVisits = 0;
++}
++
++void trace(unsigned tables, unsigned targets) {
++    check(checkedTables == tables && checkedTargetVisits == tables &&
++          calls == targets && retries == (fault && fault != 6 ? targets : 0),
++          "actual table visits, checked targets and bounded retries");
++}
+ #endif
+ 
+ void run(bool dispatch) {
+@@ -4978,12 +5007,12 @@
+         for (unsigned raw = 0; raw <= UINT16_MAX; ++raw) {
+ #ifdef P710_RUST_SAVE
+             expected = static_cast<UINT16>(raw);
+-            calls = 0;
++            reset();
+ #endif
+             const bool valid = NativeTestSoldierTarget187(static_cast<UINT16>(raw));
+             check(valid == (raw < 1284), "soldier target result");
+ #ifdef P710_RUST_SAVE
+-            check(calls == 1, "soldier target calls");
++            trace(0, 1);
+ #endif
+             record32(valid);
+         }
+@@ -4995,31 +5024,73 @@
+             std::memcpy(data.data() + savedSlot + 1, &word, 2);
+ #ifdef P710_RUST_SAVE
+             expected = word;
+-            calls = 0;
++            reset();
+ #endif
+             const auto used = NativeTestCheckedSoldiers187(data.data(), data.size());
+             check(used == (word <= 1283 ? data.size() : 0), "soldier target preflight");
+ #ifdef P710_RUST_SAVE
+-            const auto earlyCalls = calls + checkedTargetVisits;
++            trace(1, 0);
++            reset();
++#endif
++            // Exercise the late reader independently, even after early rejection.
++            soldierCase(data, 1, 1, word <= 1283 ? SoldierStop::None : SoldierStop::Target);
++#ifdef P710_RUST_SAVE
++            trace(0, 1);
+             for (checkedFault = 1; checkedFault <= 11; ++checkedFault) {
++                reset();
+                 check(NativeTestCheckedSoldiers187(data.data(), data.size()) == used,
+                       "checked soldier protected response retry");
++                trace(1, 1);
+             }
+             checkedFault = 4;
+             badSoldierRetry = true;
++            reset();
+             check(!NativeTestCheckedSoldiers187(data.data(), data.size()), "bad old body retry bounded");
++            trace(1, 1);
+             badSoldierRetry = false;
+             checkedFault = 0;
++            reset();
+             check(NativeTestCheckedSoldiers187(data.data(), data.size()) == used,
+                   "checked soldier response fault recovery");
+-            calls = earlyCalls - checkedTargetVisits;
++            trace(1, 0);
++            if (dispatch) {
++                retryFault = fault;
++                checkedFault = 4;
++                reset();
++                check(!NativeTestCheckedSoldiers187(data.data(), data.size()), "bad target retry in preflight");
++                trace(1, 1);
++                checkedFault = 0;
++                reset();
++                soldierCase(data, 1, 1, SoldierStop::Target);
++                trace(0, 1);
++                retryFault = 0;
++                fault = 0;
++                expected = savedSlot;
++                std::memcpy(data.data() + savedSlot + 1, &expected, 2);
++                reset();
++                check(NativeTestCheckedSoldiers187(data.data(), data.size()) == data.size(), "target recovery");
++                soldierCase(data, 1, 1, SoldierStop::None);
++                trace(1, 1);
++                fault = test + 1;
++            }
+ #endif
+-            soldierCase(data, 1, 1, word <= 1283 ? SoldierStop::None : SoldierStop::Target);
++        }
++    }
+ #ifdef P710_RUST_SAVE
+-            check(calls + checkedTargetVisits == 2, "soldier target readers and actual early Rust visit");
+-#endif
++    if (dispatch) {
++        expected = savedSlot;
++        for (fault = 4; fault <= 6; ++fault) {
++            reset();
++            soldierCase(data, 1, 1, fault == 6 ? SoldierStop::Target : SoldierStop::None);
++            trace(0, 1);
+         }
++        fault = 0;
++        reset();
++        soldierCase(data, 1, 1, SoldierStop::None);
++        trace(0, 1);
+     }
++    observe = false;
++#endif
+ }
+ }
+ 

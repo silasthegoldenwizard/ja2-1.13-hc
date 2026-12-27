@@ -45,6 +45,48 @@ pub fn span_187(input: &[u8], lbe_classes: &[u8]) -> Option<usize> {
     Some(input.len() - reader.rest.len())
 }
 
+/// Actual checks attempted, including the first failing target or body.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CheckedTable {
+    pub length: usize,
+    pub targets: u16,
+    pub bodies: u16,
+}
+
+/// Fully checked table prefix. Target validation precedes each body visit.
+/// Structural legacy measurements remain in `span_187` with boolean classes.
+pub fn checked_187(input: &[u8], classes: &[u8]) -> CheckedTable {
+    let mut result = CheckedTable::default();
+    let mut reader = Reader {
+        rest: input,
+        classes,
+        rules: Rules::Standalone,
+    };
+    let length = (|| {
+        if classes.len() != ITEMS {
+            return None;
+        }
+        for _ in 0..SLOTS {
+            if reader.take(1)?[0] == 0 {
+                continue;
+            }
+            let raw = reader.rest.get(..2)?;
+            result.targets += 1;
+            SoldierSlot::from_target_187(u16::from_le_bytes([raw[0], raw[1]]))?;
+            result.bodies += 1;
+            let bytes = body_187(reader.rest, classes)?;
+            reader.take(bytes)?;
+            let count = usize::try_from(soldier_path_count(reader.word()?)).ok()?;
+            reader.take(count.checked_mul(WAYPOINT)?)?;
+            let keys = soldier_keys(187, reader.take(1)?[0]);
+            reader.take(usize::from(keys) * KEY)?;
+        }
+        Some(input.len() - reader.rest.len())
+    })();
+    result.length = length.unwrap_or(0);
+    result
+}
+
 /// Span of one active soldier from its POD through tactical pathing. The
 /// route, keys and following slots are outside this checksum and may follow.
 pub fn body_187(input: &[u8], classes: &[u8]) -> Option<usize> {
@@ -126,6 +168,84 @@ mod tests {
         if keys {
             bytes.extend([7; 510]);
         }
+    }
+
+    #[test]
+    fn checked_short_input_preserves_reference_visits() {
+        // SaveSpan187::soldiers reads active, then soldier reads the full u16
+        // target before attempting the body, even if the table is truncated.
+        for short in [&[1][..], &[1, 0][..]] {
+            assert_eq!(checked_187(short, &[0; ITEMS]), CheckedTable::default());
+        }
+        assert_eq!(
+            checked_187(&[1, 0, 0], &[0; ITEMS]),
+            CheckedTable {
+                length: 0,
+                targets: 1,
+                bodies: 1
+            }
+        );
+    }
+
+    #[test]
+    fn checked_table_short_circuits_and_recovers() {
+        let classes = [0; ITEMS];
+        let mut good = Vec::new();
+        let mut offsets = Vec::new();
+        for slot in 0..SLOTS {
+            if [0, 642, 1283].contains(&slot) {
+                offsets.push(good.len() + 1);
+                soldier(&mut good, &[], 0, false);
+                let offset = *offsets.last().unwrap();
+                good[offset..offset + 2].copy_from_slice(&(slot as u16).to_le_bytes());
+                good[offset + 1528..offset + 1532].copy_from_slice(&7_u32.to_le_bytes());
+            } else {
+                good.push(0);
+            }
+        }
+        let expected = CheckedTable {
+            length: good.len(),
+            targets: 3,
+            bodies: 3,
+        };
+        assert_eq!(checked_187(&good, &classes), expected);
+        for (i, &offset) in offsets.iter().enumerate() {
+            let visits = (i + 1) as u16;
+            let mut bad = good.clone();
+            bad[offset + 1528] ^= 1;
+            assert_eq!(
+                checked_187(&bad, &classes),
+                CheckedTable {
+                    length: 0,
+                    targets: visits,
+                    bodies: visits
+                }
+            );
+            bad[offset..offset + 2].copy_from_slice(&1284_u16.to_le_bytes());
+            assert_eq!(
+                checked_187(&bad, &classes),
+                CheckedTable {
+                    length: 0,
+                    targets: visits,
+                    bodies: visits - 1
+                }
+            );
+            assert_eq!(checked_187(&good, &classes), expected);
+        }
+        for cut in 0..good.len() {
+            let answer = checked_187(&good[..cut], &classes);
+            let visits = offsets.iter().filter(|&&offset| cut >= offset + 2).count() as u16;
+            assert_eq!(
+                answer,
+                CheckedTable {
+                    length: 0,
+                    targets: visits,
+                    bodies: visits
+                },
+                "cut {cut}"
+            );
+        }
+        assert_eq!(checked_187(&good, &classes), expected);
     }
 
     #[test]

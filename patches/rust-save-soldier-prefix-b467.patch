@@ -1,0 +1,282 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -7636,6 +7636,7 @@
+         }
+         return true;
+     }
++#ifndef P710_RUST_SAVE
+     bool readSoldierBody(bool verify) {
+         const auto* pod = next;
+         int inventory;
+@@ -7671,27 +7672,42 @@
+         memcpy(&saved, pod + 1528, sizeof(saved));
+         return sum + items == saved;
+     }
+-    size_t soldierBody(const UINT8* classes) const {
+-        auto cursor = *this;
+-        const size_t native = cursor.readSoldierBody(true) ? left - cursor.left : 0;
++#endif
++    size_t soldierBody(const UINT8* classes, bool legacy = false) const {
+ #ifdef P710_RUST_SAVE
+-        const auto bytes = ja2_save_soldier_body_187(
+-            {reinterpret_cast<const UINT8*>(next), left}, {classes, MAXITEMS});
+-        if (bytes == native) return bytes;
++        const Ja2SaveBytes input{reinterpret_cast<const UINT8*>(next), left};
++        const Ja2SaveBytes flags{classes, MAXITEMS};
++        if (legacy) {
++            const auto retry = ja2_save_soldier_body_187(input, flags);
++            return retry <= left && (!retry || retry >= 5023) ? retry : 0;
++        }
++        const auto answer = ja2_save_soldier_body_prefix_187(input, flags);
++        if (answer.complement == ~answer.length && answer.length <= left &&
++            (!answer.length || answer.length >= 5023))
++            return static_cast<size_t>(answer.length);
++        const auto retry = ja2_save_soldier_body_187(input, flags);
++        return retry <= left && (!retry || retry >= 5023) ? retry : 0;
+ #else
+         (void)classes;
+-#endif
+-        return native;
++        auto cursor = *this;
++        return cursor.readSoldierBody(true) ? left - cursor.left : 0;
++#endif
+     }
+-    bool soldier(bool verify, const UINT8* classes) {
++    bool soldier(bool verify, const UINT8* classes, bool legacy = false) {
+         if (verify) {
+             // ubID is the first field of the Linux 187 POD, outside GetChecksum.
+             UINT16 raw;
+             auto fields = *this;
+             if (!fields.read(raw) || !ValidSoldierTarget187(raw)) return false;
+-            const auto bytes = soldierBody(classes);
++            const auto bytes = soldierBody(classes, legacy);
+             if (!bytes || !skip(bytes)) return false;
+-        } else if (!readSoldierBody(false)) return false;
++        } else {
++#ifndef P710_RUST_SAVE
++            if (!readSoldierBody(false)) return false;
++#else
++            return false; // Legacy structural tables use their Rust adapter.
++#endif
++        }
+         UINT32 nodes;
+         UINT8 keys;
+         return read(nodes) && nodes <= left / sizeof(PathSt) &&
+@@ -7825,10 +7841,10 @@
+         }
+         return true;
+     }
+-    bool soldiers(bool verify, const UINT8* classes) {
++    bool soldiers(bool verify, const UINT8* classes, bool legacy = false) {
+         for (int i = 0; i < TOTAL_SOLDIERS; ++i) {
+             UINT8 active;
+-            if (!read(active) || (active && !soldier(verify, classes))) return false;
++            if (!read(active) || (active && !soldier(verify, classes, legacy))) return false;
+         }
+         return true;
+     }
+@@ -8158,16 +8174,31 @@
+ #else
+     const UINT8* gear = nullptr;
+ #endif
+-    const size_t native = cursor.soldiers(verify, gear) ? remaining - cursor.left : 0;
+ #ifdef P710_RUST_SAVE
+-    if (verify && !native) return 0;
+-    // The original extent API takes only boolean LBE membership.
++    const Ja2SaveBytes input{reinterpret_cast<const UINT8*>(start), remaining};
++    const Ja2SaveBytes classes{gear, sizeof(gear)};
++    if (verify) {
++        const auto answer = ja2_save_soldier_checked_prefix_187(input, classes);
++        const auto targets = answer.checks & 0xffff;
++        const auto bodies = (answer.checks >> 16) & 0xffff;
++        if (answer.complement == ~answer.length && answer.length <= remaining &&
++            (!answer.length || answer.length >= TOTAL_SOLDIERS) &&
++            answer.checks_complement == ~answer.checks && (answer.checks >> 32) == 0 &&
++            targets <= TOTAL_SOLDIERS && bodies <= targets &&
++            (!answer.length || targets == bodies)) return static_cast<size_t>(answer.length);
++        // One bounded, fully verified retry through the compatible scalar APIs.
++        return cursor.soldiers(true, gear, true) ? remaining - cursor.left : 0;
++    }
+     for (auto& flags : gear) flags &= 1;
+-    const auto bytes = ja2_save_soldier_span_187(
+-        {reinterpret_cast<const UINT8*>(start), remaining}, {gear, sizeof(gear)});
+-    if (bytes == native) return bytes;
+-#endif
+-    return native;
++    const auto answer = ja2_save_soldier_prefix_187(input, classes);
++    if (answer.complement == ~answer.length && answer.length <= remaining &&
++        (!answer.length || answer.length >= TOTAL_SOLDIERS))
++        return static_cast<size_t>(answer.length);
++    const auto retry = ja2_save_soldier_span_187(input, classes);
++    return retry <= remaining && (!retry || retry >= TOTAL_SOLDIERS) ? retry : 0;
++#else
++    return cursor.soldiers(verify, gear) ? remaining - cursor.left : 0;
++#endif
+ }
+ }
+ 
+diff --git a/tests/native-core/native_save_header_tests.cpp b/tests/native-core/native_save_header_tests.cpp
+--- a/tests/native-core/native_save_header_tests.cpp
++++ b/tests/native-core/native_save_header_tests.cpp
+@@ -1198,6 +1198,7 @@
+ }
+ 
+ #ifdef P710_RUST_SAVE
++bool badSoldierRetry;
+ const CHAR8* spanInput;
+ size_t spanLength, spanExpected, spanCalls;
+ unsigned spanFault;
+@@ -1210,9 +1211,23 @@
+     for (unsigned i = 0; i < MAXITEMS; ++i)
+         if (gear.data[i] != (Item[i].usItemClass == IC_LBEGEAR)) throw std::runtime_error("soldier item classes");
+     ++spanCalls;
+-    if (spanFault == 1) return answer ? 0 : TOTAL_SOLDIERS;
+-    if (spanFault == 2) return answer + 1;
+-    if (spanFault == 3) return SIZE_MAX;
++    return badSoldierRetry ? SIZE_MAX : answer;
++}
++#endif
++
++#ifdef P710_RUST_SAVE
++extern "C" decltype(ja2_save_soldier_prefix_187) __real_ja2_save_soldier_prefix_187;
++extern "C" Ja2SaveObjectPrefix187 __wrap_ja2_save_soldier_prefix_187(Ja2SaveBytes input, Ja2SaveBytes gear) {
++    auto answer = __real_ja2_save_soldier_prefix_187(input, gear);
++    if (!spanInput) return answer;
++    check(input.data == reinterpret_cast<const UINT8*>(spanInput) && input.len == spanLength &&
++          gear.data && gear.len == MAXITEMS && answer.length == spanExpected, "soldier prefix arguments");
++    for (unsigned i = 0; i < MAXITEMS; ++i)
++        check(gear.data[i] == (Item[i].usItemClass == IC_LBEGEAR), "boolean soldier classes");
++    ++spanCalls;
++    if (spanFault == 1) answer.length = answer.length ? 0 : TOTAL_SOLDIERS;
++    if (spanFault == 2) ++answer.length;
++    if (spanFault == 3) answer.length = SIZE_MAX;
+     return answer;
+ }
+ #endif
+@@ -1240,7 +1255,7 @@
+         const auto result = NativeTestSoldierSpan187(input.data() + 1, limit);
+ #ifdef P710_RUST_SAVE
+         spanInput = nullptr;
+-        check(spanCalls == 1, "soldier span dispatch");
++        check(spanCalls == (spanFault ? 2u : 1u), "soldier span dispatch");
+ #endif
+         check(result == expected && std::equal(data.begin(), data.end(), input.begin() + 1) &&
+               LBEArray.size() == bags && gLastLBEUniqueID == id && gfBufferLoadFailed == failed,
+@@ -4677,18 +4692,29 @@
+ extern "C" decltype(ja2_save_soldier_body_187) __real_ja2_save_soldier_body_187;
+ extern "C" size_t __wrap_ja2_save_soldier_body_187(Ja2SaveBytes input, Ja2SaveBytes classes) {
+     ++calls;
+-    if (!expectedStart) return __real_ja2_save_soldier_body_187(input, classes);
++    if (!expectedStart) return badSoldierRetry ? SIZE_MAX : __real_ja2_save_soldier_body_187(input, classes);
+     check(input.data == reinterpret_cast<const UINT8*>(expectedStart) && input.len == expectedBytes &&
+           classes.data && classes.len == MAXITEMS && classes.data[5] == 2 && classes.data[6] == 2 &&
+           classes.data[7] == 1 && classes.data[9] == 0, "soldier body arguments");
+     const auto result = __real_ja2_save_soldier_body_187(input, classes);
+     check(result == expectedBody, "soldier body Rust result");
+-    switch (fault) {
+-        case 1: return result ? 0 : input.len;
+-        case 2: return result + 1;
+-        case 3: return SIZE_MAX;
+-        default: return result;
+-    }
++    return result;
++}
++#endif
++
++#ifdef P710_RUST_SAVE
++extern "C" decltype(ja2_save_soldier_body_prefix_187) __real_ja2_save_soldier_body_prefix_187;
++extern "C" Ja2SaveObjectPrefix187 __wrap_ja2_save_soldier_body_prefix_187(Ja2SaveBytes input, Ja2SaveBytes classes) {
++    auto answer = __real_ja2_save_soldier_body_prefix_187(input, classes);
++    ++calls;
++    if (!expectedStart) return answer;
++    check(input.data == reinterpret_cast<const UINT8*>(expectedStart) && input.len == expectedBytes &&
++          classes.data && classes.len == MAXITEMS && classes.data[5] == 2 && classes.data[6] == 2 &&
++          classes.data[7] == 1 && classes.data[9] == 0 && answer.length == expectedBody, "body prefix arguments");
++    if (fault == 1) answer.length = answer.length ? 0 : input.len;
++    if (fault == 2) ++answer.length;
++    if (fault == 3) answer.length = SIZE_MAX;
++    return answer;
+ }
+ #endif
+ 
+@@ -4783,7 +4809,7 @@
+             check(used == expected && data == copy && LBEArray.size() == bags && gLastLBEUniqueID == id,
+                   "soldier body result");
+ #ifdef P710_RUST_SAVE
+-            check(calls == 1, "one soldier body call");
++            check(calls == (fault ? 2u : 1u), "one body call and bounded retry");
+ #endif
+             record32(used);
+         }
+@@ -4849,6 +4875,30 @@
+     check(rows == 5747, "soldier body matrix size");
+ }
+ }
++
++#ifdef P710_RUST_SAVE
++unsigned checkedTargetVisits, checkedFault;
++extern "C" decltype(ja2_save_soldier_checked_prefix_187) __real_ja2_save_soldier_checked_prefix_187;
++extern "C" Ja2SaveSoldierPrefix187 __wrap_ja2_save_soldier_checked_prefix_187(Ja2SaveBytes input, Ja2SaveBytes classes) {
++    auto answer = __real_ja2_save_soldier_checked_prefix_187(input, classes);
++    check(answer.complement == ~answer.length && answer.checks_complement == ~answer.checks,
++          "checked soldier protected fields");
++    checkedTargetVisits = static_cast<unsigned>(answer.checks & 0xffff);
++    soldier_body::calls += static_cast<unsigned>((answer.checks >> 16) & 0xffff);
++    if (checkedFault == 1) answer.length = answer.length ? 0 : input.len;
++    if (checkedFault == 2) ++answer.length;
++    if (checkedFault == 3) answer.length = SIZE_MAX;
++    if (checkedFault == 4) answer.complement ^= 1;
++    if (checkedFault == 5) answer.checks ^= 1;
++    if (checkedFault == 6) answer.checks_complement ^= 1;
++    if (checkedFault == 7) { answer.checks = 1285; answer.checks_complement = ~answer.checks; }
++    if (checkedFault == 8) { answer.length = input.len + 1; answer.complement = ~answer.length; }
++    if (checkedFault == 9) { answer.length = 1; answer.complement = ~answer.length; }
++    if (checkedFault == 10) { answer.checks = uint64_t(1) << 32; answer.checks_complement = ~answer.checks; }
++    if (checkedFault == 11) { answer.checks = uint64_t(1) << 16; answer.checks_complement = ~answer.checks; }
++    return answer;
++}
++#endif
+ 
+ extern bool NativeTestSoldierTarget187(UINT16);
+ namespace soldier_target {
+@@ -4900,9 +4950,24 @@
+ #endif
+             const auto used = NativeTestCheckedSoldiers187(data.data(), data.size());
+             check(used == (word <= 1283 ? data.size() : 0), "soldier target preflight");
++#ifdef P710_RUST_SAVE
++            const auto earlyCalls = calls + checkedTargetVisits;
++            for (checkedFault = 1; checkedFault <= 11; ++checkedFault) {
++                check(NativeTestCheckedSoldiers187(data.data(), data.size()) == used,
++                      "checked soldier protected response retry");
++            }
++            checkedFault = 4;
++            badSoldierRetry = true;
++            check(!NativeTestCheckedSoldiers187(data.data(), data.size()), "bad old body retry bounded");
++            badSoldierRetry = false;
++            checkedFault = 0;
++            check(NativeTestCheckedSoldiers187(data.data(), data.size()) == used,
++                  "checked soldier response fault recovery");
++            calls = earlyCalls - checkedTargetVisits;
++#endif
+             soldierCase(data, 1, 1, word <= 1283 ? SoldierStop::None : SoldierStop::Target);
+ #ifdef P710_RUST_SAVE
+-            check(calls == 2, "soldier target readers");
++            check(calls + checkedTargetVisits == 2, "soldier target readers and actual early Rust visit");
+ #endif
+         }
+     }
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -4027,3 +4027,10 @@
+     add_dependencies(p710_engine_init_compile p710_rust_text_header)
+   endif()
+ endforeach()
++
++if(P710_RUST_SAVE)
++  target_link_options(p710_native_save_header_tests PRIVATE
++    "LINKER:--wrap=ja2_save_soldier_prefix_187"
++    "LINKER:--wrap=ja2_save_soldier_body_prefix_187"
++    "LINKER:--wrap=ja2_save_soldier_checked_prefix_187")
++endif()

@@ -25,16 +25,40 @@ pub extern "C" fn ja2_save_cursor_source(
 /// # Safety
 /// Both views must be initialized, readable, and unchanged until return.
 /// Each nonempty view must be inside one live allocation. They may overlap.
-#[no_mangle]
-pub unsafe extern "C" fn ja2_save_cursor_span_187(
-    input: Ja2SaveBytes,
-    classes: Ja2SaveBytes,
-) -> usize {
+unsafe fn cursor_extent_187(input: Ja2SaveBytes, classes: Ja2SaveBytes) -> usize {
     // SAFETY: Both views are immutable byte slices for this call only.
     let (Some(data), Some(flags)) = (unsafe { input.borrow() }, unsafe { classes.borrow() }) else {
         return 0;
     };
     save::cursor_span::span_187(data, flags).unwrap_or(0)
+}
+
+/// Returns the existing parser's extent and its bitwise complement.
+///
+/// # Safety
+/// Both immutable views must meet the existing span adapter's requirements:
+/// initialized readable bytes in live allocations until return; overlap is allowed.
+#[no_mangle]
+pub unsafe extern "C" fn ja2_save_cursor_prefix_checked_187(
+    input: Ja2SaveBytes,
+    classes: Ja2SaveBytes,
+) -> crate::object_prefix::Ja2SaveObjectPrefix187 {
+    // SAFETY: The caller provides the same views required by the span adapter.
+    crate::object_prefix::Ja2SaveObjectPrefix187::new(unsafe { cursor_extent_187(input, classes) })
+}
+
+/// Legacy extent entry used for bounded rechecking of a damaged checked answer.
+///
+/// # Safety
+/// The immutable views must remain initialized, readable, and live until return.
+/// Each nonempty view must be inside one allocation; overlapping views are allowed.
+#[no_mangle]
+pub unsafe extern "C" fn ja2_save_cursor_span_187(
+    input: Ja2SaveBytes,
+    classes: Ja2SaveBytes,
+) -> usize {
+    // SAFETY: The caller guarantees the calculation's byte-view requirements.
+    unsafe { cursor_extent_187(input, classes) }
 }
 
 #[cfg(test)]
