@@ -28,11 +28,10 @@ default. See [SLF](../rust/compare.sh) and [STCI](../rust/ja2-stci-ffi/README.md
 
 ## Build boundary
 
-**Alpha.4:** The [release tag](https://github.com/silasthegoldenwizard/ja2-1.13-hc/tree/v0.1.0-alpha.4)
-points to the public base `b5c344f7fd2e` (patch 253). The attached `.tar.zst`
-also includes patches 254–258 and the corresponding Rust sources. Use the
-build instructions inside that archive, not the repository reconstruction
-steps. Verify the download against `SHA256SUMS` on the release page.
+**Alpha.6:** Use the attached `p710-player-source-and-relink-v0.1.0-alpha.6.tar.zst`
+and verify it against `SHA256SUMS` from the same release. The archive includes
+the engine sources. Follow `BUILD-AND-RELINK.md` inside the archive, not the
+repository reconstruction steps below.
 
 **Repository:** The development build requires a separate checkout of
 `ja2-native-core` at `b4652956ed9fc9df795d8e3efa22450c0a08d228`.
@@ -46,7 +45,7 @@ wc -l < rust/PATCHES.sha256
 grep '^EXPECTED_FILE_COUNT =' rust/prepare-current-engine.py
 ```
 
-The December 27 snapshot has 390 patches and 2,046 output files. This is
+The December 27 snapshot has 402 patches and 2,061 output files. This is
 not a count of migrated functions. Both languages still run in the game.
 
 If you have the reference, follow the German [build guide](../rust/README.md)
@@ -54,16 +53,22 @@ and [comparison guide](../rust/PARITAET.md).
 
 ## What the tests established
 
-**Historical development snapshot, patch 342:** 1,758 Cargo tests, two separate fixture
-tests and 285 Python checks passed. The milestone ran 657 C++ tests,
-765 Rust-enabled tests and 237 sanitizer tests. The release build reached
+**Development snapshot, patch 402:** 1,844 Cargo tests, two separate fixture
+tests and 340 Python checks passed. The milestone ran 675 C++ tests,
+804 Rust-enabled tests and 276 sanitizer tests. The release build reached
 the menu. On both the A9 and mailbox routes, the observed state after a
 cold load agreed between directions. These are development results, not
 measurements of the packaged release.
 
-The Alpha.4 package passed 1,578 Cargo tests, the separate STCI and SLF
-fixture checks and 11 release CTests. Relinking produced a byte-identical
-game executable. The [save comparisons](STATUS.md#what-we-tested) check
+**Alpha.6 package:** 1,844 Cargo tests, the separate STCI and SLF fixture
+checks and four format tests passed. Relinking produced a byte-identical
+game executable. All 301 optimized SAVE tests ran. Five failed: Clang 23
+at `-O3` combined allocation and zeroing into `calloc`, bypassing test
+hooks that intercept only `malloc`. Relinking two test programs with a
+separate diagnostic adapter gave 301 passes without changing the game or
+the test expectations. The adapter is not part of the package.
+
+The [save comparisons](STATUS.md#what-we-tested) check
 observed state, not byte-for-byte save compatibility or performance.
 
 [December 16 results and limits](archive/RUST-PORT-20261216.md) · [Earlier component review](PUBLICATION-LIMITS.md) · [Notices](../notices/)

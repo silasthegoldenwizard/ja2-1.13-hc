@@ -1,0 +1,111 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -8782,8 +8782,8 @@
+ 	const UINT8 occupied = ubSavedGameID >= 0 && ubSavedGameID < SAVE__END_TURN_NUM
+ 		? gbSaveGameArray[ubSavedGameID] : 0;
+ 	const auto loadSlot = ja2_save_load_slot(ubSavedGameID, occupied);
+-	if (loadSlot > SAVE__END_TURN_NUM || loadSlot != static_cast<UINT32>(ubSavedGameID) ||
+-		(loadSlot != SAVE__END_TURN_NUM && !occupied))
++	if (ja2_save_load_slot_confirm(ubSavedGameID, occupied, loadSlot) != 1 ||
++		loadSlot > SAVE__END_TURN_NUM)
+ 		return FALSE;
+ 	CreateSavedGameFileNameFromNumber(static_cast<UINT8>(loadSlot), zSaveGameName);
+ #else
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1370,6 +1370,7 @@
+     "LINKER:--wrap=ja2_save_completion"
+     "LINKER:--wrap=ja2_save_pool_step"
+     "LINKER:--wrap=ja2_save_load_slot"
++    "LINKER:--wrap=ja2_save_load_slot_confirm"
+     "LINKER:--wrap=ja2_save_option_source"
+     "LINKER:--wrap=ja2_save_option_source_checked"
+     "LINKER:--wrap=ja2_save_option_source_confirm"
+diff --git a/tests/native-core/native_save_input_tests.cpp b/tests/native-core/native_save_input_tests.cpp
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -312,7 +312,8 @@
+ struct LoadSlotProbe {
+     bool enabled, mutate;
+     int id;
+-    unsigned byte, calls, replacement;
++    unsigned byte, calls, replacement, candidate, confirms;
++    int confirmation;
+     unsigned opens, closes;
+     char path[32];
+ } loadProbe{};
+@@ -1796,7 +1797,23 @@
+     check(loadProbe.id == id && loadProbe.byte == occupied);
+     ++loadProbe.calls;
+     check(slot == (id == 248 || (id >= 0 && id < 248 && occupied) ? static_cast<UINT32>(id) : UINT32_MAX));
+-    return loadProbe.mutate ? loadProbe.replacement : slot;
++    loadProbe.candidate = loadProbe.mutate ? loadProbe.replacement : slot;
++    return loadProbe.candidate;
++}
++
++extern "C" decltype(ja2_save_load_slot_confirm) __real_ja2_save_load_slot_confirm;
++extern "C" decltype(ja2_save_load_slot_confirm) __wrap_ja2_save_load_slot_confirm;
++extern "C" uint8_t __wrap_ja2_save_load_slot_confirm(int32_t id, uint8_t occupied, uint32_t candidate) {
++    const auto confirmed = __real_ja2_save_load_slot_confirm(id, occupied, candidate);
++    if (!loadProbe.enabled) return confirmed;
++    check(p.active && gameStatePreserved() && untouched() && !p.world && !loadProbe.opens &&
++          LastLoadAttemptPreservedCurrentState() && !LastLoadAttemptState().fHeaderAvailable);
++    check(loadProbe.calls == 1 && loadProbe.id == id && loadProbe.byte == occupied &&
++          loadProbe.candidate == candidate);
++    ++loadProbe.confirms;
++    check(confirmed == (candidate == static_cast<UINT32>(id) &&
++                        (id == 248 || (id >= 0 && id < 248 && occupied))));
++    return loadProbe.confirmation < 0 ? confirmed : static_cast<uint8_t>(loadProbe.confirmation);
+ }
+ #endif
+ 
+@@ -1814,7 +1831,8 @@
+     giLoadBufferSize = -217;
+     gfBufferLoadFailed = TRUE;
+     unsigned rows = 0;
+-    auto sample = [&](int id, unsigned byte, bool mutate = false, UINT32 replacement = 0) {
++    auto sample = [&](int id, unsigned byte, bool mutate = false, UINT32 replacement = 0,
++                      int confirmation = -1) {
+         std::memset(gbSaveGameArray, byte ? 0 : 1, sizeof gbSaveGameArray);
+         if (id >= 0 && id < NUM_SAVE_GAMES) gbSaveGameArray[id] = static_cast<BOOLEAN>(byte);
+         p = Probe{};
+@@ -1823,17 +1841,18 @@
+         loadProbe.byte = id >= 0 && id < 248 ? byte : 0;
+         loadProbe.mutate = mutate;
+         loadProbe.replacement = replacement;
++        loadProbe.confirmation = confirmation;
+         loadProbe.enabled = true;
+         p.active = true;
+         const BOOLEAN result = LoadSavedGame(id);
+         p.active = false;
+         loadProbe.enabled = false;
+ #ifdef P710_RUST_SAVE
+-        check(loadProbe.calls == 1);
++        check(loadProbe.calls == 1 && loadProbe.confirms == 1);
+ #else
+-        check(loadProbe.calls == 0);
+-#endif
+-        const bool open = !mutate && (id == 248 || (id >= 0 && id < 248 && byte != 0));
++        check(loadProbe.calls == 0 && loadProbe.confirms == 0);
++#endif
++        const bool open = !mutate && confirmation < 0 && (id == 248 || (id >= 0 && id < 248 && byte != 0));
+         char expected[32]{};
+         if (open) {
+             if (!id) std::snprintf(expected, sizeof expected, "SavedGames\\QuickSave.sav");
+@@ -1861,9 +1880,13 @@
+         sample(248, 0, true, 0);
+         sample(249, 1, true, 249);
+         sample(-1, 1, true, 248);
++        sample(0, 1, false, 0, 0);
++        sample(247, 255, false, 0, 2);
++        sample(248, 0, false, 0, 255);
++        sample(-1, 0, false, 0, 1); // Even a forged confirmation cannot narrow the rejection sentinel.
+         sample(0, 1);
+         sample(248, 0);
+-        std::puts("input: six substituted load slots rejected; quick and end-turn retries reach open");
++        std::puts("input: six substituted load slots and four confirmation faults rejected; quick and end-turn retries reach open");
+         return 0;
+     }
+     for (unsigned byte = 0; byte < 256; ++byte) {

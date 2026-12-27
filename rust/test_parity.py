@@ -2219,6 +2219,17 @@ static_assert(sizeof(Fields) == 13 && sizeof(Wire) == 18);
                  "ja2_save_tixa_map", "ja2_save_tixa_map_confirm",
                  "ja2_save_merc_day", "ja2_save_merc_day_confirm",
                  "ja2_save_merc_index", "ja2_save_merc_index_confirm",
+                 "ja2_save_input_flow", "ja2_save_input_flow_confirm",
+                 "ja2_save_header_flow", "ja2_save_header_flow_confirm",
+                 "ja2_save_gate_step", "ja2_save_gate_step_confirm",
+                 "ja2_save_prefix_step", "ja2_save_prefix_step_confirm",
+                 "ja2_save_chain_step", "ja2_save_chain_step_confirm",
+                 "ja2_save_handoff_step", "ja2_save_handoff_step_confirm",
+                 "ja2_save_pool_route", "ja2_save_pool_route_confirm",
+                 "ja2_save_teardown_plan", "ja2_save_teardown_plan_confirm",
+                 "ja2_save_inventory_init_plan", "ja2_save_inventory_init_plan_confirm",
+                 "ja2_save_tactical_clock_plan", "ja2_save_tactical_clock_plan_confirm",
+                 "ja2_save_event_prefix_plan", "ja2_save_event_prefix_plan_confirm",
                  "ja2_save_pool_step", "ja2_save_pool_step_confirm",
                  "ja2_save_entry_alternate", "ja2_save_entry_alternate_confirm",
                  "ja2_save_entry_world", "ja2_save_entry_world_confirm",
@@ -2287,7 +2298,7 @@ static_assert(sizeof(Fields) == 13 && sizeof(Wire) == 18);
                  "ja2_save_profile_count_checked", "ja2_save_profile_action_checked",
                  "ja2_save_input_capacity", "ja2_save_input_length",
                  "ja2_save_load_preflight", "ja2_save_load_failure_message",
-                 "ja2_save_completion", "ja2_save_load_slot", "ja2_save_option_source",
+                 "ja2_save_completion", "ja2_save_load_slot", "ja2_save_load_slot_confirm", "ja2_save_option_source",
                  "ja2_save_tactical_teams", "ja2_save_tactical_teams_confirm", "ja2_save_fixed_span", "ja2_save_event_span",
                  "ja2_save_option_source_checked", "ja2_save_option_source_confirm",
                  "ja2_save_load_preflight_checked", "ja2_save_load_preflight_confirm",
@@ -4790,7 +4801,7 @@ class SaveExportClosureTests(unittest.TestCase):
         pair = {"ja2_save_strategic_ai_prefix_checked_187", "ja2_save_strategic_ai_prefix_recheck_187"}
         legacy = "ja2_save_strategic_ai_span_187"
         refs = set().union(*backends.all_adapters(parity.PROFILES).values())
-        self.assertEqual(len(refs), 851)
+        self.assertEqual(len(refs), 874)
         self.assertNotIn(legacy, refs)
         self.assertEqual(backends.complete_exports(refs), refs | {legacy})
         for names in [set(), {"ja2_save_garrison_count"}, pair - {next(iter(pair))}]:

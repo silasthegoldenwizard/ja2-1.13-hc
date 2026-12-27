@@ -1631,6 +1631,412 @@ class RebelPrefixCountsTests(unittest.TestCase):
 
 
 class ReaderCompatibilityCountsTests(unittest.TestCase):
+    def test_teardown_counts(self):
+        names = {"ja2_save_teardown_plan", "ja2_save_teardown_plan_confirm",
+                 "ja2_save_inventory_init_plan", "ja2_save_inventory_init_plan_confirm",
+                 "ja2_save_tactical_clock_plan", "ja2_save_tactical_clock_plan_confirm",
+                 "ja2_save_event_prefix_plan", "ja2_save_event_prefix_plan_confirm"}
+        counts = calls.parse("\n".join(f"{n} 2 0" for n in names), names)
+        self.assertEqual(calls.check_teardown(counts, 1, 1), names)
+        for n in names:
+            for row in [None, dict(aufrufe=1, status_abweichend=0),
+                        dict(aufrufe=2, status_abweichend=1)]:
+                damaged = counts.copy()
+                del damaged[n]
+                if row:
+                    damaged[n] = row
+                with self.assertRaises(RuntimeError):
+                    calls.check_teardown(damaged, 1, 1)
+
+    def test_pool_route_counts(self):
+        name = "ja2_save_pool_route"
+        confirm = name + "_confirm"
+        counts = calls.parse(f"{name} 2 0 0 1 1\n{confirm} 2 0", {name, confirm})
+        for key, visits in [("pool_capture", 2), ("inventory_load", 4), ("held_pool", 1), ("late_pool", 1)]:
+            counts["ja2_save_" + key] = dict(aufrufe=visits, status_abweichend=0)
+        # A late rejection followed by a successful load. Both reached teardown.
+        self.assertEqual(calls.check_pool_routes(counts, 1, 1),
+                         {name, confirm, "ja2_save_held_pool", "ja2_save_late_pool"})
+        for key in counts:
+            old = counts.copy()
+            del old[key]
+            with self.assertRaises(RuntimeError):
+                calls.check_pool_routes(old, 1, 1)
+            if key != "ja2_save_pool_capture":
+                for field in counts[key]:
+                    row = counts[key].copy()
+                    row[field] += 1
+                    with self.assertRaises(RuntimeError):
+                        calls.check_pool_routes({**old, key: row}, 1, 1)
+        counts["ja2_save_inventory_load"]["aufrufe"] = 2
+        counts["ja2_save_held_pool"]["aufrufe"] = counts["ja2_save_late_pool"]["aufrufe"] = 0
+        self.assertEqual(calls.check_pool_routes(counts, 2, 0), {name, confirm})
+
+    def test_pool_route_after_terminal_results(self):
+        import shutil
+        import subprocess
+
+        cxx = shutil.which("clang++-23") or shutil.which("c++")
+        if not cxx:
+            self.skipTest("C++17-Compiler fehlt")
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            header = root / "ja2_save.h"
+            header.write_text("#include <stdint.h>\n"
+                              "uint8_t ja2_save_pool_route(uint8_t selected);\n"
+                              "uint8_t ja2_save_pool_route_confirm(uint8_t selected, uint8_t candidate);\n")
+            names = {"ja2_save_pool_route", "ja2_save_pool_route_confirm"}
+            source = calls.source([header], names, subset=True) + r"""
+#include <cassert>
+static uint8_t status;
+extern "C" uint8_t __real_ja2_save_pool_route(uint8_t s) { return s + 1; }
+extern "C" uint8_t __real_ja2_save_pool_route_confirm(uint8_t, uint8_t) { return status; }
+void attempt(unsigned selected, unsigned result) {
+    status = result;
+    auto c = __wrap_ja2_save_pool_route(selected);
+    __wrap_ja2_save_pool_route_confirm(selected, c);
+    assert(!routePending && routeBound == (result == 1 ? c : 0));
+}
+int main(int argc, char**) {
+    attempt(0, 0); attempt(1, 1);
+    attempt(1, 255); attempt(0, 1);
+    assert(other_ja2_save_pool_route == 0 && other_ja2_save_pool_route_confirm == 2);
+    auto c = __wrap_ja2_save_pool_route(0);
+    if (argc == 1) __wrap_ja2_save_pool_route_confirm(1, c);
+    if (argc == 2) __wrap_ja2_save_pool_route_confirm(0, 2);
+    attempt(1, 1);
+    assert(other_ja2_save_pool_route > 0 && other_ja2_save_pool_route_confirm > 2);
+}
+"""
+            exe = root / "pool-route"
+            subprocess.run([cxx, "-std=c++17", "-x", "c++", "-", "-o", exe],
+                           input=source, cwd=root, text=True, check=True)
+            for extra in ([], ["candidate"], ["missing", "confirmation"]):
+                subprocess.run([exe, *extra], cwd=root, check=True)
+
+    def test_handoff_counts(self):
+        name = "ja2_save_handoff_step"
+        names = {name, name + "_confirm"}
+        counts = calls.parse(f"{name} 6 0 1 2 2 1\n{name}_confirm 6 0", names)
+        self.assertEqual(calls.check_handoff_steps(counts, 1, 1), names)
+        for key in names:
+            old = counts.copy()
+            del old[key]
+            with self.assertRaises(RuntimeError):
+                calls.check_handoff_steps(old, 1, 1)
+            for field in counts[key]:
+                row = counts[key].copy()
+                row[field] += 1
+                with self.assertRaises(RuntimeError):
+                    calls.check_handoff_steps({**old, key: row}, 1, 1)
+        with self.assertRaises(RuntimeError):
+            calls.check_handoff_steps(counts, 2, 0)
+
+    def test_handoff_after_terminal_results(self):
+        import shutil
+        import subprocess
+
+        cxx = shutil.which("clang++-23") or shutil.which("c++")
+        if not cxx:
+            self.skipTest("C++17-Compiler fehlt")
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            header = root / "ja2_save.h"
+            args = "uint64_t total, uint64_t initial, uint8_t previous, uint8_t accepted"
+            header.write_text("#include <stdint.h>\n"
+                              f"uint8_t ja2_save_handoff_step({args});\n"
+                              f"uint8_t ja2_save_handoff_step_confirm({args}, uint8_t candidate);\n")
+            names = {"ja2_save_handoff_step", "ja2_save_handoff_step_confirm"}
+            source = calls.source([header], names, subset=True) + r"""
+#include <cassert>
+extern "C" uint8_t __real_ja2_save_handoff_step(uint64_t t, uint64_t n, uint8_t p, uint8_t a) {
+    return n <= t && a ? p + 1 : 0;
+}
+extern "C" uint8_t __real_ja2_save_handoff_step_confirm(uint64_t, uint64_t, uint8_t, uint8_t, uint8_t) {
+    return 1;
+}
+void attempt(unsigned stop) {
+    for (unsigned p = 0; p <= 2; ++p) {
+        unsigned n = stop ? 5 : 9, a = !p || p != stop;
+        auto c = __wrap_ja2_save_handoff_step(8, n, p, a);
+        assert(__wrap_ja2_save_handoff_step_confirm(8, n, p, a, c) == 1);
+        if (!c) return;
+    }
+}
+int main(int argc, char**) {
+    for (unsigned stop = 0; stop <= 2; ++stop) {
+        attempt(stop);
+        attempt(3);
+        assert(other_ja2_save_handoff_step == (stop ? 2 : 1));
+        assert(other_ja2_save_handoff_step_confirm == 0);
+    }
+    auto c = __wrap_ja2_save_handoff_step(8, 5, 0, 1);
+    if (argc == 1) __wrap_ja2_save_handoff_step_confirm(8, 4, 0, 1, c);
+    attempt(3);
+    assert(other_ja2_save_handoff_step > 2 && other_ja2_save_handoff_step_confirm > 0);
+}
+"""
+            exe = root / "handoff"
+            subprocess.run([cxx, "-std=c++17", "-x", "c++", "-", "-o", exe],
+                           input=source, cwd=root, text=True, check=True)
+            for extra in ([], ["missing"]):
+                subprocess.run([exe, *extra], cwd=root, check=True)
+
+    def test_load_slot_counts(self):
+        names = {"ja2_save_load_slot", "ja2_save_load_slot_confirm"}
+        counts = calls.parse("\n".join(f"{n} 2 0" for n in names), names)
+        self.assertEqual(calls.check_load_slot(counts, 2), names)
+        for name in names:
+            old = counts.copy()
+            del old[name]
+            with self.assertRaises(RuntimeError):
+                calls.check_load_slot(old, 2)
+            for visits, wrong in [(1, 0), (3, 0), (2, 1)]:
+                row = dict(aufrufe=visits, status_abweichend=wrong)
+                with self.assertRaises(RuntimeError):
+                    calls.check_load_slot({**old, name: row}, 2)
+
+    def test_input_flow_counts(self):
+        names = {"ja2_save_input_flow", "ja2_save_input_flow_confirm"}
+        counts = calls.parse("\n".join(f"{n} 8 0" for n in names), names)
+        self.assertEqual(calls.check_input_flow(counts, 2), names)
+        for name in names:
+            old = counts.copy()
+            del old[name]
+            with self.assertRaises(RuntimeError):
+                calls.check_input_flow(old, 2)
+            for field in counts[name]:
+                row = counts[name].copy()
+                row[field] += 1
+                with self.assertRaises(RuntimeError):
+                    calls.check_input_flow({**old, name: row}, 2)
+
+    def test_input_flow_after_terminal_results(self):
+        import shutil
+        import subprocess
+
+        cxx = shutil.which("clang++-23") or shutil.which("c++")
+        if not cxx:
+            self.skipTest("C++17-Compiler fehlt")
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            header = root / "ja2_save.h"
+            header.write_text(
+                "#include <stdint.h>\n"
+                "uint32_t ja2_save_input_flow(uint32_t previous, uint32_t value);\n"
+                "uint8_t ja2_save_input_flow_confirm(uint32_t previous, uint32_t value, uint32_t candidate);\n")
+            names = {"ja2_save_input_flow", "ja2_save_input_flow_confirm"}
+            source = calls.source([header], names, subset=True) + r"""
+#include <cassert>
+static uint32_t answer;
+extern "C" uint32_t __real_ja2_save_input_flow(uint32_t, uint32_t) { return answer; }
+extern "C" uint8_t __real_ja2_save_input_flow_confirm(uint32_t, uint32_t, uint32_t c) { return c == answer; }
+void step(uint32_t previous, uint32_t value, uint32_t action) {
+    answer = action;
+    auto candidate = __wrap_ja2_save_input_flow(previous, value);
+    assert(__wrap_ja2_save_input_flow_confirm(previous, value, candidate) == 1);
+}
+void attempt(unsigned stop) {
+    step(0, 0, 1);
+    if (stop == 1) return step(1, 0, 0);
+    step(1, 8, 2);
+    if (stop == 2) return step(2, 0, 0);
+    step(2, 1, 3);
+    step(3, stop == 3 ? UINT32_MAX : 7, stop == 3 ? 0 : 4);
+}
+int main(int argc, char**) {
+    for (unsigned stop = 1; stop <= 3; ++stop) {
+        attempt(stop);
+        attempt(0);
+        assert(other_ja2_save_input_flow == stop && other_ja2_save_input_flow_confirm == 0);
+    }
+    if (argc == 1) step(0, 0, 1);
+    else { answer = 1; __wrap_ja2_save_input_flow(0, 0); }
+    attempt(0);
+    assert(other_ja2_save_input_flow > 3 && other_ja2_save_input_flow_confirm > 0);
+}
+"""
+            exe = root / "input-flow"
+            subprocess.run([cxx, "-std=c++17", "-x", "c++", "-", "-o", exe],
+                           input=source, cwd=root, text=True, check=True)
+            for args in ([], ["missing"]):
+                subprocess.run([exe, *args], cwd=root, check=True)
+
+    def test_header_flow_counts(self):
+        names = {"ja2_save_header_flow", "ja2_save_header_flow_confirm"}
+        counts = calls.parse("\n".join(f"{n} 8 0" for n in names), names)
+        self.assertEqual(calls.check_header_flow(counts, 2), names)
+        for name in names:
+            old = counts.copy()
+            del old[name]
+            with self.assertRaises(RuntimeError):
+                calls.check_header_flow(old, 2)
+            for field in counts[name]:
+                row = counts[name].copy()
+                row[field] += 1
+                with self.assertRaises(RuntimeError):
+                    calls.check_header_flow({**old, name: row}, 2)
+
+    def test_header_flow_after_terminal_results(self):
+        import shutil
+        import subprocess
+
+        cxx = shutil.which("clang++-23") or shutil.which("c++")
+        if not cxx:
+            self.skipTest("C++17-Compiler fehlt")
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            header = root / "ja2_save.h"
+            header.write_text(
+                "#include <stdint.h>\n"
+                "uint32_t ja2_save_header_flow(uint32_t previous, uint32_t value);\n"
+                "uint8_t ja2_save_header_flow_confirm(uint32_t previous, uint32_t value, uint32_t candidate);\n")
+            names = {"ja2_save_header_flow", "ja2_save_header_flow_confirm"}
+            source = calls.source([header], names, subset=True) + r"""
+#include <cassert>
+static uint32_t answer;
+extern "C" uint32_t __real_ja2_save_header_flow(uint32_t, uint32_t) { return answer; }
+extern "C" uint8_t __real_ja2_save_header_flow_confirm(uint32_t, uint32_t, uint32_t c) { return c == answer; }
+void step(uint32_t previous, uint32_t value, uint32_t action) {
+    answer = action;
+    auto candidate = __wrap_ja2_save_header_flow(previous, value);
+    assert(__wrap_ja2_save_header_flow_confirm(previous, value, candidate) == 1);
+}
+void attempt(unsigned stop) {
+    step(0, 0, 1);
+    if (stop == 1) return step(1, 0, 0);
+    step(1, 1, 2);
+    if (stop == 2) return step(2, 3, 0);
+    if (stop == 4) return step(2, 1, 4);
+    step(2, 2, 3);
+    step(3, stop != 3, stop == 3 ? 0 : 5);
+}
+int main(int argc, char**) {
+    for (unsigned stop = 1; stop <= 4; ++stop) {
+        attempt(stop);
+        attempt(0);
+        assert(other_ja2_save_header_flow == stop && other_ja2_save_header_flow_confirm == 0);
+    }
+    if (argc == 1) step(0, 0, 1);
+    else { answer = 1; __wrap_ja2_save_header_flow(0, 0); }
+    attempt(0);
+    assert(other_ja2_save_header_flow > 4 && other_ja2_save_header_flow_confirm > 0);
+}
+"""
+            exe = root / "header-flow"
+            subprocess.run([cxx, "-std=c++17", "-x", "c++", "-", "-o", exe],
+                           input=source, cwd=root, text=True, check=True)
+            for args in ([], ["missing"]):
+                subprocess.run([exe, *args], cwd=root, check=True)
+
+    def test_gate_wrapper_after_rejections(self):
+        import shutil
+        import subprocess
+
+        cxx = shutil.which("clang++-23") or shutil.which("c++")
+        if not cxx:
+            self.skipTest("C++17-Compiler fehlt")
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            header = root / "ja2_save.h"
+            header.write_text(
+                "#include <stdint.h>\n"
+                "uint32_t ja2_save_gate_step(uint32_t previous, uint32_t value);\n"
+                "uint8_t ja2_save_gate_step_confirm(uint32_t previous, uint32_t value, uint32_t candidate);\n")
+            names = {"ja2_save_gate_step", "ja2_save_gate_step_confirm"}
+            source = calls.source([header], names, subset=True) + r"""
+#include <cassert>
+static uint32_t answer;
+extern "C" uint32_t __real_ja2_save_gate_step(uint32_t, uint32_t) { return answer; }
+extern "C" uint8_t __real_ja2_save_gate_step_confirm(uint32_t, uint32_t, uint32_t c) { return c == answer; }
+void step(uint32_t previous, uint32_t value, uint32_t action) {
+    answer = action;
+    auto candidate = __wrap_ja2_save_gate_step(previous, value);
+    assert(__wrap_ja2_save_gate_step_confirm(previous, value, candidate) == 1);
+}
+void attempt(uint32_t terminal) {
+    step(0, 1, 10);
+    if (terminal == 0 || terminal == 16) {
+        step(10, terminal ? 4 : 1, terminal);
+        return;
+    }
+    step(10, 0, 12);
+    step(12, 1, 13);
+    step(13, 1, 14);
+    step(14, terminal == 15 ? 0 : terminal - 4, terminal);
+}
+int main(int argc, char**) {
+    if (argc == 1) {
+        unsigned errors = 0;
+        for (auto terminal : {0u, 16u, 5u, 6u, 7u, 8u, 9u, UINT32_MAX}) {
+            attempt(terminal);
+            attempt(terminal);
+            attempt(15);
+            errors += 2;
+            assert(other_ja2_save_gate_step == errors && other_ja2_save_gate_step_confirm == 0);
+        }
+    } else {
+        if (argc == 2) step(0, 0, 11);
+        else { answer = 11; __wrap_ja2_save_gate_step(0, 0); }
+        attempt(15);
+        assert(other_ja2_save_gate_step > 0 && other_ja2_save_gate_step_confirm > 0);
+    }
+}
+"""
+            exe = root / "gate"
+            subprocess.run([cxx, "-std=c++17", "-x", "c++", "-", "-o", exe],
+                           input=source, cwd=root, text=True, check=True)
+            for args in ([], ["restart"], ["missing", "confirmation"]):
+                subprocess.run([exe, *args], cwd=root, check=True)
+
+    def test_gate_steps(self):
+        names = {"ja2_save_gate_step", "ja2_save_gate_step_confirm"}
+        data = "\n".join(f"{name} 10 0" for name in sorted(names))
+        counts = calls.parse(data, names)
+        self.assertEqual(calls.check_gate_steps(counts, 2), names)
+        for name in names:
+            with self.assertRaises(RuntimeError):
+                calls.check_gate_steps({k: v for k, v in counts.items() if k != name}, 2)
+            for field in counts[name]:
+                row = counts[name].copy()
+                row[field] += 1
+                with self.assertRaises(RuntimeError):
+                    calls.check_gate_steps({**counts, name: row}, 2)
+        with self.assertRaises(RuntimeError):
+            calls.parse("ja2_save_pool_step 2 0 2 0", names | {"ja2_save_pool_step"})
+
+    def test_prefix_steps(self):
+        names = {"ja2_save_prefix_step", "ja2_save_prefix_step_confirm"}
+        data = "\n".join(f"{name} 12 0" for name in sorted(names))
+        counts = calls.parse(data, names)
+        self.assertEqual(calls.check_prefix_steps(counts, 2), names)
+        for name in names:
+            with self.assertRaises(RuntimeError):
+                calls.check_prefix_steps({k: v for k, v in counts.items() if k != name}, 2)
+            for field in counts[name]:
+                row = counts[name].copy()
+                row[field] += 1
+                with self.assertRaises(RuntimeError):
+                    calls.check_prefix_steps({**counts, name: row}, 2)
+        with self.assertRaises(RuntimeError):
+            calls.parse("ja2_save_pool_step 2 0 2 0", names | {"ja2_save_pool_step"})
+
+    def test_chain_steps(self):
+        names = {"ja2_save_chain_step", "ja2_save_chain_step_confirm"}
+        data = "\n".join(f"{name} 42 0" for name in sorted(names))
+        counts = calls.parse(data, names)
+        self.assertEqual(calls.check_chain_steps(counts, 2), names)
+        for name in names:
+            with self.assertRaises(RuntimeError):
+                calls.check_chain_steps({k: v for k, v in counts.items() if k != name}, 2)
+            for field in counts[name]:
+                row = counts[name].copy()
+                row[field] += 1
+                with self.assertRaises(RuntimeError):
+                    calls.check_chain_steps({**counts, name: row}, 2)
+        with self.assertRaises(RuntimeError):
+            calls.parse("ja2_save_pool_step 2 0 2 0", names | {"ja2_save_pool_step"})
+
     def test_pool_steps(self):
         plan = "ja2_save_pool_step"
         for n, selected in ((2, 0), (6, 1), (8, 2)):

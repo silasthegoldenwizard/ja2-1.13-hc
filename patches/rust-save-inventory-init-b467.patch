@@ -1,0 +1,332 @@
+diff --git a/Ja2/SaveInventoryInit.inc b/Ja2/SaveInventoryInit.inc
+new file mode 100644
+--- /dev/null
++++ b/Ja2/SaveInventoryInit.inc
+@@ -0,0 +1,18 @@
++    {
++        // The map can change the mode. Select once, then keep the selected
++        // sequence even if a later initializer changes it again.
++        const unsigned mode = UsingNewInventorySystem() == true;
++        auto actions = inventoryInitPlan >> (16 * mode);
++        for (unsigned i = 0; i < 4; ++i, actions >>= 4) {
++            switch (actions & 15) {
++            case 1: InitInventoryNew(); break;
++            case 2: InitInventoryOld(); break;
++            case 3: InitializeInvPanelCoordsNew(); break;
++            case 4: InitializeInvPanelCoordsOld(); break;
++            case 5: InitNewInventorySystem(); break;
++            case 6: InitOldInventorySystem(); break;
++            case 7: InitializeSMPanelCoordsNew(); break;
++            case 8: InitializeSMPanelCoordsOld(); break;
++            }
++        }
++    }
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -8908,6 +8908,19 @@
+ #include "SavePreflightHandoff.inc"
+ 
+ #ifdef P710_RUST_SAVE
++    // Confirm both possible layouts before the first destructive action.
++    uint32_t inventoryInitPlan = 0;
++    {
++        bool confirmed = false;
++        for (unsigned attempt = 0; attempt < 2 && !confirmed; ++attempt) {
++            inventoryInitPlan = ja2_save_inventory_init_plan();
++            confirmed = ja2_save_inventory_init_plan_confirm(inventoryInitPlan) == 1;
++        }
++        if (!confirmed) {
++            saveInput.FreeBuffer();
++            return FALSE;
++        }
++    }
+ #include "SaveWorldTeardown.inc"
+ #else
+ 	gLastLoadAttempt.fPreservedCurrentState = FALSE;
+@@ -9017,6 +9030,9 @@
+ 
+ 	// Have to initialize map UI Coordinates, because inventory panel layout location depends on them.
+ 	initMapViewAndBorderCoordinates();
++#ifdef P710_RUST_SAVE
++#include "SaveInventoryInit.inc"
++#else
+ 	if((UsingNewInventorySystem() == true))
+ 	{
+ 		InitInventoryNew();
+@@ -9031,6 +9047,7 @@
+ 		InitializeSMPanelCoordsOld();
+ 		InitializeInvPanelCoordsOld();
+ 	}
++#endif
+ 
+ 	//Store the loading screenID that was saved
+ 	gubLastLoadingScreenID = SaveGameHeader.ubLoadScreenID;
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1289,6 +1289,15 @@
+   "LINKER:--wrap=_Z10TrashWorldv"
+   "LINKER:--wrap=_Z11FileGetSizej"
+   "LINKER:--wrap=_Z23UsingNewInventorySystemv"
++  "LINKER:--wrap=_Z31initMapViewAndBorderCoordinatesv"
++  "LINKER:--wrap=_Z16InitInventoryNewv"
++  "LINKER:--wrap=_Z16InitInventoryOldv"
++  "LINKER:--wrap=_Z22InitNewInventorySystemv"
++  "LINKER:--wrap=_Z22InitOldInventorySystemv"
++  "LINKER:--wrap=_Z26InitializeSMPanelCoordsNewv"
++  "LINKER:--wrap=_Z26InitializeSMPanelCoordsOldv"
++  "LINKER:--wrap=_Z27InitializeInvPanelCoordsNewv"
++  "LINKER:--wrap=_Z27InitializeInvPanelCoordsOldv"
+   "LINKER:--wrap=_Z14IsNIVModeValidb"
+   "LINKER:--wrap=_Z16InitTacticalSaveh"
+   "LINKER:--wrap=_Z16TrashAllSoldiersv"
+@@ -1325,6 +1334,7 @@
+ add_test(NAME save.input_preflight COMMAND p710_native_save_input_tests --preflight)
+ add_test(NAME save.input_commit COMMAND p710_native_save_input_tests --commit)
+ add_test(NAME save.input_semantic COMMAND p710_native_save_input_tests --semantic)
++add_test(NAME save.inventory_init COMMAND p710_native_save_input_tests --inventory-init)
+ add_test(NAME save.input_option_commit COMMAND p710_native_save_input_tests --option-commit)
+ add_test(NAME save.input_fade_pause COMMAND p710_native_save_input_tests --fade-pause)
+ add_test(NAME save.input_route COMMAND p710_native_save_input_tests --route)
+@@ -1352,6 +1362,7 @@
+   add_test(NAME save.chain_dispatch COMMAND p710_native_save_input_tests --chain-dispatch)
+   add_test(NAME save.gate_effects COMMAND p710_native_save_input_tests --gate-effects)
+   add_test(NAME save.prefix_effects COMMAND p710_native_save_input_tests --prefix-effects)
++  add_test(NAME save.inventory_init_effects COMMAND p710_native_save_input_tests --inventory-init-effects)
+   add_test(NAME save.teardown_effects COMMAND p710_native_save_input_tests --teardown-effects)
+   add_test(NAME save.pool_route_effects COMMAND p710_native_save_input_tests --pool-route-effects)
+   add_test(NAME save.handoff_effects COMMAND p710_native_save_input_tests --handoff-effects)
+@@ -1361,6 +1372,7 @@
+     "LINKER:--wrap=ja2_save_header_flow" "LINKER:--wrap=ja2_save_header_flow_confirm"
+     "LINKER:--wrap=ja2_save_gate_step" "LINKER:--wrap=ja2_save_gate_step_confirm"
+     "LINKER:--wrap=ja2_save_prefix_step" "LINKER:--wrap=ja2_save_prefix_step_confirm"
++    "LINKER:--wrap=ja2_save_inventory_init_plan" "LINKER:--wrap=ja2_save_inventory_init_plan_confirm"
+     "LINKER:--wrap=ja2_save_teardown_plan" "LINKER:--wrap=ja2_save_teardown_plan_confirm"
+     "LINKER:--wrap=ja2_save_pool_route" "LINKER:--wrap=ja2_save_pool_route_confirm"
+     "LINKER:--wrap=ja2_save_handoff_step" "LINKER:--wrap=ja2_save_handoff_step_confirm"
+diff --git a/tests/native-core/native_save_input_tests.cpp b/tests/native-core/native_save_input_tests.cpp
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -269,7 +269,7 @@
+ };
+ enum Stop : unsigned {
+     AtHeader = 1, AtSize, AtRead, AtClose, InvalidBackend, AtExcess, AtOptions, AtCommit,
+-    AtTacticalReader, AtClockReader, AtEventReader
++    AtTacticalReader, AtClockReader, AtEventReader, AtInventoryInit
+ };
+ struct Tick { unsigned event, nul; };
+ struct Probe {
+@@ -322,6 +322,9 @@
+ bool inputMatrix, inputDispatch, inputRetry;
+ UINT32 optionVersion;
+ unsigned optionReads, optionConsumers;
++bool inventoryMatrix, inventoryEffects, newLayout;
++unsigned inventoryVisit, inventoryStop;
++constexpr UINT8 screenBefore = 197, screenAfter = 23;
+ GAME_OPTIONS expectedOptions{}, frontOptions{};
+ bool legacyOptions() { return optionCommit && optionVersion < 120; }
+ #ifdef P710_RUST_SAVE
+@@ -1335,6 +1338,23 @@
+ }
+ 
+ #ifdef P710_RUST_SAVE
++static unsigned initFault, initPlans, initConfirms;
++extern "C" decltype(ja2_save_inventory_init_plan) __real_ja2_save_inventory_init_plan;
++extern "C" decltype(ja2_save_inventory_init_plan_confirm) __real_ja2_save_inventory_init_plan_confirm;
++extern "C" uint32_t __wrap_ja2_save_inventory_init_plan() {
++    check(p.active && !p.world && poolSteps && LastLoadAttemptPreservedCurrentState());
++    check(initPlans == initConfirms);
++    ++initPlans;
++    const auto plan = __real_ja2_save_inventory_init_plan();
++    if (initFault == 2) return plan ^ 1u;
++    return initFault == 1 && initPlans == 1 ? plan ^ (1u << 31) : plan;
++}
++extern "C" uint8_t __wrap_ja2_save_inventory_init_plan_confirm(uint32_t candidate) {
++    check(p.active && !p.world && LastLoadAttemptPreservedCurrentState());
++    check(initPlans == ++initConfirms);
++    const auto status = __real_ja2_save_inventory_init_plan_confirm(candidate);
++    return initFault == 4 || (initFault == 3 && initConfirms == 1) ? 2 : status;
++}
+ static unsigned planFault, plans, confirmations;
+ extern "C" decltype(ja2_save_teardown_plan) __real_ja2_save_teardown_plan;
+ extern "C" decltype(ja2_save_teardown_plan_confirm) __real_ja2_save_teardown_plan_confirm;
+@@ -1496,8 +1516,75 @@
+         mark(CloseOut);
+     } catch (...) { mark(CloseError); throw; }
+ }
++// Only replace effects for the dedicated LoadSavedGame matrix. A map change
++// reverses the selected mode and the first initializer changes it back.
++static bool probeInventory() { return p.active && inventoryMatrix; }
++static void inventoryStep(unsigned step, bool layout) {
++    check(p.world == 12 && !LastLoadAttemptPreservedCurrentState());
++    check(gubLastLoadingScreenID == screenBefore && ++inventoryVisit == step && layout == newLayout);
++    if (inventoryStop == step) throw AtInventoryInit;
++}
++extern "C" void __real__Z31initMapViewAndBorderCoordinatesv();
++extern "C" void __wrap__Z31initMapViewAndBorderCoordinatesv() {
++    if (!probeInventory()) return __real__Z31initMapViewAndBorderCoordinatesv();
++    check(!optionConsumers && !std::memcmp(&gGameOptions, &expectedOptions, sizeof(GAME_OPTIONS)));
++    inventoryStep(1, newLayout);
++    gGameOptions.ubInventorySystem = newLayout ? INVENTORY_NEW : INVENTORY_OLD;
++}
++extern "C" void __real__Z16InitInventoryNewv();
++extern "C" void __wrap__Z16InitInventoryNewv() {
++    if (!probeInventory()) return __real__Z16InitInventoryNewv();
++    inventoryStep(3, true);
++    gGameOptions.ubInventorySystem = expectedOptions.ubInventorySystem;
++}
++extern "C" void __real__Z16InitInventoryOldv();
++extern "C" void __wrap__Z16InitInventoryOldv() {
++    if (!probeInventory()) return __real__Z16InitInventoryOldv();
++    inventoryStep(3, false);
++    gGameOptions.ubInventorySystem = expectedOptions.ubInventorySystem;
++}
++extern "C" void __real__Z22InitNewInventorySystemv();
++extern "C" void __wrap__Z22InitNewInventorySystemv() {
++    if (!probeInventory()) return __real__Z22InitNewInventorySystemv();
++    inventoryStep(4, true);
++}
++extern "C" void __real__Z22InitOldInventorySystemv();
++extern "C" void __wrap__Z22InitOldInventorySystemv() {
++    if (!probeInventory()) return __real__Z22InitOldInventorySystemv();
++    inventoryStep(4, false);
++}
++extern "C" BOOLEAN __real__Z26InitializeSMPanelCoordsNewv();
++extern "C" BOOLEAN __wrap__Z26InitializeSMPanelCoordsNewv() {
++    if (!probeInventory()) return __real__Z26InitializeSMPanelCoordsNewv();
++    inventoryStep(5, true);
++    return FALSE;
++}
++extern "C" BOOLEAN __real__Z26InitializeSMPanelCoordsOldv();
++extern "C" BOOLEAN __wrap__Z26InitializeSMPanelCoordsOldv() {
++    if (!probeInventory()) return __real__Z26InitializeSMPanelCoordsOldv();
++    inventoryStep(5, false);
++    return FALSE;
++}
++extern "C" BOOLEAN __real__Z27InitializeInvPanelCoordsNewv();
++extern "C" BOOLEAN __wrap__Z27InitializeInvPanelCoordsNewv() {
++    if (!probeInventory()) return __real__Z27InitializeInvPanelCoordsNewv();
++    inventoryStep(6, true);
++    return 255;
++}
++extern "C" BOOLEAN __real__Z27InitializeInvPanelCoordsOldv();
++extern "C" BOOLEAN __wrap__Z27InitializeInvPanelCoordsOldv() {
++    if (!probeInventory()) return __real__Z27InitializeInvPanelCoordsOldv();
++    inventoryStep(6, false);
++    return 255;
++}
+ extern "C" bool __real__Z23UsingNewInventorySystemv();
+ extern "C" bool __wrap__Z23UsingNewInventorySystemv() {
++    if (probeInventory() && p.world == 12) {
++        check(++optionConsumers == 1 && guiCurrentSaveGameVersion == optionVersion);
++        const bool mode = __real__Z23UsingNewInventorySystemv();
++        inventoryStep(2, mode);
++        return mode;
++    }
+     if (p.active && optionCommit && p.world == 12 && !optionConsumers) {
+         check(!shortOptions && guiCurrentSaveGameVersion == optionVersion &&
+               std::memcmp(&gGameOptions, &expectedOptions, sizeof(GAME_OPTIONS)) == 0);
+@@ -1543,6 +1630,7 @@
+         std::strcmp(label, "field by field data") == 0) {
+         const auto offset = headerBytes + (legacyOptions() ? 0 : sizeof(GAME_OPTIONS));
+         if (optionCommit) check(optionConsumers == 1);
++        if (inventoryMatrix) check(inventoryVisit == 6 && gubLastLoadingScreenID == screenAfter);
+         check(p.headerReached && p.world == 12 && tacticalCalls == 1 &&
+               LastLoadAttemptPreservedCurrentState() == FALSE &&
+               destination == &gTacticalStatus.uiFlags && length == sizeof(gTacticalStatus.uiFlags) &&
+@@ -1681,6 +1769,7 @@
+             header->sInitialGameOptions.ubAttachmentSystem = ATTACHMENT_OLD;
+             if (optionCommit) {
+                 header->uiSavedGameVersion = optionVersion;
++                if (inventoryMatrix) header->ubLoadScreenID = screenAfter;
+                 auto& initial = header->sInitialGameOptions;
+                 initial.ubInventorySystem = legacyOptions() ? INVENTORY_NEW : INVENTORY_OLD;
+                 initial.ubAttachmentSystem = optionVersion == 101 ? ATTACHMENT_OLD : ATTACHMENT_NEW;
+@@ -2229,8 +2318,10 @@
+ #ifdef P710_RUST_SAVE
+     inputDispatch = argc == 2 && !std::strcmp(argv[1], "--input-flow-dispatch");
+     headerDispatch = argc == 2 && !std::strcmp(argv[1], "--header-flow-dispatch");
+-#endif
+-    optionCommit = inputDispatch || headerMatrix || headerDispatch || (argc == 2 && !std::strcmp(argv[1], "--option-commit"));
++    inventoryEffects = argc == 2 && !std::strcmp(argv[1], "--inventory-init-effects");
++#endif
++    inventoryMatrix = inventoryEffects || (argc == 2 && !std::strcmp(argv[1], "--inventory-init"));
++    optionCommit = inventoryMatrix || inputDispatch || headerMatrix || headerDispatch || (argc == 2 && !std::strcmp(argv[1], "--option-commit"));
+     const bool tacticalEntry = optionCommit || (argc == 2 && !std::strcmp(argv[1], "--tactical-entry"));
+     const bool clockShort = argc == 2 && !std::strcmp(argv[1], "--clock-short");
+ #ifdef P710_RUST_SAVE
+@@ -2316,7 +2407,7 @@
+         TeamFault::LateOnce, TeamFault::LatePersistent, TeamFault::LateStatus, TeamFault::Clean};
+     const unsigned runs = chain ? (handoffEffects ? 14u : teardownEffects || poolRouteEffects || chainFaults || prefixEffects || gateEffects ? 6u : 2u) : teamEffects ? sizeof teamCases / sizeof *teamCases : sourceEffect ? prefixRuns : semanticEffects ? 4 * prefixRuns :
+         inputMatrix ? 2 * (sizeof cases / sizeof *cases) : inputDispatch ? 24u :
+-        headerDispatch ? 30u : headerMatrix ? 6u : optionCommit ? 5u : fixedEffect ? 2 * prefixRuns : semantic
++        headerDispatch ? 30u : headerMatrix ? 6u : inventoryMatrix ? 12u : optionCommit ? 5u : fixedEffect ? 2 * prefixRuns : semantic
+         ? sizeof semanticScenarios / sizeof *semanticScenarios
+         : (eventCases ? (laptopEffect ? sizeof laptopFaults / sizeof *laptopFaults : laptopCases ? laptopAbsentCase + 1u : eventEffects ? 4 * prefixRuns : 3u) : tacticalShort || clockShort ? 2u :
+             (headerReturns || preflight || commit || tacticalReject || tacticalTeamReject || tacticalEntry || clockEntry
+@@ -2378,7 +2469,7 @@
+             swapFixed = prefixRejected();
+         }
+         if (optionCommit) {
+-            constexpr UINT32 versions[] = {101, 102, 119, 120, 120, 101};
++            constexpr UINT32 versions[] = {101, 102, 119, 120, 120, 101, 120, 101, 120, 101, 120, 120};
+             optionVersion = inputDispatch ? 120 : headerDispatch ? (iCase >= 24 ? 119 : 120) : versions[iCase];
+             optionRetry = headerDispatch ? iCase % 6 == 2 || iCase % 6 == 5 : !inputDispatch && iCase == 4;
+             shortOptions = !inputDispatch && !headerDispatch && iCase == 3;
+@@ -2395,6 +2486,18 @@
+                 flow.fault = faults[iCase % 6];
+             }
+ #endif
++            if (inventoryMatrix) {
++                inventoryVisit = 0;
++                inventoryStop = iCase >= 5 && iCase <= 10 ? iCase - 4 : 0;
++                newLayout = optionVersion == 101;
++                gubLastLoadingScreenID = screenBefore;
++#ifdef P710_RUST_SAVE
++                constexpr unsigned damage[] = {2, 1, 4, 3};
++                initPlans = initConfirms = 0;
++                initFault = inventoryEffects && iCase < 4 ? damage[iCase] : 0;
++                if (inventoryEffects) optionRetry = shortOptions = false;
++#endif
++            }
+             if (shortOptions) scenario = Scenario::InvalidOptions;
+             optionReads = optionConsumers = 0;
+         }
+@@ -2561,7 +2664,24 @@
+                 continue;
+             }
+         }
+-#endif
++        if (inventoryMatrix) {
++            check(initPlans == initConfirms && initPlans == (shortOptions ? 0u : initFault ? 2u : 1u));
++            if (initFault == 2 || initFault == 4) {
++                check(!outcome && !result && !p.world && !optionConsumers && !inventoryVisit &&
++                      !p.buffer && p.frees == 1 && !p.backendOwned && !gpLoadBufferStart && !giLoadBufferSize &&
++                      gameStatePreserved() && LastLoadAttemptPreservedCurrentState() && gubLastLoadingScreenID == screenBefore);
++                if (!p.ok) return 1;
++                continue;
++            }
++        }
++#endif
++        if (inventoryStop) {
++            check(outcome == AtInventoryInit && !result && inventoryVisit == inventoryStop &&
++                  optionConsumers == unsigned(inventoryStop >= 2) && gubLastLoadingScreenID == screenBefore &&
++                  p.world == 12 && !LastLoadAttemptPreservedCurrentState() && !p.buffer && p.frees == 1 && !p.backendOwned);
++            if (!p.ok) return 1;
++            continue;
++        }
+         if (optionCommit)
+             check(optionReads == unsigned(!legacyOptions()) && optionConsumers == unsigned(!shortOptions));
+         verifyCase(id, outcome, result);
+@@ -2686,6 +2806,10 @@
+         std::puts("PASS: header flow boundaries, short options and both commit modes");
+     else if (headerDispatch)
+         std::puts("PASS: header flow retries, stops and clean followups");
++    else if (inventoryEffects)
++        std::puts("PASS: inventory plans confirmed before teardown, retries and clean followup");
++    else if (inventoryMatrix)
++        std::puts("PASS: inventory mode after map, four effects, exceptions and screen ID");
+     else if (optionCommit)
+         std::puts("input: options committed at 101/102 and 119/120; short block rejected before retry");
+     else if (sourceEffect)

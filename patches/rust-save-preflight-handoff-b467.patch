@@ -1,0 +1,392 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -8902,27 +8902,7 @@
+ 	const auto eventBytes = static_cast<std::size_t>(giLoadBufferSize - (eventBuffer - gpLoadBufferStart));
+ #include "SavePreflightPrefix.inc"
+ 
+-	const auto total = static_cast<size_t>(giLoadBufferSize);
+-	if (remaining > total || !PreflightChain(SaveGameHeader.uiSavedGameVersion,
+-		gpLoadBufferStart + (total - remaining), remaining))
+-	{
+-		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Invalid save block between soldiers and Rebel Command before teardown"));
+-		saveInput.FreeBuffer();
+-		return FALSE;
+-	}
+-
+-	InventoryPoolSnapshot pool;
+-#if defined(P710_NATIVE_HOST)
+-	// No sector exit-dialog shortcut, and SaveFeatureFlags won't reload the
+-	// external options on this path. Other loads retain the late selection.
+-	if (!SelectEarlyPool(SaveGameHeader, gGameSettings, gGameExternalOptions, [&] {
+-		return CaptureInventoryPool(static_cast<UINT8>(ubSavedGameID), pool);
+-	}))
+-	{
+-		saveInput.FreeBuffer();
+-		return FALSE;
+-	}
+-#endif
++#include "SavePreflightHandoff.inc"
+ 
+ 	gLastLoadAttempt.fPreservedCurrentState = FALSE;
+ 
+diff --git a/Ja2/SavePreflightHandoff.inc b/Ja2/SavePreflightHandoff.inc
+new file mode 100644
+--- /dev/null
++++ b/Ja2/SavePreflightHandoff.inc
+@@ -0,0 +1,65 @@
++// Only the decisions are replayable. Keep the snapshot alive through the late reader.
++#ifdef P710_RUST_SAVE
++    std::optional<InventoryPoolSnapshot> earlyPool;
++    {
++        const auto total = static_cast<size_t>(giLoadBufferSize);
++        const auto initial = remaining;
++        UINT8 previous = 0, accepted = 1;
++        for (;;) {
++            UINT8 action = 0;
++            for (unsigned attempt = 0; attempt < 2; ++attempt) {
++                const auto candidate = ja2_save_handoff_step(total, initial, previous, accepted);
++                if (ja2_save_handoff_step_confirm(total, initial, previous, accepted, candidate) == 1) {
++                    action = candidate;
++                    break;
++                }
++            }
++            if (action == 3) break;
++            switch (action) {
++            case 1:
++                // Bound the offset here too, before forming even a temporary pointer.
++                accepted = remaining <= total && PreflightChain(SaveGameHeader.uiSavedGameVersion,
++                    gpLoadBufferStart + (total - remaining), remaining);
++                break;
++            case 2:
++                earlyPool.emplace();
++#if defined(P710_NATIVE_HOST)
++                accepted = SelectEarlyPool(SaveGameHeader, gGameSettings, gGameExternalOptions, [&] {
++                    return CaptureInventoryPool(static_cast<UINT8>(ubSavedGameID), *earlyPool);
++                });
++#endif
++                break;
++            default:
++                if (!previous || (previous == 1 && !accepted)) {
++                    DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Invalid save block between soldiers and Rebel Command before teardown"));
++                }
++                saveInput.FreeBuffer();
++                return FALSE;
++            }
++            previous = action;
++        }
++    }
++    InventoryPoolSnapshot& pool = *earlyPool;
++#else
++	const auto total = static_cast<size_t>(giLoadBufferSize);
++	if (remaining > total || !PreflightChain(SaveGameHeader.uiSavedGameVersion,
++		gpLoadBufferStart + (total - remaining), remaining))
++	{
++		DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Invalid save block between soldiers and Rebel Command before teardown"));
++		saveInput.FreeBuffer();
++		return FALSE;
++	}
++
++	InventoryPoolSnapshot pool;
++#if defined(P710_NATIVE_HOST)
++	// No sector exit-dialog shortcut, and SaveFeatureFlags won't reload the
++	// external options on this path. Other loads retain the late selection.
++	if (!SelectEarlyPool(SaveGameHeader, gGameSettings, gGameExternalOptions, [&] {
++		return CaptureInventoryPool(static_cast<UINT8>(ubSavedGameID), pool);
++	}))
++	{
++		saveInput.FreeBuffer();
++		return FALSE;
++	}
++#endif
++#endif
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1270,6 +1270,7 @@
+   "${P710_ENGINE_ROOT}/tests/native-core/native_save_input_tests.cpp"
+   "${P710_ENGINE_ROOT}/tests/native-core/native_save_gate_tests.cpp"
+   "${P710_ENGINE_ROOT}/tests/native-core/native_save_prefix_tests.cpp"
++  "${P710_ENGINE_ROOT}/tests/native-core/native_save_handoff_tests.cpp"
+   "${P710_ENGINE_ROOT}/tests/native-core/native_save_chain_tests.cpp")
+ target_link_libraries(p710_native_save_input_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+@@ -1317,6 +1318,7 @@
+ add_test(NAME save.chain_matrix COMMAND p710_native_save_input_tests --chain)
+ add_test(NAME save.gate_caller COMMAND p710_native_save_input_tests --gate-caller)
+ add_test(NAME save.prefix_caller COMMAND p710_native_save_input_tests --prefix-caller)
++add_test(NAME save.handoff_matrix COMMAND p710_native_save_input_tests --handoff)
+ add_test(NAME save.chain_caller COMMAND p710_native_save_input_tests --chain-caller)
+ add_test(NAME save.input_matrix COMMAND p710_native_save_input_tests)
+ add_test(NAME save.input_return COMMAND p710_native_save_input_tests --header-return)
+@@ -1350,12 +1352,14 @@
+   add_test(NAME save.chain_dispatch COMMAND p710_native_save_input_tests --chain-dispatch)
+   add_test(NAME save.gate_effects COMMAND p710_native_save_input_tests --gate-effects)
+   add_test(NAME save.prefix_effects COMMAND p710_native_save_input_tests --prefix-effects)
++  add_test(NAME save.handoff_effects COMMAND p710_native_save_input_tests --handoff-effects)
+   add_test(NAME save.chain_effects COMMAND p710_native_save_input_tests --chain-effects)
+   target_link_options(p710_native_save_input_tests PRIVATE
+     "LINKER:--wrap=ja2_save_input_flow" "LINKER:--wrap=ja2_save_input_flow_confirm"
+     "LINKER:--wrap=ja2_save_header_flow" "LINKER:--wrap=ja2_save_header_flow_confirm"
+     "LINKER:--wrap=ja2_save_gate_step" "LINKER:--wrap=ja2_save_gate_step_confirm"
+     "LINKER:--wrap=ja2_save_prefix_step" "LINKER:--wrap=ja2_save_prefix_step_confirm"
++    "LINKER:--wrap=ja2_save_handoff_step" "LINKER:--wrap=ja2_save_handoff_step_confirm"
+     "LINKER:--wrap=ja2_save_chain_step" "LINKER:--wrap=ja2_save_chain_step_confirm")
+   target_compile_definitions(p710_native_save_input_tests PRIVATE P710_RUST_SAVE)
+   target_link_options(p710_native_save_input_tests PRIVATE
+diff --git a/tests/native-core/native_save_handoff_tests.cpp b/tests/native-core/native_save_handoff_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_save_handoff_tests.cpp
+@@ -0,0 +1,150 @@
++#include <cstddef>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <initializer_list>
++#include <optional>
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++#endif
++
++namespace {
++using UINT8 = uint8_t;
++constexpr bool FALSE = false;
++unsigned mode, pointers, live, trace, target, damage, hits, decisions, confirms;
++size_t start;
++bool preserved;
++void require(bool ok) {
++    if (!ok) {
++        std::fprintf(stderr, "handoff: mode=%u initial=%zu step=%u damage=%u trace=%u decisions=%u confirms=%u\n",
++                     mode, start, target, damage, trace, decisions, confirms);
++        std::abort();
++    }
++}
++void event(unsigned id) {
++    require(preserved && trace < 10000000);
++    trace = trace * 10 + id;
++}
++struct { unsigned uiSavedGameVersion = 187; } SaveGameHeader;
++int gGameSettings, gGameExternalOptions, ubSavedGameID = 7;
++char buffer[8];
++struct Base {
++    const char* operator+(size_t offset) const {
++        require(++pointers == 1 && start <= 8 && offset == 8 - start);
++        return buffer + offset;
++    }
++} gpLoadBufferStart;
++struct Input { void FreeBuffer() { event(6); } } saveInput;
++void diagnose(const char* text) {
++    require(!std::strcmp(text, "Invalid save block between soldiers and Rebel Command before teardown"));
++    event(5);
++}
++struct InventoryPoolSnapshot {
++    int value = 0;
++    InventoryPoolSnapshot() { require(!live++); event(2); }
++    InventoryPoolSnapshot(const InventoryPoolSnapshot&) = delete;
++    ~InventoryPoolSnapshot() { require(live-- == 1); trace = trace * 10 + 8; }
++};
++bool CaptureInventoryPool(UINT8 id, InventoryPoolSnapshot& pool) {
++    require(live && id == 7);
++    event(4);
++    pool.value = 42;
++    return mode == 3;
++}
++template<class H, class F> bool SelectEarlyPool(H&, int, int, F capture) {
++    event(3);
++    return mode == 1 || capture();
++}
++bool PreflightChain(unsigned version, const char* ptr, size_t& n) {
++    require(version == 187 && n == start && ptr == buffer + 8 - n);
++    event(1);
++    n /= 2;
++    return mode != 0;
++}
++bool load(size_t& remaining) {
++    constexpr int giLoadBufferSize = 8;
++#define DebugMsg(a,b,c) diagnose(c)
++#define String(s) s
++#include "../../Ja2/SavePreflightHandoff.inc"
++#undef String
++#undef DebugMsg
++    event(7);
++    preserved = false;
++    require(live == 1 && pool.value == (mode == 3 ? 42 : 0));
++    return true;
++}
++void run(unsigned path, size_t bytes, unsigned at = 0, unsigned fault = 0) {
++    mode = path;
++    start = bytes;
++    target = at;
++    damage = fault;
++    decisions = confirms = hits = trace = pointers = 0;
++    preserved = true;
++    auto remaining = start;
++    const bool success = load(remaining);
++    const bool stop = fault == 2 || fault == 4;
++    const bool read = bytes <= 8 && !(stop && !at);
++    const bool select = read && mode && !(stop && at == 1);
++    require(!live && pointers == unsigned(read) && remaining == (read ? start / 2 : start));
++    require(success == (select && mode != 2 && !stop) && preserved != success);
++    require(trace == (!read ? 56u : !mode ? 156u : !select ? 16u : mode == 1 ?
++                      (success ? 12378u : 12368u) : (success ? 123478u : 123468u)));
++#ifdef P710_RUST_SAVE
++    require(confirms == decisions && decisions == 1 + unsigned(read) + unsigned(select) + unsigned(fault != 0));
++#endif
++}
++}
++
++#ifdef P710_RUST_SAVE
++namespace {
++uint64_t originalTotal, originalInitial;
++uint8_t originalPrevious, originalAccepted, submitted;
++}
++extern "C" decltype(ja2_save_handoff_step) __real_ja2_save_handoff_step;
++extern "C" decltype(ja2_save_handoff_step_confirm) __real_ja2_save_handoff_step_confirm;
++extern "C" uint8_t __wrap_ja2_save_handoff_step(uint64_t total, uint64_t initial, uint8_t previous, uint8_t accepted) {
++    require(decisions++ == confirms);
++    if (!previous) { originalTotal = total; originalInitial = initial; }
++    require(total == originalTotal && initial == originalInitial);
++    originalPrevious = previous;
++    originalAccepted = accepted;
++    submitted = __real_ja2_save_handoff_step(total, initial, previous, accepted);
++    if (previous == target && damage) {
++        ++hits;
++        if (damage == 2 || (damage == 1 && hits == 1)) submitted = submitted == 3 ? 1 : 3;
++    }
++    return submitted;
++}
++extern "C" uint8_t __wrap_ja2_save_handoff_step_confirm(uint64_t total, uint64_t initial, uint8_t previous,
++                                                      uint8_t accepted, uint8_t candidate) {
++    require(++confirms == decisions && total == originalTotal && initial == originalInitial &&
++            previous == originalPrevious && accepted == originalAccepted && candidate == submitted);
++    const auto ok = __real_ja2_save_handoff_step_confirm(total, initial, previous, accepted, candidate);
++    if (previous == target && (damage == 4 || (damage == 3 && hits == 1))) return 255;
++    return ok;
++}
++#endif
++void handoffCallerStart(unsigned step, unsigned fault) {
++    target = step;
++    damage = fault;
++    decisions = confirms = hits = 0;
++}
++unsigned handoffCallerCount() { require(decisions == confirms); return decisions; }
++int handoffMatrix() {
++    for (unsigned path = 0; path < 4; ++path) {
++        for (size_t n : {size_t(0), size_t(1), size_t(7), size_t(8), size_t(9), SIZE_MAX}) {
++            run(path, n);
++#ifdef P710_RUST_SAVE
++            for (unsigned at = 0; at <= (n > 8 ? 0u : path ? 2u : 1u); ++at) {
++                for (unsigned fault = 1; fault <= 4; ++fault) {
++                    run(path, n, at, fault);
++                    run(3, 7);
++                }
++            }
++#endif
++        }
++    }
++    std::puts("PASS: handoff bounds, cursor, diagnosis, snapshot lifetime and followups");
++    return 0;
++}
+diff --git a/tests/native-core/native_save_input_tests.cpp b/tests/native-core/native_save_input_tests.cpp
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -2129,15 +2129,20 @@
+ int prefixMatrix(bool dispatch);
+ void prefixCallerStart(unsigned damage);
+ unsigned prefixCallerCount();
++int handoffMatrix();
++void handoffCallerStart(unsigned step, unsigned fault);
++unsigned handoffCallerCount();
+ int chainMatrix(bool dispatch);
+ void chainCallerStart(unsigned fault, bool current);
+ unsigned chainCallerCount();
+ int main(int argc, char** argv) {
++    if (argc == 2 && !std::strcmp(argv[1], "--handoff")) return handoffMatrix();
+     if (argc == 2 && !std::strcmp(argv[1], "--chain")) return chainMatrix(false);
+     if (argc == 2 && !std::strcmp(argv[1], "--prefix")) return prefixMatrix(false);
+     if (argc == 2 && !std::strcmp(argv[1], "--gate")) return gateMatrix(false);
+     bool gateEffects = false;
+     bool prefixEffects = false;
++    bool handoffEffects = false;
+     bool chainFaults = false;
+ #ifdef P710_RUST_SAVE
+     if (argc == 2 && !std::strcmp(argv[1], "--chain-dispatch")) return chainMatrix(true);
+@@ -2145,11 +2150,12 @@
+     if (argc == 2 && !std::strcmp(argv[1], "--gate-dispatch")) return gateMatrix(true);
+     gateEffects = argc == 2 && !std::strcmp(argv[1], "--gate-effects");
+     prefixEffects = argc == 2 && !std::strcmp(argv[1], "--prefix-effects");
++    handoffEffects = argc == 2 && !std::strcmp(argv[1], "--handoff-effects");
+     chainFaults = argc == 2 && !std::strcmp(argv[1], "--chain-effects");
+ #endif
+     gateCaller = gateEffects || (argc == 2 && !std::strcmp(argv[1], "--gate-caller"));
+     const bool prefixCaller = gateCaller || prefixEffects || (argc == 2 && !std::strcmp(argv[1], "--prefix-caller"));
+-    const bool chain = prefixCaller || chainFaults || (argc == 2 && !std::strcmp(argv[1], "--chain-caller"));
++    const bool chain = handoffEffects || prefixCaller || chainFaults || (argc == 2 && !std::strcmp(argv[1], "--chain-caller"));
+ #ifdef P710_RUST_SAVE
+     if (argc == 2 && !std::strcmp(argv[1], "--route-effects")) {
+         try { return routeEffects(); }
+@@ -2281,7 +2287,7 @@
+     };
+     constexpr TeamFault teamCases[] = {TeamFault::EarlyOnce, TeamFault::EarlyPersistent, TeamFault::Follow,
+         TeamFault::LateOnce, TeamFault::LatePersistent, TeamFault::LateStatus, TeamFault::Clean};
+-    const unsigned runs = chain ? (chainFaults || prefixEffects || gateEffects ? 6u : 2u) : teamEffects ? sizeof teamCases / sizeof *teamCases : sourceEffect ? prefixRuns : semanticEffects ? 4 * prefixRuns :
++    const unsigned runs = chain ? (handoffEffects ? 14u : chainFaults || prefixEffects || gateEffects ? 6u : 2u) : teamEffects ? sizeof teamCases / sizeof *teamCases : sourceEffect ? prefixRuns : semanticEffects ? 4 * prefixRuns :
+         inputMatrix ? 2 * (sizeof cases / sizeof *cases) : inputDispatch ? 24u :
+         headerDispatch ? 30u : headerMatrix ? 6u : optionCommit ? 5u : fixedEffect ? 2 * prefixRuns : semantic
+         ? sizeof semanticScenarios / sizeof *semanticScenarios
+@@ -2301,10 +2307,19 @@
+                             (tacticalTeamReject ? Scenario::TacticalTeamReject :
+                             (tacticalEntry ? Scenario::TacticalEntry :
+                                 (clockEntry ? Scenario::ClockEntry : Scenario::Ordinary))))))));
++        // Four faults per handoff: permanent substitution, transient substitution,
++        // permanent bad confirmation, transient bad confirmation. End cleanly.
++        const unsigned handoffTarget = handoffEffects && iCase ? (iCase - 1) / 4 : 0;
++        constexpr unsigned handoffFaults[] = {2, 1, 4, 3};
++        const unsigned handoffFault = handoffEffects && iCase && iCase <= 12 ? handoffFaults[(iCase - 1) % 4] : 0;
+         if (chain) {
+             // Real LoadSavedGame: short 187, damaged decisions, then a clean legacy commit.
+             chainCurrent = iCase == 0;
+             chainAbort = chainCurrent || ((chainFaults || prefixEffects || gateEffects) && (iCase == 1 || iCase == 3));
++            if (handoffEffects) {
++                handoffCallerStart(handoffTarget, handoffFault);
++                chainAbort = chainCurrent || handoffFault == 2 || handoffFault == 4;
++            }
+             constexpr unsigned prefixDamage[] = {0, 2, 1, 4, 3, 0};
+ #ifdef P710_RUST_SAVE
+             if (gateCaller) gateCallerStart(gateEffects ? prefixDamage[iCase] : 0, 14);
+@@ -2522,9 +2537,13 @@
+         }
+         if (chain) {
+             check(!p.buffer && p.frees == 1 && !p.backendOwned && p.world == unsigned(!chainAbort));
+-            if (prefixCaller) check(bool(LastLoadAttemptPreservedCurrentState()) == chainAbort);
+-#ifdef P710_RUST_SAVE
+-            if (gateCaller) {
++            if (prefixCaller || handoffEffects) check(bool(LastLoadAttemptPreservedCurrentState()) == chainAbort);
++#ifdef P710_RUST_SAVE
++            if (handoffEffects) {
++                check(handoffCallerCount() == (chainCurrent ? 2u : chainAbort ? handoffTarget + 2 : 3u + unsigned(handoffFault != 0)));
++                check(chainCallerCount() == (chainCurrent ? 2u : unsigned(!chainAbort || handoffTarget >= 1)));
++                check(poolSteps == unsigned(!chainAbort || handoffTarget == 2));
++            } else if (gateCaller) {
+                 check(gateCallerCount() == (gateEffects && iCase > 0 && iCase < 5 ? 6u : 5u));
+                 check(prefixCallerCount() == (chainCurrent ? 6u : chainAbort ? 0u : 5u));
+                 check(chainCallerCount() == (chainCurrent ? 2u : chainAbort ? 0u : 1u));
+@@ -2533,7 +2552,7 @@
+                 check(prefixCallerCount() == (chainCurrent || (prefixEffects && !chainAbort && iCase < 5) ? 6u : 5u));
+                 check(chainCallerCount() == (chainCurrent ? 2u : chainAbort ? 0u : 1u));
+             } else check(chainCallerCount() == (chainCurrent || (chainFaults && iCase < 5) ? 2u : 1u));
+-            check((poolSteps == 0) == chainAbort);
++            if (!handoffEffects) check((poolSteps == 0) == chainAbort);
+ #endif
+         }
+         check(entryPhase == (eventRead ? 2u : 0u));
+@@ -2610,6 +2629,7 @@
+     if (record) return 0;
+     if (gateCaller) std::puts("PASS: gate caller preserves state, frees once and reaches prefix");
+     else if (prefixCaller) std::puts("PASS: prefix caller preserves state, frees once and reaches chain");
++    else if (handoffEffects) std::puts("PASS: handoff caller preserves state, frees once and reaches teardown");
+     else if (chain) std::puts("PASS: chain caller frees once, preserves state and reaches next commit");
+     else if (dispatch)
+         std::printf("input: %u capacity and %u length calls\n", totalCapacity, totalLength);

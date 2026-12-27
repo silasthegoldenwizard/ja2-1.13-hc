@@ -1,0 +1,429 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -8744,6 +8744,9 @@
+ #endif
+ 
+ #include "SavePreflightChain.inc"
++#ifdef P710_RUST_SAVE
++#include "SavePoolRoute.inc"
++#endif
+ #include "SaveFileTransfers.inc"
+ #include "SaveStrategicSections.inc"
+ #include "SaveDeliverySteps.inc"
+@@ -9534,7 +9537,11 @@
+ 
+ 	UINT8 reinforcementFallbacks;
+ 	auto loadPool = [&](UINT8 slot) {
++#ifdef P710_RUST_SAVE
++		return poolReader(slot, pool);
++#else
+ 		return pool.selected ? LoadHeldInventoryPool(pool) : LoadInventoryPoolQ(slot);
++#endif
+ 	};
+ 	if (!RestoreReinforcementsAndTeam(ubSavedGameID, reinforcementFallbacks, loadPool)) return FALSE;
+ 
+diff --git a/Ja2/SavePoolRoute.inc b/Ja2/SavePoolRoute.inc
+new file mode 100644
+--- /dev/null
++++ b/Ja2/SavePoolRoute.inc
+@@ -0,0 +1,15 @@
++// Bind only the reader. The late enabled check and the slot stay with the caller.
++using SavePoolReader = BOOLEAN (*)(UINT8, const InventoryPoolSnapshot&);
++
++static SavePoolReader ChoosePoolReader(bool selected)
++{
++    for (unsigned attempt = 0; attempt < 2; ++attempt) {
++        const auto candidate = ja2_save_pool_route(selected);
++        if (ja2_save_pool_route_confirm(selected, candidate) != 1) continue;
++        switch (candidate) {
++        case 1: return [](UINT8 slot, const InventoryPoolSnapshot&) { return LoadInventoryPoolQ(slot); };
++        case 2: return [](UINT8, const InventoryPoolSnapshot& pool) { return LoadHeldInventoryPool(pool); };
++        }
++    }
++    return nullptr;
++}
+diff --git a/Ja2/SavePreflightHandoff.inc b/Ja2/SavePreflightHandoff.inc
+--- a/Ja2/SavePreflightHandoff.inc
++++ b/Ja2/SavePreflightHandoff.inc
+@@ -1,6 +1,7 @@
+ // Only the decisions are replayable. Keep the snapshot alive through the late reader.
+ #ifdef P710_RUST_SAVE
+     std::optional<InventoryPoolSnapshot> earlyPool;
++    SavePoolReader poolReader = nullptr;
+     {
+         const auto total = static_cast<size_t>(giLoadBufferSize);
+         const auto initial = remaining;
+@@ -28,6 +29,10 @@
+                     return CaptureInventoryPool(static_cast<UINT8>(ubSavedGameID), *earlyPool);
+                 });
+ #endif
++                if (accepted) {
++                    poolReader = ChoosePoolReader(earlyPool->selected);
++                    accepted = poolReader != nullptr;
++                }
+                 break;
+             default:
+                 if (!previous || (previous == 1 && !accepted)) {
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1352,6 +1352,7 @@
+   add_test(NAME save.chain_dispatch COMMAND p710_native_save_input_tests --chain-dispatch)
+   add_test(NAME save.gate_effects COMMAND p710_native_save_input_tests --gate-effects)
+   add_test(NAME save.prefix_effects COMMAND p710_native_save_input_tests --prefix-effects)
++  add_test(NAME save.pool_route_effects COMMAND p710_native_save_input_tests --pool-route-effects)
+   add_test(NAME save.handoff_effects COMMAND p710_native_save_input_tests --handoff-effects)
+   add_test(NAME save.chain_effects COMMAND p710_native_save_input_tests --chain-effects)
+   target_link_options(p710_native_save_input_tests PRIVATE
+@@ -1359,6 +1360,7 @@
+     "LINKER:--wrap=ja2_save_header_flow" "LINKER:--wrap=ja2_save_header_flow_confirm"
+     "LINKER:--wrap=ja2_save_gate_step" "LINKER:--wrap=ja2_save_gate_step_confirm"
+     "LINKER:--wrap=ja2_save_prefix_step" "LINKER:--wrap=ja2_save_prefix_step_confirm"
++    "LINKER:--wrap=ja2_save_pool_route" "LINKER:--wrap=ja2_save_pool_route_confirm"
+     "LINKER:--wrap=ja2_save_handoff_step" "LINKER:--wrap=ja2_save_handoff_step_confirm"
+     "LINKER:--wrap=ja2_save_chain_step" "LINKER:--wrap=ja2_save_chain_step_confirm")
+   target_compile_definitions(p710_native_save_input_tests PRIVATE P710_RUST_SAVE)
+diff --git a/tests/native-core/native_inventory_pool_save_tests.cpp b/tests/native-core/native_inventory_pool_save_tests.cpp
+--- a/tests/native-core/native_inventory_pool_save_tests.cpp
++++ b/tests/native-core/native_inventory_pool_save_tests.cpp
+@@ -37,6 +37,7 @@
+ #include "FileManIO.h"
+ #ifdef P710_RUST_SAVE
+ #include "ja2_save.h"
++#include "../../Ja2/SavePoolRoute.inc"
+ #endif
+ 
+ 
+@@ -1459,9 +1460,18 @@
+     InventoryPoolSnapshot absent;
+     check(!fs::exists(path) && CaptureInventoryPool(slot, absent) && absent.selected &&
+           absent.bytes.empty(), "held absence");
++#ifdef P710_RUST_SAVE
++    const auto readAbsent = ChoosePoolReader(absent.selected);
++    check(readAbsent != nullptr, "bind held absence");
++#endif
+     check(SaveInventoryPoolQ(slot), "mount companion");
+     fs::resize_file(path, 1);
+-    check(LoadHeldInventoryPool(absent) && iCurrentInventoryPoolPageQ[1] == 7 &&
++#ifdef P710_RUST_SAVE
++    const auto absentResult = readAbsent(slot, absent);
++#else
++    const auto absentResult = LoadHeldInventoryPool(absent);
++#endif
++    check(absentResult && iCurrentInventoryPoolPageQ[1] == 7 &&
+           pInventoryPoolListQ[1].size() == 1, "no second selection");
+     Item[7].usItemClass = IC_LBEGEAR;
+     Item[8].usItemClass = IC_GUN;
+@@ -1511,8 +1521,17 @@
+         if (ok) {
+             check(pool.bytes.size() == expected && !std::memcmp(data.data(), pool.bytes.data(), expected),
+                   "IPQ consumed prefix");
++#ifdef P710_RUST_SAVE
++            const auto readHeld = ChoosePoolReader(pool.selected);
++            check(readHeld != nullptr, "bind held bytes");
++#endif
+             fs::resize_file(path, 1);
+-            check(LoadHeldInventoryPool(pool) && MAP_INVENTORY_POOL_SLOT_COUNT == modes[mode].slots,
++#ifdef P710_RUST_SAVE
++            const auto heldResult = readHeld(slot, pool);
++#else
++            const auto heldResult = LoadHeldInventoryPool(pool);
++#endif
++            check(heldResult && MAP_INVENTORY_POOL_SLOT_COUNT == modes[mode].slots,
+                   "load snapshot after overwrite");
+             for (unsigned i = 1; i < INVPOOLLISTNUM; ++i) {
+                 INT32 last;
+@@ -2186,6 +2205,10 @@
+         check(iCurrentInventoryPoolPageQ[1]==7 && iLastInventoryPoolPageQ[1]==9 && pInventoryPoolListQ[1].size()==1 && pInventoryPoolListQ[0].size()==3,"per-step live pages");
+     };
+     InventoryPoolSnapshot pool;
++#ifdef P710_RUST_SAVE
++    SavePoolReader oversizedReader = nullptr;
++    InventoryPoolSnapshot oversized;
++#endif
+     auto sample=[&](const PoolBytes& data,int f,int stage) {
+         std::ofstream out(path,std::ios::binary|std::ios::trunc);
+         if(!data.empty())out.write(reinterpret_cast<const char*>(data.data()),data.size());
+@@ -2212,6 +2235,13 @@
+         const size_t bytes=f==1||f>=8?0:!f? (data.empty()?0:13782):f==6?data.size():size_t(stage-1)*16384;
+         check(pool.bytes.size()==bytes,"complete blocks only");
+         if(bytes)check(!memcmp(pool.bytes.data(),data.data(),bytes),"captured bytes");
++#ifdef P710_RUST_SAVE
++        if (f == 10 || f == 11) {
++            oversized = std::move(pool);
++            oversizedReader = ChoosePoolReader(oversized.selected);
++            check(oversizedReader != nullptr, "bind oversized file");
++        }
++#endif
+         state();
+         std::printf("size=%zu fault=%d step=%d ok=%d selected=%d bytes=%zu read=%d close=%d exception=%d\n",data.size(),f,stage,ok,pool.selected,pool.bytes.size(),reads,closes,caught);
+     };
+@@ -2256,6 +2286,16 @@
+     check(opens==before && pInventoryPoolListQ[1].size()==170 && pInventoryPoolListQ[1][0].sGridNo==0 && pInventoryPoolListQ[1][0].usFlags==512 && pInventoryPoolListQ[1][0].fExists,"actual held marker");
+     MemFreeInventoryPoolQ();LBEArray.clear();gLastLBEUniqueID=0;
+     checkLive=nullptr;
++#ifdef P710_RUST_SAVE
++    const auto beforeLate = lateCalls;
++    check(oversizedReader && !oversizedReader(slot, oversized) && lateCalls == beforeLate + 1,
++          "oversize uses replacement file");
++    std::ofstream out(path, std::ios::binary | std::ios::trunc);
++    out.write(reinterpret_cast<const char*>(validPool.data()), validPool.size());
++    out.close();
++    check(out && oversizedReader(slot, oversized) && lateCalls == beforeLate + 2, "file reader followup");
++    MemFreeInventoryPoolQ();
++#endif
+     std::puts("PASS: capture block matrix and held consumption");
+ }
+ 
+diff --git a/tests/native-core/native_save_handoff_tests.cpp b/tests/native-core/native_save_handoff_tests.cpp
+--- a/tests/native-core/native_save_handoff_tests.cpp
++++ b/tests/native-core/native_save_handoff_tests.cpp
+@@ -12,6 +12,9 @@
+ namespace {
+ using UINT8 = uint8_t;
+ constexpr bool FALSE = false;
++#ifdef P710_RUST_SAVE
++unsigned routeDamage, routes, routeConfirms, heldReads, fileReads;
++#endif
+ unsigned mode, pointers, live, trace, target, damage, hits, decisions, confirms;
+ size_t start;
+ bool preserved;
+@@ -41,6 +44,7 @@
+     event(5);
+ }
+ struct InventoryPoolSnapshot {
++    bool selected = false;
+     int value = 0;
+     InventoryPoolSnapshot() { require(!live++); event(2); }
+     InventoryPoolSnapshot(const InventoryPoolSnapshot&) = delete;
+@@ -49,8 +53,9 @@
+ bool CaptureInventoryPool(UINT8 id, InventoryPoolSnapshot& pool) {
+     require(live && id == 7);
+     event(4);
+-    pool.value = 42;
+-    return mode == 3;
++    pool.selected = mode != 5; // oversize leaves the late file reader in charge
++    pool.value = mode == 3 ? 42 : 0; // mode 4 holds absence
++    return mode != 2;
+ }
+ template<class H, class F> bool SelectEarlyPool(H&, int, int, F capture) {
+     event(3);
+@@ -62,6 +67,20 @@
+     n /= 2;
+     return mode != 0;
+ }
++#ifdef P710_RUST_SAVE
++using BOOLEAN = bool;
++bool LoadHeldInventoryPool(const InventoryPoolSnapshot& pool) {
++    require(!preserved && live == 1 && pool.selected && pool.value == (mode == 3 ? 42 : 0));
++    ++heldReads;
++    return true;
++}
++bool LoadInventoryPoolQ(UINT8 slot) {
++    require(!preserved && live == 1 && slot == 7);
++    ++fileReads;
++    return true;
++}
++#include "../../Ja2/SavePoolRoute.inc"
++#endif
+ bool load(size_t& remaining) {
+     constexpr int giLoadBufferSize = 8;
+ #define DebugMsg(a,b,c) diagnose(c)
+@@ -71,10 +90,19 @@
+ #undef DebugMsg
+     event(7);
+     preserved = false;
++#ifdef P710_RUST_SAVE
++    const auto before = routes;
++    require(poolReader && poolReader(7, pool) && before == routes && routes == routeConfirms);
++    require(heldReads == unsigned(mode == 3 || mode == 4) && fileReads == 1 - heldReads);
++#endif
+     require(live == 1 && pool.value == (mode == 3 ? 42 : 0));
+     return true;
+ }
+-void run(unsigned path, size_t bytes, unsigned at = 0, unsigned fault = 0) {
++void run(unsigned path, size_t bytes, unsigned at = 0, unsigned fault = 0, unsigned routeFault = 0) {
++#ifdef P710_RUST_SAVE
++    routeDamage = routeFault;
++    routes = routeConfirms = heldReads = fileReads = 0;
++#endif
+     mode = path;
+     start = bytes;
+     target = at;
+@@ -87,10 +115,13 @@
+     const bool read = bytes <= 8 && !(stop && !at);
+     const bool select = read && mode && !(stop && at == 1);
+     require(!live && pointers == unsigned(read) && remaining == (read ? start / 2 : start));
+-    require(success == (select && mode != 2 && !stop) && preserved != success);
++    const bool denied = routeFault == 2 || routeFault == 4;
++    require(success == (select && mode != 2 && !stop && !denied) && preserved != success);
+     require(trace == (!read ? 56u : !mode ? 156u : !select ? 16u : mode == 1 ?
+                       (success ? 12378u : 12368u) : (success ? 123478u : 123468u)));
+ #ifdef P710_RUST_SAVE
++    require(routes == routeConfirms && routes == unsigned(select && mode != 2) + unsigned(routeFault != 0));
++    require(heldReads + fileReads == unsigned(success));
+     require(confirms == decisions && decisions == 1 + unsigned(read) + unsigned(select) + unsigned(fault != 0));
+ #endif
+ }
+@@ -99,12 +130,32 @@
+ #ifdef P710_RUST_SAVE
+ namespace {
+ uint64_t originalTotal, originalInitial;
+-uint8_t originalPrevious, originalAccepted, submitted;
++uint8_t originalPrevious, originalAccepted, submitted, originalSelection, routeCandidate;
++}
++extern "C" decltype(ja2_save_pool_route) __real_ja2_save_pool_route;
++extern "C" decltype(ja2_save_pool_route_confirm) __real_ja2_save_pool_route_confirm;
++extern "C" uint8_t __wrap_ja2_save_pool_route(uint8_t selected) {
++    require(routes++ == routeConfirms && selected <= 1);
++    if (routes == 1) originalSelection = selected;
++    require(selected == originalSelection);
++    routeCandidate = __real_ja2_save_pool_route(selected);
++    require(routeCandidate == selected + 1);
++    if (routeDamage == 2 || (routeDamage == 1 && routes == 1)) routeCandidate = 3 - routeCandidate;
++    return routeCandidate;
++}
++extern "C" uint8_t __wrap_ja2_save_pool_route_confirm(uint8_t selected, uint8_t candidate) {
++    require(++routeConfirms == routes && selected == originalSelection && candidate == routeCandidate);
++    const auto ok = __real_ja2_save_pool_route_confirm(selected, candidate);
++    require(ok == (candidate == selected + 1));
++    if (routeDamage == 4 || (routeDamage == 3 && routes == 1)) return 255;
++    return ok;
+ }
+ extern "C" decltype(ja2_save_handoff_step) __real_ja2_save_handoff_step;
+ extern "C" decltype(ja2_save_handoff_step_confirm) __real_ja2_save_handoff_step_confirm;
+ extern "C" uint8_t __wrap_ja2_save_handoff_step(uint64_t total, uint64_t initial, uint8_t previous, uint8_t accepted) {
+     require(decisions++ == confirms);
++    if (!previous) routes = routeConfirms = 0;
++    if (previous == 2 && accepted) require(routes && routes == routeConfirms);
+     if (!previous) { originalTotal = total; originalInitial = initial; }
+     require(total == originalTotal && initial == originalInitial);
+     originalPrevious = previous;
+@@ -124,6 +175,11 @@
+     if (previous == target && (damage == 4 || (damage == 3 && hits == 1))) return 255;
+     return ok;
+ }
++void routeCallerStart(unsigned fault) {
++    routes = routeConfirms = 0;
++    routeDamage = fault;
++}
++unsigned routeCallerCount() { require(routes == routeConfirms); return routes; }
+ #endif
+ void handoffCallerStart(unsigned step, unsigned fault) {
+     target = step;
+@@ -132,7 +188,7 @@
+ }
+ unsigned handoffCallerCount() { require(decisions == confirms); return decisions; }
+ int handoffMatrix() {
+-    for (unsigned path = 0; path < 4; ++path) {
++    for (unsigned path = 0; path < 6; ++path) {
+         for (size_t n : {size_t(0), size_t(1), size_t(7), size_t(8), size_t(9), SIZE_MAX}) {
+             run(path, n);
+ #ifdef P710_RUST_SAVE
+@@ -145,6 +201,14 @@
+ #endif
+         }
+     }
++#ifdef P710_RUST_SAVE
++    for (unsigned path : {1u, 3u, 4u, 5u}) {
++        for (unsigned fault = 1; fault <= 4; ++fault) {
++            run(path, 7, 0, 0, fault);
++            run(path, 7);
++        }
++    }
++#endif
+     std::puts("PASS: handoff bounds, cursor, diagnosis, snapshot lifetime and followups");
+     return 0;
+ }
+diff --git a/tests/native-core/native_save_input_tests.cpp b/tests/native-core/native_save_input_tests.cpp
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -2129,6 +2129,8 @@
+ int prefixMatrix(bool dispatch);
+ void prefixCallerStart(unsigned damage);
+ unsigned prefixCallerCount();
++void routeCallerStart(unsigned fault);
++unsigned routeCallerCount();
+ int handoffMatrix();
+ void handoffCallerStart(unsigned step, unsigned fault);
+ unsigned handoffCallerCount();
+@@ -2142,6 +2144,7 @@
+     if (argc == 2 && !std::strcmp(argv[1], "--gate")) return gateMatrix(false);
+     bool gateEffects = false;
+     bool prefixEffects = false;
++    bool poolRouteEffects = false;
+     bool handoffEffects = false;
+     bool chainFaults = false;
+ #ifdef P710_RUST_SAVE
+@@ -2150,12 +2153,13 @@
+     if (argc == 2 && !std::strcmp(argv[1], "--gate-dispatch")) return gateMatrix(true);
+     gateEffects = argc == 2 && !std::strcmp(argv[1], "--gate-effects");
+     prefixEffects = argc == 2 && !std::strcmp(argv[1], "--prefix-effects");
++    poolRouteEffects = argc == 2 && !std::strcmp(argv[1], "--pool-route-effects");
+     handoffEffects = argc == 2 && !std::strcmp(argv[1], "--handoff-effects");
+     chainFaults = argc == 2 && !std::strcmp(argv[1], "--chain-effects");
+ #endif
+     gateCaller = gateEffects || (argc == 2 && !std::strcmp(argv[1], "--gate-caller"));
+     const bool prefixCaller = gateCaller || prefixEffects || (argc == 2 && !std::strcmp(argv[1], "--prefix-caller"));
+-    const bool chain = handoffEffects || prefixCaller || chainFaults || (argc == 2 && !std::strcmp(argv[1], "--chain-caller"));
++    const bool chain = poolRouteEffects || handoffEffects || prefixCaller || chainFaults || (argc == 2 && !std::strcmp(argv[1], "--chain-caller"));
+ #ifdef P710_RUST_SAVE
+     if (argc == 2 && !std::strcmp(argv[1], "--route-effects")) {
+         try { return routeEffects(); }
+@@ -2287,7 +2291,7 @@
+     };
+     constexpr TeamFault teamCases[] = {TeamFault::EarlyOnce, TeamFault::EarlyPersistent, TeamFault::Follow,
+         TeamFault::LateOnce, TeamFault::LatePersistent, TeamFault::LateStatus, TeamFault::Clean};
+-    const unsigned runs = chain ? (handoffEffects ? 14u : chainFaults || prefixEffects || gateEffects ? 6u : 2u) : teamEffects ? sizeof teamCases / sizeof *teamCases : sourceEffect ? prefixRuns : semanticEffects ? 4 * prefixRuns :
++    const unsigned runs = chain ? (handoffEffects ? 14u : poolRouteEffects || chainFaults || prefixEffects || gateEffects ? 6u : 2u) : teamEffects ? sizeof teamCases / sizeof *teamCases : sourceEffect ? prefixRuns : semanticEffects ? 4 * prefixRuns :
+         inputMatrix ? 2 * (sizeof cases / sizeof *cases) : inputDispatch ? 24u :
+         headerDispatch ? 30u : headerMatrix ? 6u : optionCommit ? 5u : fixedEffect ? 2 * prefixRuns : semantic
+         ? sizeof semanticScenarios / sizeof *semanticScenarios
+@@ -2322,6 +2326,11 @@
+             }
+             constexpr unsigned prefixDamage[] = {0, 2, 1, 4, 3, 0};
+ #ifdef P710_RUST_SAVE
++            if (poolRouteEffects) {
++                routeCallerStart(prefixDamage[iCase]);
++                handoffCallerStart(0, 0);
++                chainAbort = chainCurrent || iCase == 1 || iCase == 3;
++            }
+             if (gateCaller) gateCallerStart(gateEffects ? prefixDamage[iCase] : 0, 14);
+ #endif
+             if (prefixCaller) prefixCallerStart(prefixEffects ? prefixDamage[iCase] : 0);
+@@ -2537,9 +2546,14 @@
+         }
+         if (chain) {
+             check(!p.buffer && p.frees == 1 && !p.backendOwned && p.world == unsigned(!chainAbort));
+-            if (prefixCaller || handoffEffects) check(bool(LastLoadAttemptPreservedCurrentState()) == chainAbort);
+-#ifdef P710_RUST_SAVE
+-            if (handoffEffects) {
++            if (prefixCaller || handoffEffects || poolRouteEffects) check(bool(LastLoadAttemptPreservedCurrentState()) == chainAbort);
++#ifdef P710_RUST_SAVE
++            if (poolRouteEffects) {
++                check(routeCallerCount() == (chainCurrent ? 0u : iCase == 5 ? 1u : 2u));
++                check(handoffCallerCount() == (chainCurrent ? 2u : 3u));
++                check(chainCallerCount() == (chainCurrent ? 2u : 1u));
++                check(poolSteps == unsigned(!chainCurrent));
++            } else if (handoffEffects) {
+                 check(handoffCallerCount() == (chainCurrent ? 2u : chainAbort ? handoffTarget + 2 : 3u + unsigned(handoffFault != 0)));
+                 check(chainCallerCount() == (chainCurrent ? 2u : unsigned(!chainAbort || handoffTarget >= 1)));
+                 check(poolSteps == unsigned(!chainAbort || handoffTarget == 2));
+@@ -2552,7 +2566,7 @@
+                 check(prefixCallerCount() == (chainCurrent || (prefixEffects && !chainAbort && iCase < 5) ? 6u : 5u));
+                 check(chainCallerCount() == (chainCurrent ? 2u : chainAbort ? 0u : 1u));
+             } else check(chainCallerCount() == (chainCurrent || (chainFaults && iCase < 5) ? 2u : 1u));
+-            if (!handoffEffects) check((poolSteps == 0) == chainAbort);
++            if (!poolRouteEffects && !handoffEffects) check((poolSteps == 0) == chainAbort);
+ #endif
+         }
+         check(entryPhase == (eventRead ? 2u : 0u));
+@@ -2629,6 +2643,7 @@
+     if (record) return 0;
+     if (gateCaller) std::puts("PASS: gate caller preserves state, frees once and reaches prefix");
+     else if (prefixCaller) std::puts("PASS: prefix caller preserves state, frees once and reaches chain");
++    else if (poolRouteEffects) std::puts("PASS: pool route confirmed before teardown, single selection and clean followup");
+     else if (handoffEffects) std::puts("PASS: handoff caller preserves state, frees once and reaches teardown");
+     else if (chain) std::puts("PASS: chain caller frees once, preserves state and reaches next commit");
+     else if (dispatch)

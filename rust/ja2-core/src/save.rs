@@ -31,6 +31,7 @@ pub mod patrol;
 pub mod postal_span;
 pub mod posting;
 pub mod preflight;
+pub mod preflight_chain;
 pub mod profile_span;
 pub mod rebel_span;
 pub mod roster;

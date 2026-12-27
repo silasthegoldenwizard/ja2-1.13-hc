@@ -1,0 +1,338 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -8921,6 +8921,19 @@
+             return FALSE;
+         }
+     }
++    // Resolve every success and failure edge while the current game is intact.
++    uint64_t tacticalClockPlan = 0;
++    {
++        bool confirmed = false;
++        for (unsigned attempt = 0; attempt < 2 && !confirmed; ++attempt) {
++            tacticalClockPlan = ja2_save_tactical_clock_plan();
++            confirmed = ja2_save_tactical_clock_plan_confirm(tacticalClockPlan) == 1;
++        }
++        if (!confirmed) {
++            saveInput.FreeBuffer();
++            return FALSE;
++        }
++    }
+ #include "SaveWorldTeardown.inc"
+ #else
+ 	gLastLoadAttempt.fPreservedCurrentState = FALSE;
+@@ -9050,6 +9063,9 @@
+ #endif
+ 
+ 	//Store the loading screenID that was saved
++#ifdef P710_RUST_SAVE
++#include "SaveTacticalClock.inc"
++#else
+ 	gubLastLoadingScreenID = SaveGameHeader.ubLoadScreenID;
+ 
+ 
+@@ -9091,6 +9107,7 @@
+ 		saveInput.FreeBuffer();
+ 		return FALSE;
+ 	}
++#endif
+ 
+ 	CreateLoadingScreenProgressBar(FALSE);
+ 	SetProgressBarColor( 0, 0, 0, 150 );
+diff --git a/Ja2/SaveTacticalClock.inc b/Ja2/SaveTacticalClock.inc
+new file mode 100644
+--- /dev/null
++++ b/Ja2/SaveTacticalClock.inc
+@@ -0,0 +1,51 @@
++    {
++        // One nibble per edge. An action normally reports its own ID.
++        // Failure events 13..15 select the confirmed error edges instead.
++        unsigned event = 0;
++        for (;;) {
++            const unsigned action = (tacticalClockPlan >> (4 * event)) & 15u;
++            if (!action) break;
++            event = action;
++            switch (action) {
++            case 1: LoadGameClock(&fileBuffer); break;
++            case 2:
++                if (gfBufferLoadFailed) event = 14;
++                break;
++            case 3:
++                DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadGameClock failed"));
++                break;
++            case 4:
++#ifdef JA2BETAVERSION
++                LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Game Clock");
++#endif
++                break;
++            case 5:
++                if (!EnterSavedWorld(SaveGameHeader)) event = 15;
++                break;
++            case 6: gTacticalStatus.uiFlags |= LOADING_SAVED_GAME; break;
++            case 7: gubLastLoadingScreenID = SaveGameHeader.ubLoadScreenID; break;
++            case 8:
++                if (!LoadTacticalStatusFromSavedGame(&fileBuffer)) event = 13;
++                break;
++            case 9:
++                if (gfBufferLoadFailed) event = 13;
++                break;
++            case 10:
++                DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadTacticalStatusFromSavedGame failed"));
++                break;
++            case 11:
++#ifdef JA2BETAVERSION
++                LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Tactical Status");
++#endif
++                break;
++            case 12:
++#if LOADSAVEGAME_LOGTIME
++                TimingLog("LoadTacticalStatusFromSavedGame", 6);
++#endif
++                break;
++            case 13:
++                saveInput.FreeBuffer();
++                return FALSE;
++            }
++        }
++    }
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1286,6 +1286,7 @@
+   "LINKER:--wrap=_Z16UnLockPauseStatev"
+   "LINKER:--wrap=_Z11UnPauseGamev"
+   "LINKER:--wrap=_Z30HandlePlayerPauseUnPauseOfGamev"
++  "LINKER:--wrap=_Z13LoadGameClockPPc"
+   "LINKER:--wrap=_Z10TrashWorldv"
+   "LINKER:--wrap=_Z11FileGetSizej"
+   "LINKER:--wrap=_Z23UsingNewInventorySystemv"
+@@ -1334,6 +1335,7 @@
+ add_test(NAME save.input_preflight COMMAND p710_native_save_input_tests --preflight)
+ add_test(NAME save.input_commit COMMAND p710_native_save_input_tests --commit)
+ add_test(NAME save.input_semantic COMMAND p710_native_save_input_tests --semantic)
++add_test(NAME save.tactical_clock COMMAND p710_native_save_input_tests --tactical-clock)
+ add_test(NAME save.inventory_init COMMAND p710_native_save_input_tests --inventory-init)
+ add_test(NAME save.input_option_commit COMMAND p710_native_save_input_tests --option-commit)
+ add_test(NAME save.input_fade_pause COMMAND p710_native_save_input_tests --fade-pause)
+@@ -1362,6 +1364,7 @@
+   add_test(NAME save.chain_dispatch COMMAND p710_native_save_input_tests --chain-dispatch)
+   add_test(NAME save.gate_effects COMMAND p710_native_save_input_tests --gate-effects)
+   add_test(NAME save.prefix_effects COMMAND p710_native_save_input_tests --prefix-effects)
++  add_test(NAME save.tactical_clock_effects COMMAND p710_native_save_input_tests --tactical-clock-effects)
+   add_test(NAME save.inventory_init_effects COMMAND p710_native_save_input_tests --inventory-init-effects)
+   add_test(NAME save.teardown_effects COMMAND p710_native_save_input_tests --teardown-effects)
+   add_test(NAME save.pool_route_effects COMMAND p710_native_save_input_tests --pool-route-effects)
+@@ -1372,6 +1375,8 @@
+     "LINKER:--wrap=ja2_save_header_flow" "LINKER:--wrap=ja2_save_header_flow_confirm"
+     "LINKER:--wrap=ja2_save_gate_step" "LINKER:--wrap=ja2_save_gate_step_confirm"
+     "LINKER:--wrap=ja2_save_prefix_step" "LINKER:--wrap=ja2_save_prefix_step_confirm"
++    "LINKER:--wrap=ja2_save_tactical_clock_plan" "LINKER:--wrap=ja2_save_tactical_clock_plan_confirm"
++    "LINKER:--wrap=ja2_save_entry_alternate_confirm"
+     "LINKER:--wrap=ja2_save_inventory_init_plan" "LINKER:--wrap=ja2_save_inventory_init_plan_confirm"
+     "LINKER:--wrap=ja2_save_teardown_plan" "LINKER:--wrap=ja2_save_teardown_plan_confirm"
+     "LINKER:--wrap=ja2_save_pool_route" "LINKER:--wrap=ja2_save_pool_route_confirm"
+diff --git a/tests/native-core/native_save_input_tests.cpp b/tests/native-core/native_save_input_tests.cpp
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -269,7 +269,7 @@
+ };
+ enum Stop : unsigned {
+     AtHeader = 1, AtSize, AtRead, AtClose, InvalidBackend, AtExcess, AtOptions, AtCommit,
+-    AtTacticalReader, AtClockReader, AtEventReader, AtInventoryInit
++    AtTacticalReader, AtClockReader, AtEventReader, AtInventoryInit, AtWorldEntry
+ };
+ struct Tick { unsigned event, nul; };
+ struct Probe {
+@@ -395,6 +395,10 @@
+ bool chainCurrent, chainAbort, gateCaller;
+ UINT32 fixtureVersion() { return chainCurrent ? 187 : MOVED_GENERAL_INFO; }
+ unsigned entryPhase;
++enum class ClockCase { Normal, Buffer, FalseReturn, ThrowEntry, DenyEntry };
++ClockCase clockCase;
++bool clockMatrix, clockEffects;
++unsigned clockCalls;
+ #ifdef P710_RUST_SAVE
+ unsigned poolSteps;
+ #endif
+@@ -1338,6 +1342,33 @@
+ }
+ 
+ #ifdef P710_RUST_SAVE
++static unsigned graphFault, graphs, graphConfirms, entryConfirms;
++extern "C" decltype(ja2_save_tactical_clock_plan) __real_ja2_save_tactical_clock_plan;
++extern "C" decltype(ja2_save_tactical_clock_plan_confirm) __real_ja2_save_tactical_clock_plan_confirm;
++extern "C" uint64_t __wrap_ja2_save_tactical_clock_plan() {
++    check(p.active && !p.world && poolSteps && LastLoadAttemptPreservedCurrentState());
++    check(graphs == graphConfirms);
++    ++graphs;
++    const auto plan = __real_ja2_save_tactical_clock_plan();
++    if (graphFault == 2) return plan ^ (uint64_t{1} << 60);
++    return graphFault == 1 && graphs == 1 ? plan ^ 1u : plan;
++}
++extern "C" uint8_t __wrap_ja2_save_tactical_clock_plan_confirm(uint64_t candidate) {
++    check(p.active && !p.world && LastLoadAttemptPreservedCurrentState());
++    check(graphs == ++graphConfirms);
++    const auto status = __real_ja2_save_tactical_clock_plan_confirm(candidate);
++    return graphFault == 4 || (graphFault == 3 && graphConfirms == 1) ? 2 : status;
++}
++extern "C" decltype(ja2_save_entry_alternate_confirm) __real_ja2_save_entry_alternate_confirm;
++extern "C" uint8_t __wrap_ja2_save_entry_alternate_confirm(uint8_t alternate, uint8_t candidate) {
++    const auto status = __real_ja2_save_entry_alternate_confirm(alternate, candidate);
++    if (clockMatrix) {
++        check(clockCalls == 1 && !entryPhase && !gfBufferLoadFailed);
++        ++entryConfirms;
++        if (clockCase == ClockCase::DenyEntry) return 0;
++    }
++    return status;
++}
+ static unsigned initFault, initPlans, initConfirms;
+ extern "C" decltype(ja2_save_inventory_init_plan) __real_ja2_save_inventory_init_plan;
+ extern "C" decltype(ja2_save_inventory_init_plan_confirm) __real_ja2_save_inventory_init_plan_confirm;
+@@ -1609,11 +1640,29 @@
+     mark(Profile);
+     return FALSE;
+ }
++extern "C" BOOLEAN __real__Z13LoadGameClockPPc(CHAR8**);
++extern "C" BOOLEAN __wrap__Z13LoadGameClockPPc(CHAR8** cursor) {
++    if (!clockMatrix) return __real__Z13LoadGameClockPPc(cursor);
++    check(++clockCalls == 1 && p.world == 12 && !entryPhase && !gfBufferLoadFailed &&
++          !LastLoadAttemptPreservedCurrentState() && gubLastLoadingScreenID == screenAfter &&
++          (gTacticalStatus.uiFlags & LOADING_SAVED_GAME));
++    const auto result = __real__Z13LoadGameClockPPc(cursor);
++    check(!gfBufferLoadFailed && *cursor == gpLoadBufferStart + eventOffset);
++    if (clockCase == ClockCase::Buffer) {
++        gfBufferLoadFailed = TRUE;
++        return TRUE;
++    }
++    return clockCase == ClockCase::FalseReturn ? FALSE : result;
++}
++
+ // Keep the successful event probe headless while still using the real readers.
+ extern "C" void __real__Z15BeginLoadScreenv();
+ extern "C" void __wrap__Z15BeginLoadScreenv() {
+     if (!eventRead) __real__Z15BeginLoadScreenv();
+-    else check(++entryPhase == 1 && gubLastLoadingScreenID == LOADINGSCREEN_HELI);
++    else {
++        check(++entryPhase == 1 && gubLastLoadingScreenID == LOADINGSCREEN_HELI);
++        if (clockCase == ClockCase::ThrowEntry) throw AtWorldEntry;
++    }
+ }
+ extern "C" void __real__Z30CreateLoadingScreenProgressBarh(BOOLEAN);
+ extern "C" void __wrap__Z30CreateLoadingScreenProgressBarh(BOOLEAN reset) {
+@@ -1782,6 +1831,7 @@
+                 }
+             }
+             if (eventRead) header->sSectorX = -1;
++            if (clockMatrix) header->ubLoadScreenID = screenAfter;
+             writeTacticalTeamPrefix(p.buffer, p.logical);
+             return TRUE;
+         }
+@@ -2305,7 +2355,11 @@
+     const bool preflight = sourceEffect || (argc == 2 && !std::strcmp(argv[1], "--preflight"));
+     laptopEffect = argc == 2 && !std::strcmp(argv[1], "--laptop-effects");
+     laptopCases = laptopEffect || (argc == 2 && !std::strcmp(argv[1], "--laptop-preflight"));
+-    eventCases = eventEffects || laptopCases || (argc == 2 && !std::strcmp(argv[1], "--event-preflight"));
++#ifdef P710_RUST_SAVE
++    clockEffects = argc == 2 && !std::strcmp(argv[1], "--tactical-clock-effects");
++#endif
++    clockMatrix = clockEffects || (argc == 2 && !std::strcmp(argv[1], "--tactical-clock"));
++    eventCases = clockMatrix || eventEffects || laptopCases || (argc == 2 && !std::strcmp(argv[1], "--event-preflight"));
+     const bool commit = chain || fixedEffect || eventCases || (argc == 2 && !std::strcmp(argv[1], "--commit"));
+     const bool semantic = argc == 2 && !std::strcmp(argv[1], "--semantic");
+     const bool semanticEffects = argc == 2 && !std::strcmp(argv[1], "--semantic-effects");
+@@ -2405,7 +2459,9 @@
+     };
+     constexpr TeamFault teamCases[] = {TeamFault::EarlyOnce, TeamFault::EarlyPersistent, TeamFault::Follow,
+         TeamFault::LateOnce, TeamFault::LatePersistent, TeamFault::LateStatus, TeamFault::Clean};
+-    const unsigned runs = chain ? (handoffEffects ? 14u : teardownEffects || poolRouteEffects || chainFaults || prefixEffects || gateEffects ? 6u : 2u) : teamEffects ? sizeof teamCases / sizeof *teamCases : sourceEffect ? prefixRuns : semanticEffects ? 4 * prefixRuns :
++    constexpr ClockCase clockCases[] = {ClockCase::Buffer, ClockCase::FalseReturn,
++        ClockCase::ThrowEntry, ClockCase::Normal};
++    const unsigned runs = clockEffects ? 6u : clockMatrix ? 4u : chain ? (handoffEffects ? 14u : teardownEffects || poolRouteEffects || chainFaults || prefixEffects || gateEffects ? 6u : 2u) : teamEffects ? sizeof teamCases / sizeof *teamCases : sourceEffect ? prefixRuns : semanticEffects ? 4 * prefixRuns :
+         inputMatrix ? 2 * (sizeof cases / sizeof *cases) : inputDispatch ? 24u :
+         headerDispatch ? 30u : headerMatrix ? 6u : inventoryMatrix ? 12u : optionCommit ? 5u : fixedEffect ? 2 * prefixRuns : semantic
+         ? sizeof semanticScenarios / sizeof *semanticScenarios
+@@ -2515,6 +2571,18 @@
+ #ifdef P710_RUST_SAVE
+         poolSteps = 0;
+ #endif
++        if (clockMatrix) {
++            eventRead = true;
++            clockCalls = 0;
++            gubLastLoadingScreenID = screenBefore;
++            clockCase = clockEffects ? ClockCase::Normal : clockCases[iCase];
++#ifdef P710_RUST_SAVE
++            constexpr unsigned damage[] = {2, 1, 4, 3, 0, 0};
++            graphs = graphConfirms = entryConfirms = 0;
++            graphFault = clockEffects ? damage[iCase] : 0;
++            if (clockEffects && iCase == 4) clockCase = ClockCase::DenyEntry;
++#endif
++        }
+         entryPhase = 0;
+         if (eventRead) scenario = Scenario::ClockEntry;
+         optionsPasses = scenario != Scenario::InvalidOptions;
+@@ -2537,7 +2605,7 @@
+         laptopRustCalls = laptopRetries = laptopProfiles = 0;
+         p = Probe{};
+         eventShort = eventCases && !eventRead;
+-        eventHeaderShort = eventCases && iCase == 0;
++        eventHeaderShort = eventCases && !clockMatrix && iCase == 0;
+         p.spec = eventCases ? eventCase() : withLaptopFixture(cases[id]);
+         if (shortOptions) p.spec = {headerBytes + sizeof(GAME_OPTIONS) - 1, 0};
+         if (scenario == Scenario::TacticalShort109)
+@@ -2664,6 +2732,17 @@
+                 continue;
+             }
+         }
++        if (clockMatrix) {
++            check(graphs == graphConfirms && graphs == (graphFault ? 2u : 1u));
++            if (graphFault == 2 || graphFault == 4) {
++                check(!outcome && !result && !p.world && !clockCalls && !entryPhase && !entryConfirms &&
++                      !p.buffer && p.frees == 1 && !p.backendOwned && !gpLoadBufferStart && !giLoadBufferSize &&
++                      gameStatePreserved() && LastLoadAttemptPreservedCurrentState() && gubLastLoadingScreenID == screenBefore);
++                if (!p.ok) return 1;
++                continue;
++            }
++            check(entryConfirms == (clockCase == ClockCase::Buffer ? 0u : clockCase == ClockCase::DenyEntry ? 2u : 1u));
++        }
+         if (inventoryMatrix) {
+             check(initPlans == initConfirms && initPlans == (shortOptions ? 0u : initFault ? 2u : 1u));
+             if (initFault == 2 || initFault == 4) {
+@@ -2675,6 +2754,18 @@
+             }
+         }
+ #endif
++        if (clockMatrix) {
++            check(clockCalls == 1 && p.clockFields == sizeof clockPieces / sizeof *clockPieces);
++            if (clockCase == ClockCase::Buffer || clockCase == ClockCase::DenyEntry || clockCase == ClockCase::ThrowEntry) {
++                const bool threw = clockCase == ClockCase::ThrowEntry;
++                check(outcome == (threw ? unsigned(AtWorldEntry) : 0u) && !result && entryPhase == unsigned(threw) &&
++                      p.world == 12 && !LastLoadAttemptPreservedCurrentState() && !p.buffer && p.frees == 1 &&
++                      !p.backendOwned && !gpLoadBufferStart && !giLoadBufferSize &&
++                      bool(gfBufferLoadFailed) == (clockCase == ClockCase::Buffer));
++                if (!p.ok) return 1;
++                continue;
++            }
++        }
+         if (inventoryStop) {
+             check(outcome == AtInventoryInit && !result && inventoryVisit == inventoryStop &&
+                   optionConsumers == unsigned(inventoryStop >= 2) && gubLastLoadingScreenID == screenBefore &&
+@@ -2737,7 +2828,7 @@
+         if (fixedEffect)
+             check(eventSpanCalls == (swapFixed ? 0u : 1u) && laptopRustCalls == eventSpanCalls);
+         if (eventCases) {
+-            const bool missingCount = !laptopCases && !eventEffects && iCase == 0;
++            const bool missingCount = eventHeaderShort && !laptopCases && !eventEffects;
+             check(eventSpanCalls == (missingCount ? 0u : 1u));
+             if (!laptopCases) check(laptopRustCalls == (eventRead ? 1u : 0u));
+         }
+@@ -2822,6 +2913,10 @@
+         std::puts("input: zero rejects before teardown; shifted laptop span falls back with both attachments");
+     else if (laptopCases)
+         std::puts("input: absent laptop and four short blocks rejected before teardown; four exact prefixes accepted");
++    else if (clockEffects)
++        std::puts("PASS: tactical clock plan retries before teardown, entry failure and clean followup");
++    else if (clockMatrix)
++        std::puts("PASS: tactical flags, clock buffer over return value, entry exception and followup");
+     else if (eventCases)
+         std::printf("input: short event count and queue rejected before teardown; real reader consumes complete queue\n");
+     else if (fixedEffect)

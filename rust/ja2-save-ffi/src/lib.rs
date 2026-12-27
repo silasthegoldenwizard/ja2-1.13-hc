@@ -36,6 +36,7 @@ mod patrol;
 mod postal_span;
 mod posting;
 mod preflight;
+mod preflight_chain;
 mod rebel_span;
 mod roster;
 mod route;

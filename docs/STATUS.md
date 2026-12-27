@@ -33,19 +33,21 @@ file missing or out of sync with its `.IPQ` companion. See the
 
 ## Source changes
 
-[Patch 390](CHANGELOG.md#patch-390) is the latest development snapshot. An error
+[Patch 402](CHANGELOG.md#patch-402) checks more records before loading. An error
 late in loading can still change the running game or its temporary files.
 If a load fails, restart before continuing with a known good backup.
 
 ## What we tested
 
-The development snapshot at patch 390 contains 390 integration patches and
-2,046 reconstructed output files. Both languages still run in the game.
-The earlier patch-342 test results below are retained for comparison.
+The development build at patch 402 reached the main menu. The A9 and
+mailbox tests loaded saves in both directions between fresh C++ and
+Rust-enabled games. See the [developer results](RUST-PORT.md#what-the-tests-established).
 
-The Alpha.4 build reached the main menu. We ran three save/load cycles in
+The Alpha.6 build reached the main menu. We ran three save/load cycles in
 both the C++ reference and the Rust-enabled build, then loaded each build’s
 save in a fresh instance of the other. The observed game states matched.
+Five of 301 optimized SAVE tests failed with Clang 23. See the
+[test results](RUST-PORT.md#what-the-tests-established) for the diagnostic rerun.
 We haven’t tested a full campaign or every mod. RISC-V development is paused.
 
 [What changed](CHANGELOG.md) · [Rust development](RUST-PORT.md) · [Report a crash](CRASH-REPORTING.md) · [December 16 test results](archive/STATUS-20261216.md)
