@@ -1,0 +1,364 @@
+diff --git a/Strategic/Queen Command.cpp b/Strategic/Queen Command.cpp
+--- a/Strategic/Queen Command.cpp
++++ b/Strategic/Queen Command.cpp
+@@ -2,7 +2,7 @@
+ 
+ 	#include "Queen Command.h"
+ #ifdef P710_RUST_SAVE
+-#include "ja2_save.h"
++#include "SaveBlockRead.h"
+ #include "ObjectWriteHost.h"
+ #endif
+ 	#include "Overhead Types.h"
+@@ -2718,6 +2718,54 @@
+ 
+ BOOLEAN LoadUnderGroundSectorInfoFromSavedGame(CHAR8** ppBuffer)
+ {
++#ifdef P710_RUST_SAVE
++	UNDERGROUND_SECTORINFO* loadedHead = NULL;
++	UNDERGROUND_SECTORINFO* loadedTail = NULL;
++	auto FreeLoadedSectors = [](UNDERGROUND_SECTORINFO* head)
++	{
++		while (head)
++		{
++			UNDERGROUND_SECTORINFO* next = head->next;
++			MemFree(head);
++			head = next;
++		}
++	};
++	Ja2SectorCount count{};
++	UNDERGROUND_SECTORINFO decoded{};
++	UNDERGROUND_SECTORINFO* node = nullptr;
++	auto action = [&](UINT8 op, UINT32 value) -> UINT32 {
++		switch (op)
++		{
++		case 0: return LoadDataFromBuffer(count.bytes, *ppBuffer, sizeof count.bytes, "uiNumOfRecords");
++		case 1: return ja2_save_sector_decode(count);
++		case 2: return LoadBufferContainsElements(*ppBuffer, value, sizeof(decoded), 0, "underground sector list");
++		case 3: return LoadDataFromBuffer(&decoded, *ppBuffer, sizeof(decoded), "UNDERGROUND_SECTORINFO");
++		case 4: FreeLoadedSectors(loadedHead); break;
++		case 5:
++			node = static_cast<UNDERGROUND_SECTORINFO*>(MemAlloc(sizeof(decoded)));
++			if (!node) return 0;
++			*node = decoded;
++			node->next = nullptr;
++			return 1;
++		case 6: gfBufferLoadFailed = TRUE; break;
++		case 7: loadedHead = loadedTail = node; break;
++		case 8: loadedTail->next = node; loadedTail = node; break;
++		case 9:
++			TrashUndergroundSectorInfo();
++			gpUndergroundSectorInfoHead = loadedHead;
++			gpUndergroundSectorInfoTail = loadedTail;
++			break;
++		case 10:
++#ifdef JA2BETAVERSION
++			BuildUndergroundSectorInfoList();
++			gfClearCreatureQuest = TRUE;
++#endif
++			break;
++		}
++		return 0;
++	};
++	return save_block::Run(action, ja2_save_underground_read);
++#else
+ 	UINT32	uiNumOfRecords = 0;
+ 	UNDERGROUND_SECTORINFO* loadedHead = NULL;
+ 	UNDERGROUND_SECTORINFO* loadedTail = NULL;
+@@ -2796,6 +2844,7 @@
+ #endif
+ 
+ 	return(TRUE);
++#endif
+ }
+ 
+ UNDERGROUND_SECTORINFO* FindUnderGroundSector( INT16 sMapX, INT16 sMapY, UINT8 bMapZ )
+diff --git a/Strategic/Strategic Mines LUA.cpp b/Strategic/Strategic Mines LUA.cpp
+--- a/Strategic/Strategic Mines LUA.cpp
++++ b/Strategic/Strategic Mines LUA.cpp
+@@ -17,7 +17,7 @@
+ #include "connect.h"
+ #include "BufferMan.h"
+ #ifdef P710_RUST_SAVE
+-#include "ja2_save.h"
++#include "SaveBlockRead.h"
+ #include "ObjectWriteHost.h"
+ #include <optional>
+ #include <cstddef>
+@@ -489,6 +489,32 @@
+ template<class T>
+ bool ReadMineList(CHAR8*& cursor, MineList& list, vector<T>& values, const char* countLabel, const char* label)
+ {
++#ifdef P710_RUST_SAVE
++	INT32 count;
++	MineRecords plan{};
++	T record;
++	auto action = [&](UINT8 op, UINT32 width) -> UINT32 {
++		switch (op)
++		{
++		case 0: values.clear(); break;
++		case 1: return LoadDataFromBuffer(&count, cursor, sizeof(count), countLabel);
++		case 2:
++			plan = SavedMineRecords(list, count);
++#ifdef P710_NATIVE_HOST
++			if (NativeTestMineSelection) NativeTestMineSelection(static_cast<UINT16>(list), plan.fromRust);
++#endif
++			return plan.fromRust;
++		case 3: return plan.width;
++		case 4: return sizeof(T);
++		case 5: return plan.count;
++		case 6: return LoadDataFromBuffer(&record, cursor, width, label);
++		case 7: values.push_back(record); break;
++		case 8: list = plan.next; break;
++		}
++		return 0;
++	};
++	return save_block::Run(action, ja2_save_mine_list_read);
++#else
+ 	values.clear();
+ 	INT32 count;
+ 	if (!LoadDataFromBuffer(&count, cursor, sizeof(count), countLabel)) return false;
+@@ -508,11 +534,50 @@
+ 	}
+ 	list = plan.next;
+ 	return true;
++#endif
+ }
+ }
+ 
+ BOOLEAN LuaMines::Load(CHAR8** ppBuffer)
+ {
++#ifdef P710_RUST_SAVE
++	MineList list = MineList::Mines;
++	static_assert(static_cast<UINT16>(MineList::Complete) == 0 && static_cast<UINT16>(MineList::Mines) == 1 &&
++		static_cast<UINT16>(MineList::Sectors) == 2 && static_cast<UINT16>(MineList::HeadMiners) == 3);
++	auto action = [&](UINT8 op, UINT32 table) -> UINT32 {
++		switch (op)
++		{
++		case 0: Reset(); break;
++		case 1:
++			switch (static_cast<MineList>(table))
++			{
++			case MineList::Mines:
++				return ReadMineList(*ppBuffer, list, gMineStatus, "numMines", "MINE_STATUS_TYPE");
++			case MineList::Sectors:
++				return ReadMineList(*ppBuffer, list, associatedMineSectors, "AssociatedMineSector amount", "AssociatedMineSector");
++			case MineList::HeadMiners:
++				return ReadMineList(*ppBuffer, list, gHeadMinerData, "HeadMiner amount", "HEAD_MINER_TYPE");
++			default: return 0;
++			}
++		case 2:
++			gfBufferLoadFailed = TRUE;
++			gMineStatus.clear();
++			associatedMineSectors.clear();
++			gHeadMinerData.clear();
++			MAX_NUMBER_OF_MINES = NUM_HEAD_MINERS = 0;
++			break;
++		case 3:
++			if (table == 1) MAX_NUMBER_OF_MINES = gMineStatus.size();
++			else NUM_HEAD_MINERS = gHeadMinerData.size();
++			break;
++		case 4: return static_cast<UINT16>(list);
++		case 5: return gfBufferLoadFailed;
++		case 6: InitMinerFaces(); break;
++		}
++		return 0;
++	};
++	return save_block::Run(action, ja2_save_mines_read);
++#else
+ 	Reset();
+ 	MineList list = MineList::Mines;
+ 	bool ok = true;
+@@ -546,6 +611,7 @@
+ 	}
+ 	InitMinerFaces();
+ 	return TRUE;
++#endif
+ }
+ 
+ BOOLEAN LuaMines::Save(HWFILE hFile)
+diff --git a/Strategic/strategicmap.cpp b/Strategic/strategicmap.cpp
+--- a/Strategic/strategicmap.cpp
++++ b/Strategic/strategicmap.cpp
+@@ -112,6 +112,9 @@
+ #include "SaveLoadGame.h"
+ #include "Strategic Mines LUA.h"
+ #include "UndergroundInit.h"
++#ifdef P710_RUST_SAVE
++#include "SaveBlockRead.h"
++#endif
+ 
+ 
+ #include "sgp_logger.h"
+@@ -5604,6 +5607,50 @@
+ 
+ BOOLEAN LoadStrategicInfoFromSavedFile(CHAR8** ppBuffer)
+ {
++#ifdef P710_RUST_SAVE
++	static_assert(MILITIA_MOVEMENT == 152 && PRISONER_EXPANSION == 158 &&
++		ENEMY_JEEPS == 165 && WORKERS == 170 && HACKABLE_SAMS == 172 && CORPSE_DISPOSAL == 179);
++	static_assert(sizeof(StrategicMapElement) >= 41 && sizeof(SECTORINFO) >= 116);
++	UINT32 cell = 0, sectorID = 0;
++	auto action = [&](UINT8 op, UINT32 value) -> UINT32 {
++		switch (op)
++		{
++		case 0: return guiCurrentSaveGameVersion;
++		case 1: return MAP_WORLD_X * MAP_WORLD_Y;
++		case 2: return sizeof(StrategicMapElement);
++		case 3: return LoadDataFromBuffer(&StrategicMap[cell++], *ppBuffer, value, "StrategicMapElement");
++		case 4: StrategicMap[value].usFlags = 0; break;
++		case 5: return NUMBER_OF_SAMS;
++		case 6:
++			StrategicMap[CALCULATE_STRATEGIC_INDEX(gpSamSectorX[value], gpSamSectorY[value])].sSamHackStatus = 100;
++			break;
++		case 7: return sizeof(SECTORINFO);
++		case 8: return LoadDataFromBuffer(&SectorInfo[sectorID++], *ppBuffer, value, "SECTORINFO");
++		case 9:
++			SectorInfo[value].uiNumberOfPrisonersOfWar[PRISONER_GENERAL] = 0;
++			SectorInfo[value].uiNumberOfPrisonersOfWar[PRISONER_CIVILIAN] = 0;
++			SectorInfo[value].uiNumberOfPrisonersOfWar[PRISONER_SECRET1] = 0;
++			SectorInfo[value].uiNumberOfPrisonersOfWar[PRISONER_SECRET2] = 0;
++			SectorInfo[value].ubNumTanks = SectorInfo[value].uiInterrogationHundredsLeft[PRISONER_GENERAL];
++			SectorInfo[value].ubTanksInBattle = SectorInfo[value].uiInterrogationHundredsLeft[PRISONER_CIVILIAN];
++			break;
++		case 10:
++			SectorInfo[value].usWorkers = SectorExternalData[value][0].maxworkers * gGameExternalOptions.dInitialWorkerRate;
++			SectorInfo[value].ubWorkerTrainingHundredths = 0;
++			break;
++		case 11:
++			SectorInfo[value].usNumCorpses = 0;		// this will get updated on the next full hour anyway
++			SectorInfo[value].fDiseasePoints = 0.0f;
++			SectorInfo[value].usInfectionFlag &= ~3;
++			SectorInfo[value].dBurial_UnappliedProgress = 0.0f;
++			break;
++		case 12: SKIPDATA(*ppBuffer, *ppBuffer, value); break;
++		case 13: return LoadDataFromBuffer(&fFoundOrta, *ppBuffer, sizeof(BOOLEAN), "fFoundOrta");
++		}
++		return 0;
++	};
++	return save_block::Run(action, ja2_save_strategic_info_read);
++#else
+ 	UINT32 uiSize = sizeof(StrategicMapElement);
+ 	if ( guiCurrentSaveGameVersion < MILITIA_MOVEMENT )
+ 		uiSize = 41;
+@@ -5679,6 +5726,7 @@
+ 	}
+ 
+ 	return(TRUE);
++#endif
+ }
+ 
+ INT32 PickGridNoNearestEdge( SOLDIERTYPE *pSoldier, UINT8 ubTacticalDirection )
+diff --git a/Utils/message.cpp b/Utils/message.cpp
+--- a/Utils/message.cpp
++++ b/Utils/message.cpp
+@@ -32,7 +32,8 @@
+ #include <language.hpp>
+ #include <cstddef>
+ #ifdef P710_RUST_SAVE
+-#include "ja2_save.h"
++#include "SaveBlockRead.h"
++#include <optional>
+ #include "ObjectWriteHost.h"
+ #include <exception>
+ #include <stdexcept>
+@@ -1692,6 +1693,80 @@
+ 
+ BOOLEAN LoadMapScreenMessagesFromSaveGameFile(CHAR8** ppBuffer)
+ {
++#if defined(P710_RUST_SAVE) && !defined(_WIN32)
++	UINT32 length;
++	std::optional<std::vector<UINT8>> wire;
++	std::optional<std::wstring> text;
++	auto action = [&](UINT8 op, UINT32 slot) -> UINT32 {
++		switch (op)
++		{
++		case 0:
++			ClearTacticalMessageQueue();
++			FreeGlobalMessageList();
++			break;
++		case 1:
++			gubEndOfMapScreenMessageList = gubStartOfMapScreenMessageList = gubCurrentMapMessageString = 0;
++			break;
++		case 2:
++			if (slot == 0) return LoadDataFromBuffer(&gubEndOfMapScreenMessageList, *ppBuffer, sizeof(UINT8), "gubEndOfMapScreenMessageList");
++			if (slot == 1) return LoadDataFromBuffer(&gubStartOfMapScreenMessageList, *ppBuffer, sizeof(UINT8), "gubStartOfMapScreenMessageList");
++			return LoadDataFromBuffer(&gubCurrentMapMessageString, *ppBuffer, sizeof(UINT8), "gubCurrentMapMessageString");
++		case 3: return gfBufferLoadFailed;
++		case 4: return LoadDataFromBuffer(&length, *ppBuffer, sizeof(length), "Screen message size");
++		case 5: return ja2_save_message_length(length);
++		case 6: gfBufferLoadFailed = TRUE; break;
++		case 7:
++			wire.emplace(length);
++			return LoadDataFromBuffer(wire->data(), *ppBuffer, length, "Screen message");
++		case 8: return sgp::Utf16LEToNativeWide(wire->data(), wire->size(), 512, text.emplace());
++		case 9:
++		{
++			auto& entry = gMapScreenMessageList[slot];
++			if (entry)
++			{
++				if (entry->pString16) MemFree(entry->pString16);
++				entry->pString16 = nullptr;
++			}
++			else
++			{
++				entry = static_cast<ScrollStringSt*>(MemAlloc(sizeof(ScrollStringSt)));
++				if (!entry) return 0;
++				memset(entry, 0, sizeof(ScrollStringSt));
++			}
++			return 1;
++		}
++		case 10:
++		{
++			const auto bytes = (text->size() + 1) * sizeof(CHAR16);
++			auto& dest = gMapScreenMessageList[slot]->pString16;
++			dest = static_cast<STR16>(MemAlloc(bytes));
++			if (!dest) return 0;
++			memset(dest, 0, bytes);
++			wcscpy(dest, text->c_str());
++			return 1;
++		}
++		case 11:
++		{
++			static_assert(sizeof(StringSaveStruct) == sizeof(Ja2MessageWire));
++			Ja2MessageWire fields{};
++			if (!LoadDataFromBuffer(fields.bytes, *ppBuffer, sizeof(fields.bytes), "StringSaveStruct")) return 0;
++			const auto row = ja2_save_message_decode(fields);
++			auto& entry = *gMapScreenMessageList[slot];
++			entry.uiFont = row.font;
++			entry.usColor = row.color;
++			entry.uiFlags = row.flags;
++			entry.fBeginningOfNewString = row.begin;
++			entry.uiTimeOfLastUpdate = row.time;
++			return 1;
++		}
++		case 12: gMapScreenMessageList[slot] = nullptr; break;
++		case 13: MoveToEndOfMapScreenMessageList(); break;
++		case 14: text.reset(); wire.reset(); break;
++		}
++		return 0;
++	};
++	return save_block::Run(action, ja2_save_map_messages_read);
++#else
+ 	UINT32	uiCount;
+ 	UINT32	uiSizeOfString;
+ 	StringSaveStruct StringSave;
+@@ -1858,6 +1933,7 @@
+ 	MoveToEndOfMapScreenMessageList();
+ 
+ 	return(TRUE);
++#endif
+ }
+ 
+ void HandleLastQuotePopUpTimer( void )
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -400,6 +400,7 @@
+                           "${P710_ENGINE_ROOT}/Strategic/ASD.cpp" "${P710_ENGINE_ROOT}/Strategic/MilitiaIndividual.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/MilitiaSquads.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Scheduling.cpp"
++                          "${P710_ENGINE_ROOT}/Strategic/strategicmap.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Queen Command.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Quests.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Strategic Status.cpp"

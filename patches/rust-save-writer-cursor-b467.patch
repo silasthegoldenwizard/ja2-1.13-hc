@@ -1,0 +1,142 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -1620,6 +1620,16 @@
+ 
+ BOOLEAN ITEM_CURSOR_SAVE_INFO::Save(HWFILE hFile)
+ {
++#ifdef P710_RUST_SAVE
++    auto action = [this, hFile](uint8_t op, uint32_t, bool map) -> uint32_t {
++        if (op == 0) {
++            UINT32 written = 0;
++            return FileWrite(hFile, this, SIZEOF_ITEM_CURSOR_SAVE_INFO_POD, &written);
++        }
++        return ItemPointerInfo.Save(hFile, map);
++    };
++    return RunHostedWrite(action, ja2_save_cursor_write);
++#else
+ 	UINT32 uiNumBytesWritten;
+ 	//3 bytes of info, screw being neat
+ 	if ( !FileWrite( hFile, this, SIZEOF_ITEM_CURSOR_SAVE_INFO_POD, &uiNumBytesWritten ) )
+@@ -1631,6 +1641,7 @@
+ 		return FALSE;
+ 	}
+ 	return TRUE;
++#endif
+ }
+ 
+ //dnl ch42 250909
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1030,6 +1030,16 @@
+   add_test(NAME save.general_span_dispatch COMMAND p710_native_general_save_tests --general-span-dispatch)
+   add_test(NAME save.general_dispatch COMMAND p710_native_general_save_tests --general-dispatch)
+ endif()
++
++add_executable(p710_native_cursor_write_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_cursor_write_tests.cpp")
++target_link_libraries(p710_native_cursor_write_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++target_link_options(p710_native_cursor_write_tests PRIVATE "LINKER:--wrap=_Z9FileWritejPKvjPj" "LINKER:--wrap=_Z9FileClosej")
++if(P710_RUST_SAVE)
++  target_compile_definitions(p710_native_cursor_write_tests PRIVATE P710_RUST_SAVE)
++endif()
++add_test(NAME save.cursor_write_matrix COMMAND p710_native_cursor_write_tests)
+ 
+ add_executable(p710_native_vehicle_write_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_vehicle_write_tests.cpp")
+diff --git a/tests/native-core/native_cursor_write_tests.cpp b/tests/native-core/native_cursor_write_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_cursor_write_tests.cpp
+@@ -0,0 +1,89 @@
++#include "BufferMan.h"
++#include "Interface Items.h"
++#include "Item Types.h"
++#include "Overhead.h"
++#include "SaveLoadGame.h"
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++
++namespace {
++struct Failure {unsigned at;};
++unsigned cases, step, layout, fault, status, lengthMode;
++bool throwing;
++ITEM_CURSOR_SAVE_INFO* cursor;
++unsigned char header[8];
++void check(bool ok) {
++    if (!ok) {
++        std::fprintf(stderr,"cursor case %u step %u layout %u fault %u status %u length %u throw %d\n",
++                     cases, step, layout, fault, status, lengthMode, int(throwing));
++        std::abort();
++    }
++}
++void run(unsigned setting, unsigned at=0, unsigned rc=1, unsigned size=0, bool raises=false) {
++    ++cases; step=0; layout=setting; fault=at; status=rc; lengthMode=size; throwing=raises;
++    ITEM_CURSOR_SAVE_INFO record;
++    cursor=&record;
++    record.ubSoldierID=layout==0 ? NOBODY : SoldierID(layout==3 ? 65534 : 7);
++    record.ubInvSlot=layout==1 ? HANDPOS : 255;
++    record.fCursorActive=layout==3 ? 255 : layout!=0;
++    auto* raw=reinterpret_cast<unsigned char*>(&record);
++    check(reinterpret_cast<unsigned char*>(&record.ItemPointerInfo)==raw+8);
++    check(reinterpret_cast<unsigned char*>(&record.fCursorActive)==raw+3);
++    for (unsigned i=4;i<8;i++) raw[i]=UINT8(31*i+layout);
++    std::memcpy(header,raw,8);
++    auto& object=record.ItemPointerInfo;
++    object.initialize();
++    object.usItem=layout ? 1 : 0;
++    object.ubNumberOfObjects=layout ? 1 : 0;
++    object.objectStack.front().data.bTrap=3;
++    try {
++        const auto result=record.Save(29);
++        check(!raises && result==(rc!=0));
++    } catch (Failure e) { check(raises && e.at==at); }
++    check(step==((raises || !rc) ? at : 5));
++    check(!std::memcmp(header,&record,8));
++    check(object.usItem==(layout>=2 ? 17 : layout) && object.objectStack.size()==1);
++    cursor=nullptr;
++}
++}
++extern "C" void __wrap__Z9FileClosej(HWFILE) {check(false);}
++extern "C" BOOLEAN __wrap__Z9FileWritejPKvjPj(HWFILE f,const void* ptr,UINT32 n,UINT32* out) {
++    check(cursor && f==29 && ptr && out && ++step<=5);
++    auto& object=cursor->ItemPointerInfo;
++    const auto& data=object.objectStack.front().data;
++    switch (step) {
++    case 1:
++        check(ptr==cursor && n==8 && !std::memcmp(ptr,header,8));
++        if (layout>=2) {
++            object.usItem=17;
++            object.objectStack.front().data.bTrap=11;
++        }
++        break;
++    case 2: check(ptr==&object && n==5 && object.usItem==(layout>=2 ? 17 : layout)); break;
++    case 3: check(n==4 && *static_cast<const int*>(ptr)==1); break;
++    case 4: check(ptr==&data && n==sizeof(ObjectData) && data.bTrap==(layout>=2 ? 11 : 3)); break;
++    case 5: check(n==4 && *static_cast<const int*>(ptr)==0); break;
++    }
++    const UINT32 sizes[]={n,0,n-1,n+1,0xffffffffu};
++    *out=step==fault ? sizes[lengthMode] : n;
++    const unsigned result=step==fault ? status : 1;
++#ifdef CURSOR_TRACE
++    const unsigned fields[]={cases,step,layout,n,*out,result,unsigned(throwing)};
++    check(std::fwrite(fields,sizeof fields,1,stdout)==1 && std::fwrite(ptr,1,n,stdout)==n);
++#endif
++    if (throwing && step==fault) throw Failure{step};
++    return result;
++}
++int main() {
++    constexpr unsigned codes[]={0,1,2,255};
++    for (unsigned i=0;i<4;i++)
++        for (unsigned at=1;at<=5;at++)
++            for (auto rc:codes)
++                for (unsigned len=0;len<5;len++)
++                    for (int raises=0;raises<2;raises++) {
++                        run(i,at,rc,len,raises!=0);
++                        run(i);
++                    }
++    std::printf("PASS: %u cursor writes, live object and status\n",cases);
++}

@@ -1,0 +1,350 @@
+diff --git a/Tactical/Soldier Init List.cpp b/Tactical/Soldier Init List.cpp
+--- a/Tactical/Soldier Init List.cpp
++++ b/Tactical/Soldier Init List.cpp
+@@ -66,8 +66,94 @@
+ BOOLEAN gfDoDialogOnceGameScreenFadesIn = FALSE;
+ #endif
+ 
++#if defined(P710_RUST_SAVE) && !defined(_WIN32) && !defined(JA2UB) && !defined(JA2EDITOR) && !defined(INVFIX_Moa)
++#include "ObjectWriteHost.h"
++namespace {
++// Scalar events in ja2-core/save/placement_order.rs order. Nodes and
++// borrowed payloads stay in the native list for the entire call.
++enum OrderOp : UINT8 {
++    OrHead, OrTail, OrNext, OrPrev, OrOccupied, OrPriority, OrDetail, OrProfile, OrTarget, OrFredo,
++    OrFound, OrTotal, OrOriginal, OrAlternate, OrHasNext, OrSetTail, OrAtHead, OrAtTail,
++    OrSave, OrAdvanceHead, OrRetreatTail, OrDetach, OrAppend, OrPrepend, OrPublishHead
++};
++struct PlacementOrderHost {
++    SOLDIERINITNODE* current = nullptr;
++    SOLDIERINITNODE* saved = nullptr;
++    SOLDIERINITNODE* found = nullptr;
++    UINT32 target = 0;
++    UINT32 total = 0;
++
++    UINT32 operator()(UINT8 op, UINT32 value, bool) {
++        switch (op) {
++            case OrHead: current = gSoldierInitHead; return current != nullptr;
++            case OrTail: current = gSoldierInitTail; return current != nullptr;
++            case OrNext: current = current->next; return current != nullptr;
++            case OrPrev: current = current->prev; return current != nullptr;
++            case OrOccupied: return current->pSoldier != nullptr;
++            case OrPriority: return current->pBasicPlacement->fPriorityExistance;
++            case OrDetail: return current->pDetailedPlacement != nullptr;
++            case OrProfile: return current->pDetailedPlacement->ubProfile;
++            case OrTarget: return target;
++            case OrFredo: return FREDO;
++            case OrFound: found = current; break;
++            case OrTotal: total = value; break;
++            case OrOriginal:
++                gfOriginalList = TRUE;
++                gSoldierInitHead = gOriginalSoldierInitListHead;
++                break;
++            case OrAlternate:
++                gfOriginalList = FALSE;
++                gSoldierInitHead = gAlternateSoldierInitListHead;
++                break;
++            case OrHasNext: return current->next != nullptr;
++            case OrSetTail: gSoldierInitTail = current; break;
++            case OrAtHead: return current == gSoldierInitHead;
++            case OrAtTail: return current == gSoldierInitTail;
++            case OrSave: saved = current; break;
++            case OrAdvanceHead:
++                gSoldierInitHead = saved->next;
++                gSoldierInitHead->prev = nullptr;
++                saved->next = nullptr;
++                break;
++            case OrRetreatTail:
++                gSoldierInitTail = saved->prev;
++                gSoldierInitTail->next = nullptr;
++                saved->prev = nullptr;
++                break;
++            case OrDetach:
++                if (saved->prev) saved->prev->next = saved->next;
++                if (saved->next) saved->next->prev = saved->prev;
++                break;
++            case OrAppend:
++                saved->prev = gSoldierInitTail;
++                saved->next = nullptr;
++                gSoldierInitTail->next = saved;
++                gSoldierInitTail = saved;
++                break;
++            case OrPrepend:
++                saved->prev = nullptr;
++                saved->next = gSoldierInitHead;
++                gSoldierInitHead->prev = saved;
++                gSoldierInitHead = saved;
++                break;
++            case OrPublishHead:
++                (gfOriginalList ? gOriginalSoldierInitListHead : gAlternateSoldierInitListHead) = gSoldierInitHead;
++                break;
++            default: return 0;
++        }
++        return 1;
++    }
++};
++}
++#endif
++
+ UINT32 CountNumberOfNodesWithSoldiers()
+ {
++#if defined(P710_RUST_SAVE) && !defined(_WIN32) && !defined(JA2UB) && !defined(JA2EDITOR) && !defined(INVFIX_Moa)
++    PlacementOrderHost host;
++    RunHostedWrite(host, ja2_save_order_count);
++    return host.total;
++#else
+ 	SOLDIERINITNODE *curr;
+ 	UINT32 num = 0;
+ 	curr = gSoldierInitHead;
+@@ -80,6 +166,7 @@
+ 		curr = curr->next;
+ 	}
+ 	return num;
++#endif
+ }
+ 
+ void SortSoldierInitList();
+@@ -643,6 +730,10 @@
+ //			be called.
+ void SortSoldierInitList()
+ {
++#if defined(P710_RUST_SAVE) && !defined(_WIN32) && !defined(JA2UB) && !defined(JA2EDITOR) && !defined(INVFIX_Moa)
++    PlacementOrderHost host;
++    RunHostedWrite(host, ja2_save_order_sort);
++#else
+ 	SOLDIERINITNODE *temp, *curr;
+ 
+ 	BOOLEAN	fFredoAtStart = FALSE;
+@@ -825,6 +916,7 @@
+ 		curr = curr->next;
+ 	}
+ 
++#endif
+ }
+ 
+ extern FLOAT gAmbushRadiusModifier;
+@@ -2483,6 +2575,12 @@
+ SOLDIERINITNODE* FindSoldierInitNodeWithProfileID( UINT16 usProfile );
+ SOLDIERINITNODE* FindSoldierInitNodeWithProfileID( UINT16 usProfile )
+ {
++#if defined(P710_RUST_SAVE) && !defined(_WIN32) && !defined(JA2UB) && !defined(JA2EDITOR) && !defined(INVFIX_Moa)
++    PlacementOrderHost host;
++    host.target = usProfile;
++    RunHostedWrite(host, ja2_save_order_profile16);
++    return host.found;
++#else
+ 	SOLDIERINITNODE *curr;
+ 	curr = gSoldierInitHead;
+ 	while( curr )
+@@ -2492,6 +2590,7 @@
+ 		curr = curr->next;
+ 	}
+ 	return NULL;
++#endif
+ }
+ 
+ 
+@@ -2510,6 +2609,10 @@
+ 
+ void UseEditorOriginalList()
+ {
++#if defined(P710_RUST_SAVE) && !defined(_WIN32) && !defined(JA2UB) && !defined(JA2EDITOR) && !defined(INVFIX_Moa)
++    PlacementOrderHost host;
++    RunHostedWrite(host, ja2_save_order_original);
++#else
+ 	SOLDIERINITNODE *curr;
+ 	gfOriginalList = TRUE;
+ 	gSoldierInitHead = gOriginalSoldierInitListHead;
+@@ -2521,10 +2624,15 @@
+ 	}
+ 	if( curr )
+ 		gSoldierInitTail = curr;
++#endif
+ }
+ 
+ void UseEditorAlternateList()
+ {
++#if defined(P710_RUST_SAVE) && !defined(_WIN32) && !defined(JA2UB) && !defined(JA2EDITOR) && !defined(INVFIX_Moa)
++    PlacementOrderHost host;
++    RunHostedWrite(host, ja2_save_order_alternate);
++#else
+ 	SOLDIERINITNODE *curr;
+ 	gfOriginalList = FALSE;
+ 	gSoldierInitHead = gAlternateSoldierInitListHead;
+@@ -2536,6 +2644,7 @@
+ 	}
+ 	if( curr )
+ 		gSoldierInitTail = curr;
++#endif
+ }
+ 
+ //Any killed people that used detailed placement information must prevent that from occurring
+@@ -2861,6 +2970,12 @@
+ 
+ SOLDIERINITNODE * FindSoldierInitListNodeByProfile( UINT8 ubProfile )
+ {
++#if defined(P710_RUST_SAVE) && !defined(_WIN32) && !defined(JA2UB) && !defined(JA2EDITOR) && !defined(INVFIX_Moa)
++    PlacementOrderHost host;
++    host.target = ubProfile;
++    RunHostedWrite(host, ja2_save_order_profile8);
++    return host.found;
++#else
+ 	SOLDIERINITNODE * curr;
+ 
+ 	curr = gSoldierInitHead;
+@@ -2874,6 +2989,7 @@
+ 		curr = curr->next;
+ 	}
+ 	return( NULL );
++#endif
+ }
+ 
+ //This is the code that loops through the profiles starting at the RPCs, and adds them using strategic insertion
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1780,6 +1780,12 @@
+   target_link_options(p710_native_placement_list_tests PRIVATE "LINKER:--wrap=${symbol}")
+ endforeach()
+ add_test(NAME save.placement_list_matrix COMMAND p710_native_placement_list_tests)
++
++add_executable(p710_native_placement_order_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_placement_order_tests.cpp")
++target_link_libraries(p710_native_placement_order_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++add_test(NAME save.placement_order_matrix COMMAND p710_native_placement_order_tests)
+ 
+ add_executable(p710_native_npc_temp_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_npc_temp_tests.cpp")
+diff --git a/tests/native-core/native_placement_order_tests.cpp b/tests/native-core/native_placement_order_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_placement_order_tests.cpp
+@@ -0,0 +1,127 @@
++#include "Soldier Init List.h"
++#include "Map Information.h"
++#include "Overhead.h"
++#include "Soldier Profile.h"
++#include <algorithm>
++#include <cstdio>
++#include <cstdlib>
++#include <vector>
++
++extern UINT32 CountNumberOfNodesWithSoldiers();
++extern void SortSoldierInitList();
++extern SOLDIERINITNODE* FindSoldierInitNodeWithProfileID(UINT16);
++extern SOLDIERINITNODE* FindSoldierInitListNodeByProfile(UINT8);
++extern BOOLEAN gfOriginalList;
++extern SOLDIERINITNODE *gOriginalSoldierInitListHead, *gAlternateSoldierInitListHead;
++
++namespace {
++#define CHECK(x) do { if (!(x)) { std::fprintf(stderr,"order line %d: %s\n",__LINE__,#x); std::abort(); } } while (0)
++using Node=SOLDIERINITNODE;
++struct Entry {
++    Node* node;
++    Node before;
++    unsigned flags;
++    int profile;
++    int grid;
++};
++using List=std::vector<Entry>;
++List original,alternate;
++bool primary=true;
++Node* tail=nullptr;
++List& selected() {return primary?original:alternate;}
++Node* first(const List& list) {return list.empty()?nullptr:list.front().node;}
++void check() {
++    CHECK(bool(gfOriginalList)==primary);
++    CHECK(gOriginalSoldierInitListHead==first(original) && gAlternateSoldierInitListHead==first(alternate));
++    CHECK(gSoldierInitHead==first(selected()) && gSoldierInitTail==tail);
++    CHECK(gMapInformation.ubNumIndividuals==original.size());
++    for(auto* list:{&original,&alternate}) {
++        Node* prev=nullptr;
++        for(const auto& e:*list) {
++            auto* p=e.node;
++            CHECK(p->prev==prev && (!prev || prev->next==p));
++            CHECK(p->ubNodeID==e.before.ubNodeID && p->ubSoldierID==e.before.ubSoldierID);
++            CHECK(p->pSoldier==e.before.pSoldier && p->pBasicPlacement==e.before.pBasicPlacement);
++            CHECK(p->pDetailedPlacement==e.before.pDetailedPlacement);
++            CHECK(p->pBasicPlacement->usStartingGridNo==e.grid);
++            CHECK(p->pBasicPlacement->fPriorityExistance==(e.flags&2));
++            if(p->pDetailedPlacement)CHECK(p->pDetailedPlacement->ubProfile==e.profile);
++            prev=p;
++        }
++        CHECK(!prev || !prev->next);
++    }
++    CHECK(CountNumberOfNodesWithSoldiers()==std::count_if(selected().begin(),selected().end(),
++        [](const Entry& e){return e.before.pSoldier!=nullptr;}));
++    for(int id:{0,1,57,int(FREDO),int(NO_PROFILE),255,256,257,313,65535}) {
++        Node* expected=nullptr;
++        for(auto& e:selected())if(e.profile==id){expected=e.node;break;}
++        CHECK(FindSoldierInitNodeWithProfileID(id)==expected);
++        if(id<=255)CHECK(FindSoldierInitListNodeByProfile(id)==expected);
++    }
++}
++void choose(bool value) {
++    primary=value;
++    if(primary)UseEditorOriginalList();else UseEditorAlternateList();
++    if(!selected().empty())tail=selected().back().node;
++    check();
++}
++void add(unsigned flags,int profile=57) {
++    BASIC_SOLDIERCREATE_STRUCT b{};
++    b.fPriorityExistance=flags&2;
++    b.usStartingGridNo=100+selected().size();
++    auto* p=AddBasicPlacementToSoldierInitList(&b);CHECK(p);
++    p->ubNodeID=300;p->ubSoldierID=500;
++    if(flags&1) {
++        p->pDetailedPlacement=new SOLDIERCREATE_STRUCT;
++        p->pDetailedPlacement->ubProfile=profile;
++    }
++    if(flags&4)p->pSoldier=&Menptr[20];
++    selected().push_back({p,*p,flags,(flags&1)?profile:-1,b.usStartingGridNo});
++    tail=p;check();
++}
++void removeAt(size_t pos) {
++    auto& list=selected();
++    auto* p=list.at(pos).node;
++    p->pSoldier=nullptr; // borrowed fixture, no tactical teardown
++    list.erase(list.begin()+pos);
++    RemoveSoldierNodeFromInitList(p);
++    tail=list.empty()?nullptr:list.back().node;
++    check();
++}
++void order() {
++    // Independent bucket oracle. The occupied suffix is formed back to
++    // front, starting with the old tail when it is occupied.
++    List buckets[5];
++    for(auto& e:selected())buckets[std::min(e.flags,4u)].push_back(e);
++    auto& list=selected();
++    if(!list.empty()) {
++        list.clear();
++        for(int i:{3,2,1,0,4}) {
++            auto& v=buckets[i];
++            if(i)std::reverse(v.begin(),v.end());
++            list.insert(list.end(),v.begin(),v.end());
++        }
++        tail=list.back().node;
++    }
++    SortSoldierInitList();check();
++}
++void clear() {while(!selected().empty())removeAt(selected().size()/2);}
++}
++
++int main() {
++    choose(true);order();add(7,FREDO);
++    choose(false);order();choose(false);order();
++    for(int i:{4,1,3,2,0,7,3,1,2,5,6})add(i);
++    order();order();choose(true);order();removeAt(0);
++    choose(false);choose(true);order();
++    for(int id:{0,1,57,int(FREDO),int(NO_PROFILE),255,57})add(3,id);
++    order();removeAt(0);add(1);order();choose(false);
++    removeAt(selected().size()-1);order();choose(true);order();clear();
++    choose(false);clear();
++    for(unsigned word=0;word<4096;++word) {
++        choose(word&1);
++        for(unsigned shift:{0,3,6,9})add((word>>shift)&7);
++        order();order();removeAt(word%4);add(word%8,1);order();clear();
++    }
++    std::puts("PASS: placement order, identity, profiles and list switches");
++}

@@ -1,6 +1,6 @@
 # Can I play Hades Core?
 
-**Linux x86-64 · Single-player · Source preview · December 27, 2026**
+**Linux x86-64 · Single-player · Source preview · December 29, 2026**
 
 Yes, if you build it from source. You’ll need Jagged Alliance 2, the v1.13
 data and X11 or XWayland. There’s no prebuilt game.
@@ -33,21 +33,20 @@ file missing or out of sync with its `.IPQ` companion. See the
 
 ## Source changes
 
-[Patch 402](CHANGELOG.md#patch-402) checks more records before loading. An error
-late in loading can still change the running game or its temporary files.
+[Patch 500](CHANGELOG.md#patch-500) moves more of the soldier placement and
+temporary file handling into Rust. An error late in loading can still change the running game or its temporary files.
 If a load fails, restart before continuing with a known good backup.
 
 ## What we tested
 
-The development build at patch 402 reached the main menu. The A9 and
+The development build at patch 500 reached the main menu. The A9 and
 mailbox tests loaded saves in both directions between fresh C++ and
 Rust-enabled games. See the [developer results](RUST-PORT.md#what-the-tests-established).
 
-The Alpha.6 build reached the main menu. We ran three save/load cycles in
+The Alpha.7 build reached the main menu on a second capture attempt.
+We ran three save/load cycles in
 both the C++ reference and the Rust-enabled build, then loaded each build’s
 save in a fresh instance of the other. The observed game states matched.
-Five of 301 optimized SAVE tests failed with Clang 23. See the
-[test results](RUST-PORT.md#what-the-tests-established) for the diagnostic rerun.
 We haven’t tested a full campaign or every mod. RISC-V development is paused.
 
 [What changed](CHANGELOG.md) · [Rust development](RUST-PORT.md) · [Report a crash](CRASH-REPORTING.md) · [December 16 test results](archive/STATUS-20261216.md)

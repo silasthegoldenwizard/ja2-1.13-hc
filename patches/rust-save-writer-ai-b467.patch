@@ -1,0 +1,251 @@
+diff --git a/Strategic/Strategic AI.cpp b/Strategic/Strategic AI.cpp
+--- a/Strategic/Strategic AI.cpp
++++ b/Strategic/Strategic AI.cpp
+@@ -34,6 +34,9 @@
+ 
+ #include "GameInitOptionsScreen.h"
+ #include "BufferMan.h"
++#ifdef P710_RUST_SAVE
++#include "ObjectWriteHost.h"
++#endif
+ 
+ #define SAI_VERSION		29
+ 
+@@ -3616,6 +3619,83 @@
+ 
+ BOOLEAN SaveStrategicAI( HWFILE hFile )
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(SAVED_ARMY_COMPOSITIONS == 60 && sizeof(ARMY_COMPOSITION) == 20);
++    static_assert(SAVED_PATROL_GROUPS == 50 && sizeof(PATROL_GROUP) == 20);
++    static_assert(SAVED_GARRISON_GROUPS == 256 && sizeof(GARRISON_GROUP) == 14);
++    static_assert(SAI_PADDING_BYTES == 93 && sizeof(giTotalRecruitsInTraining) == 4);
++    ARMY_COMPOSITION army = {};
++    PATROL_GROUP patrol = {};
++    GARRISON_GROUP garrison = {};
++    UINT32 written = 0;
++    auto action = [&](uint8_t op, uint32_t value, bool) -> uint32_t {
++        auto write = [&](const void* source, UINT32 bytes) {
++            FileWrite(hFile, source, bytes, &written);
++            return written;
++        };
++        switch (op) {
++        case 0:
++            switch (value) {
++            case 0: return write(gbPadding2, 3);
++            case 1: return write(&gfExtraElites, 1);
++            case 2: return write(&giGarrisonArraySize, 4);
++            case 3: return write(&giPatrolArraySize, 4);
++            case 4: return write(&giReinforcementPool, 4);
++            case 5: return write(&giForcePercentage, 4);
++            case 6: return write(&giArmyAlertness, 4);
++            case 7: return write(&giArmyAlertnessDecay, 4);
++            case 8: return write(&gfQueenAIAwake, 1);
++            case 9: return write(&giReinforcementPoints, 4);
++            case 10: return write(&giRequestPoints, 4);
++            case 11: return write(&gubNumAwareBattles, 1);
++            case 12: return write(&gubSAIVersion, 1);
++            case 13: return write(&gubQueenPriorityPhase, 1);
++            case 14: return write(&gfFirstBattleMeanwhileScenePending, 1);
++            case 15: return write(&gfMassFortificationOrdered, 1);
++            case 16: return write(&gubMinEnemyGroupSize, 1);
++            case 17: return write(&gubHoursGracePeriod, 1);
++            case 18: return write(&gusPlayerBattleVictories, 2);
++            case 19: return write(&gfUseAlternateQueenPosition, 1);
++            case 20: return write(&giTotalRecruitsInTraining, sizeof( giTotalRecruitsInTraining ));
++            case 21: return write(gbPadding, SAI_PADDING_BYTES);
++            }
++            break;
++        case 1:
++            switch (value) {
++            case 0: return write(gArmyComp, NUM_ARMY_COMPOSITIONS * sizeof(army));
++            case 1: return write(gPatrolGroup, giPatrolArraySize * sizeof(patrol));
++            case 2: return write(gGarrisonGroup, giGarrisonArraySize * sizeof(garrison));
++            }
++            break;
++        case 2:
++            switch (value) {
++            case 0: return NUM_ARMY_COMPOSITIONS;
++            case 1: return giPatrolArraySize;
++            case 2: return giGarrisonArraySize;
++            }
++            break;
++        case 3:
++            switch (value) {
++            case 0: return write(&army, sizeof(army));
++            case 1: return write(&patrol, sizeof(patrol));
++            case 2: return write(&garrison, sizeof(garrison));
++            }
++            break;
++        case 4: giGarrisonArraySize = value; break;
++        case 5:
++            if (value == 1) return write(gubPatrolReinforcementsDenied, giPatrolArraySize);
++            if (value == 2) return write(gubGarrisonReinforcementsDenied, giGarrisonArraySize);
++            break;
++        case 6:
++#ifdef JA2BETAVERSION
++            ValidatePlayersAreInOneGroupOnly();
++#endif
++            break;
++        }
++        return 0;
++    };
++    return RunHostedWrite(action, ja2_save_strategic_ai_write);
++#else
+ 	GARRISON_GROUP gTempGarrisonGroup;
+ 	PATROL_GROUP gTempPatrolGroup;
+ 	ARMY_COMPOSITION gTempArmyComp;
+@@ -3758,6 +3838,7 @@
+ 	#endif
+ 
+ 	return TRUE;
++#endif
+ }
+ 
+ BOOLEAN LoadStrategicAI(CHAR8** ppBuffer)
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -393,6 +393,7 @@
+                           "${P710_ENGINE_ROOT}/Strategic/Queen Command.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Quests.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Creature Spreading.cpp"
++                          "${P710_ENGINE_ROOT}/Strategic/Strategic AI.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Strategic Mines LUA.cpp"
+                           "${P710_ENGINE_ROOT}/TacticalAI/NPC.cpp"
+                           "${P710_ENGINE_ROOT}/TileEngine/SmokeEffects.cpp"
+@@ -1025,6 +1026,16 @@
+   add_test(NAME save.general_span_dispatch COMMAND p710_native_general_save_tests --general-span-dispatch)
+   add_test(NAME save.general_dispatch COMMAND p710_native_general_save_tests --general-dispatch)
+ endif()
++
++add_executable(p710_native_strategic_ai_write_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_strategic_ai_write_tests.cpp")
++target_link_libraries(p710_native_strategic_ai_write_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++target_link_options(p710_native_strategic_ai_write_tests PRIVATE "LINKER:--wrap=_Z9FileWritejPKvjPj")
++if(P710_RUST_SAVE)
++  target_compile_definitions(p710_native_strategic_ai_write_tests PRIVATE P710_RUST_SAVE)
++endif()
++add_test(NAME save.strategic_ai_write_matrix COMMAND p710_native_strategic_ai_write_tests)
+ 
+ add_executable(p710_native_turn_write_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_turn_write_tests.cpp")
+diff --git a/tests/native-core/native_strategic_ai_write_tests.cpp b/tests/native-core/native_strategic_ai_write_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_strategic_ai_write_tests.cpp
+@@ -0,0 +1,113 @@
++#include "Strategic AI.h"
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <vector>
++
++extern INT8 gbPadding2[3], gbPadding[93];
++extern BOOLEAN gfExtraElites, gfQueenAIAwake, gfMassFortificationOrdered;
++extern INT32 giGarrisonArraySize, giPatrolArraySize, giForcePercentage, giArmyAlertness;
++extern INT32 giArmyAlertnessDecay, giReinforcementPoints, giRequestPoints;
++extern UINT8 gubNumAwareBattles, gubQueenPriorityPhase, gubMinEnemyGroupSize, gubHoursGracePeriod;
++extern UINT16 gusPlayerBattleVictories;
++extern ARMY_COMPOSITION gArmyComp[60];
++extern PATROL_GROUP* gPatrolGroup;
++extern GARRISON_GROUP* gGarrisonGroup;
++extern UINT8 *gubPatrolReinforcementsDenied, *gubGarrisonReinforcementsDenied;
++namespace {
++PATROL_GROUP patrol[50];
++GARRISON_GROUP garrison[256];
++UINT8 pd[50], gd[256];
++struct Piece { const void* src; unsigned n; };
++Piece header[] = {
++    {gbPadding2,3}, {&gfExtraElites,1}, {&giGarrisonArraySize,4}, {&giPatrolArraySize,4},
++    {&giReinforcementPool,4}, {&giForcePercentage,4}, {&giArmyAlertness,4}, {&giArmyAlertnessDecay,4},
++    {&gfQueenAIAwake,1}, {&giReinforcementPoints,4}, {&giRequestPoints,4}, {&gubNumAwareBattles,1},
++    {&gubSAIVersion,1}, {&gubQueenPriorityPhase,1}, {&gfFirstBattleMeanwhileScenePending,1},
++    {&gfMassFortificationOrdered,1}, {&gubMinEnemyGroupSize,1}, {&gubHoursGracePeriod,1},
++    {&gusPlayerBattleVictories,2}, {&gfUseAlternateQueenPosition,1}, {&giTotalRecruitsInTraining,4}, {gbPadding,93}
++};
++std::vector<Piece> expected;
++unsigned cases, step, fault, status, mode, scenario, clamp;
++struct Failure {unsigned at;};
++void check(bool ok) {
++    if (!ok) {
++        std::fprintf(stderr,"AI case %u step %u scenario %u fault %u mode %u\n",cases,step,scenario,fault,mode);
++        std::abort();
++    }
++}
++void run(unsigned kind, unsigned at=0, unsigned rc=1, unsigned how=0) {
++    ++cases; step=0; scenario=kind; fault=at; status=rc; mode=how;
++    const unsigned counts[][3]={{0,0,0},{60,50,256},{59,49,255},{59,49,300},{58,48,254},{1,2,3}};
++    const auto a=counts[kind][0], p=counts[kind][1], g=counts[kind][2];
++    expected.assign(header,header+22);
++    NUM_ARMY_COMPOSITIONS=a; giPatrolArraySize=p; giGarrisonArraySize=g;
++    gPatrolGroup=patrol; gGarrisonGroup=garrison;
++    gubPatrolReinforcementsDenied=pd; gubGarrisonReinforcementsDenied=gd;
++    std::memset(gArmyComp,0xab,sizeof gArmyComp); std::memset(patrol,0xcd,sizeof patrol);
++    std::memset(garrison,0xef,sizeof garrison);
++    std::memset(pd,0x68,sizeof pd); std::memset(gd,0x79,sizeof gd);
++    std::memset(gbPadding2,0x81,3); std::memset(gbPadding,0x82,93);
++    giTotalRecruitsInTraining=INT32_MIN; gfExtraElites=255;
++    auto block=[](const void* src,unsigned count,unsigned limit,unsigned size) {
++        expected.push_back({src,count*size});
++        expected.insert(expected.end(),limit-count-(scenario==4),{nullptr,size});
++    };
++    block(gArmyComp,a,60,20); block(patrol,p,50,20);
++    clamp=expected.size()+1;
++    block(garrison,g>256?256:g,256,14);
++    expected.push_back({pd,kind==4?7:p});
++    expected.push_back({gd,kind==4?9:g>256?256:g});
++    try {
++        auto result=SaveStrategicAI(29);
++        check(mode!=4 && result==(mode==0));
++    } catch (Failure e) { check(mode==4 && e.at==fault); }
++    check(step==(mode?at:expected.size()));
++    if (kind==3) check(giGarrisonArraySize==(step>=clamp?256:300));
++}
++}
++extern "C" BOOLEAN __wrap__Z9FileWritejPKvjPj(HWFILE file,const void* ptr,UINT32 n,UINT32* out) {
++    check(file==29 && ptr && out && ++step<=expected.size());
++    const auto e=expected[step-1];
++    check(n==e.n);
++    if (e.src) check(ptr==e.src);
++    else {
++        const unsigned char zero[20]={};
++        check(n<=20 && !std::memcmp(ptr,zero,n));
++    }
++    if (scenario==3) check(giGarrisonArraySize==(step>=clamp?256:300));
++    *out=n;
++    if (scenario==4) {
++        switch(step) {
++        case 1: giTotalRecruitsInTraining=77; break;
++        case 21: check(giTotalRecruitsInTraining==77); gArmyComp[0].bPriority=5; break;
++        case 23: check(gArmyComp[0].bPriority==5); NUM_ARMY_COMPOSITIONS=59; *out=1180; break;
++        case 24: NUM_ARMY_COMPOSITIONS=2; break;
++        case 25: giPatrolArraySize=49; *out=980; break;
++        case 26: giPatrolArraySize=7; break;
++        case 27: giGarrisonArraySize=255; *out=3570; break;
++        case 28: giGarrisonArraySize=9; break;
++        case 29: giPatrolArraySize=8; *out=8; break;
++        case 30: giGarrisonArraySize=10; *out=10; break;
++        }
++    }
++    if (step==fault) {
++        if (mode==1) --*out;
++        if (mode==2) ++*out;
++        if (mode==3) *out=0;
++    }
++    if (step==fault && mode==4) throw Failure{step};
++    return step==fault?status:TRUE;
++}
++int main() {
++    static_assert(sizeof(ARMY_COMPOSITION)==20 && sizeof(PATROL_GROUP)==20 && sizeof(GARRISON_GROUP)==14);
++    for (unsigned kind=0;kind<6;++kind) run(kind);
++    for (unsigned kind:{2,3})
++        for (unsigned at=1;at<=(kind==2?30u:29u);++at)
++            for (unsigned rc:{0,1,2,255})
++                for (unsigned how=0;how<=4;++how) {
++                    run(kind,at,rc,how);
++                    run(1);
++                }
++    std::printf("PASS: %u strategic AI writes, live counts and clamp\n",cases);
++}

@@ -1,6 +1,70 @@
 #pragma once
+#include <atomic>
 #include <cstdint>
 namespace object_read_calls {
+// Observe the existing synchronous callback. Never issue an extra host action.
+class ShellTrace {
+public:
+    enum Kind { Physics, Leave, Cursor, Shell };
+    inline static std::atomic<unsigned long long> visits[3]{}, slots{}, lists{}, items{};
+
+    ShellTrace(Ja2ObjectReadHost original, Kind kind) noexcept
+        : original_(original), kind_(kind), expected_(kind == Cursor ? 1 : 0) {}
+
+    Ja2ObjectReadHost host() noexcept {
+        if (!original_.context || !original_.event) return original_;
+        return {this, event};
+    }
+
+    bool valid(uint32_t result) const noexcept {
+        if (result != 1 || bad_) return false;
+        if (kind_ == Shell) return identified_;
+        return (kind_ != Physics || counted_) && seen_ == expected_;
+    }
+
+private:
+    inline static thread_local ShellTrace* consumer_ = nullptr;
+    Ja2ObjectReadHost original_;
+    Kind kind_;
+    uint64_t expected_, seen_ = 0;
+    bool bad_ = false, identified_ = false, counted_ = false;
+
+    static Ja2ObjectReadReply event(void* p, uint8_t op, uint32_t arg) noexcept {
+        auto& self = *static_cast<ShellTrace*>(p);
+        const bool child = (self.kind_ == Physics && op == 5) ||
+                           (self.kind_ == Leave && op == 3) ||
+                           (self.kind_ == Cursor && op == 1);
+        auto* previous = consumer_;
+        const auto before = self.seen_;
+        if (child) consumer_ = &self;
+        auto reply = self.original_.event(self.original_.context, op, arg);
+        consumer_ = previous;
+        if (child && self.seen_ != before + 1) self.bad_ = true;
+        if (reply.status) {
+            self.bad_ = true;
+        } else if (self.kind_ == Shell && op == 0) {
+            if (self.identified_ || !previous || reply.value != previous->kind_) {
+                self.bad_ = true;
+            } else {
+                ++visits[reply.value];
+                ++previous->seen_;
+                self.identified_ = true;
+            }
+        } else if (self.kind_ == Physics && op == 2) {
+            if (self.counted_ || reply.value > 50) self.bad_ = true;
+            self.counted_ = true;
+            self.expected_ = reply.value;
+            slots += reply.value;
+        } else if (self.kind_ == Leave && op == 1) {
+            if (!reply.value || reply.value > 1000) self.bad_ = true;
+            ++lists;
+            items += reply.value;
+            self.expected_ += reply.value;
+        }
+        return reply;
+    }
+};
+
 class Trace {
  Ja2ObjectReadHost original_; uint8_t kind_,next_; uint32_t count_=0,index_=0,result_=2,max_=0,fields_=0,item_=0;
  bool bad_=false,done_=false;

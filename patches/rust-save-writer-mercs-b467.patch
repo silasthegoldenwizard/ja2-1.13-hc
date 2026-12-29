@@ -1,0 +1,364 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -2798,6 +2798,52 @@
+ 
+ BOOLEAN MERCPROFILESTRUCT::Save(HWFILE hFile)
+ {
++#ifdef P710_RUST_SAVE
++    UINT32 written;
++    auto put = [&](const void* data, UINT32 bytes) {
++        return FileWrite(hFile, data, bytes, &written) != FALSE;
++    };
++    int size = 0, item = 0, status = 0, number = 0;
++    auto action = [&](uint8_t op, uint32_t slot, bool) -> uint32_t {
++        switch (op) {
++        case 0:
++            uiProfileChecksum = GetChecksum();
++            return put(this, SIZEOF_MERCPROFILESTRUCT_POD);
++        case 1:
++            size = static_cast<int>(inv.size());
++            return static_cast<uint32_t>(size);
++        case 2: return put(&size, sizeof(size));
++        case 3:
++            item = inv[slot];
++            status = bInvStatus[slot];
++            number = bInvNumber[slot];
++            return 1;
++        case 4: return put(&item, sizeof(item));
++        case 5: return put(&status, sizeof(status));
++        case 6: return put(&number, sizeof(number));
++        case 7: return put(&this->records, sizeof(STRUCT_Records));
++        case 8: return put(&this->usBackground, sizeof(UINT16));
++        case 9: return put(&this->ubSnitchExposedCooldown, sizeof(ubSnitchExposedCooldown));
++        case 10: return put(&this->usDynamicOpinionFlagmask, sizeof(usDynamicOpinionFlagmask));
++        case 11: return put(&this->sDynamicOpinionLongTerm, sizeof(sDynamicOpinionLongTerm));
++        case 12: return put(&this->usVoiceIndex, sizeof(UINT32));
++        case 13: return put(&this->Type, sizeof(UINT32));
++        case 14: return put(&this->bGrowthModifierLife, sizeof(INT8));
++        case 15: return put(&this->bGrowthModifierStrength, sizeof(INT8));
++        case 16: return put(&this->bGrowthModifierAgility, sizeof(INT8));
++        case 17: return put(&this->bGrowthModifierDexterity, sizeof(INT8));
++        case 18: return put(&this->bGrowthModifierWisdom, sizeof(INT8));
++        case 19: return put(&this->bGrowthModifierMarksmanship, sizeof(INT8));
++        case 20: return put(&this->bGrowthModifierExplosive, sizeof(INT8));
++        case 21: return put(&this->bGrowthModifierLeadership, sizeof(INT8));
++        case 22: return put(&this->bGrowthModifierMedical, sizeof(INT8));
++        case 23: return put(&this->bGrowthModifierMechanical, sizeof(INT8));
++        case 24: return put(&this->bGrowthModifierExpLevel, sizeof(INT8));
++        default: return 0;
++        }
++    };
++    return RunHostedWrite(action, ja2_save_merc_profile_write);
++#else
+ 	//for now the MERCPROFILESTRUCT remains unchanged
+ 	//it does not have any data types that need their own saving function
+ 	//if that ever changes this will make updating saves easier
+@@ -2919,10 +2965,34 @@
+ 	}
+ 	
+ 	return TRUE;
++#endif
+ }
+ 
+ BOOLEAN SOLDIERTYPE::Save(HWFILE hFile)
+ {
++#ifdef P710_RUST_SAVE
++    UINT32 written;
++    auto put = [&](const void* data, UINT32 bytes) {
++        return FileWrite(hFile, data, bytes, &written) != FALSE;
++    };
++    auto action = [&](uint8_t op, uint32_t, bool) -> uint32_t {
++        switch (op) {
++        case 0:
++            uiMercChecksum = GetChecksum();
++            return put(this, SIZEOF_SOLDIERTYPE_POD);
++        case 1: return inv.Save(hFile, FALSE) != FALSE;
++        case 2: return put(&this->aiData, sizeof(STRUCT_AIData));
++        case 3: return put(&this->flags, sizeof(STRUCT_Flags));
++        case 4: return put(&this->timeChanges, sizeof(STRUCT_TimeChanges));
++        case 5: return put(&this->timeCounters, sizeof(STRUCT_TimeCounters));
++        case 6: return put(&this->newdrugs, sizeof(DRUGS));
++        case 7: return put(&this->stats, sizeof(STRUCT_Statistics));
++        case 8: return put(&this->pathing, sizeof(STRUCT_Pathing));
++        default: return 0;
++        }
++    };
++    return RunHostedWrite(action, ja2_save_soldier_write);
++#else
+ 	UINT32 uiNumBytesWritten;
+ 	// calculate checksum for soldier
+ 	this->uiMercChecksum = this->GetChecksum();
+@@ -2969,6 +3039,7 @@
+ 		return(FALSE);
+ 	}
+ 	return TRUE;
++#endif
+ }
+ 
+ /*CHRISL: This function is designed to allow reading the save game file one field at a time.  We currently save structures by saving a block of memory, 
+@@ -9780,6 +9851,13 @@
+ 
+ BOOLEAN SaveMercProfiles( HWFILE hFile )
+ {
++#ifdef P710_RUST_SAVE
++    auto action = [&](uint8_t op, uint32_t slot, bool) -> uint32_t {
++        if (op == 0) return NUM_PROFILES;
++        return op == 1 && slot < NUM_PROFILES && gMercProfiles[slot].Save(hFile);
++    };
++    return RunHostedWrite(action, ja2_save_merc_profiles_write);
++#else
+ 	UINT16	cnt;
+ 	//Loop through all the profiles to save
+ 	for( cnt=0; cnt< NUM_PROFILES; cnt++)
+@@ -9791,6 +9869,7 @@
+ 	}
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ 
+@@ -9899,6 +9978,29 @@
+ 
+ BOOLEAN SaveSoldierStructure( HWFILE hFile )
+ {
++#ifdef P710_RUST_SAVE
++    UINT32 written = 0;
++    auto put = [&](const void* data, UINT32 bytes) {
++        FileWrite(hFile, data, bytes, &written);
++        return written == bytes;
++    };
++    UINT8 one = 1, zero = 0;
++    auto action = [&](uint8_t op, uint32_t value, bool) -> uint32_t {
++        if (op == 0) return TOTAL_SOLDIERS;
++        if (value >= TOTAL_SOLDIERS) return 0;
++        switch (op) {
++        case 1: return Menptr[value].bActive != 0;
++        case 2:
++        case 6: return put(value ? &one : &zero, 1);
++        case 3: return Menptr[value].Save(hFile) != FALSE;
++        case 4: return SaveMercPathFromSoldierStruct(hFile, value) != FALSE;
++        case 5: return Menptr[value].pKeyRing != nullptr;
++        case 7: return put(Menptr[value].pKeyRing, NUM_KEYS * sizeof(KEY_ON_RING));
++        default: return 0;
++        }
++    };
++    return RunHostedWrite(action, ja2_save_soldiers_write);
++#else
+ 	UINT16	cnt;
+ 	UINT32	uiNumBytesWritten=0;
+ 	UINT8		ubOne = 1;
+@@ -9972,6 +10074,7 @@
+ 	}
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ 
+@@ -11336,6 +11439,24 @@
+ 
+ BOOLEAN SaveMercPathFromSoldierStruct( HWFILE hFile, UINT16 ubID )
+ {
++#ifdef P710_RUST_SAVE
++    UINT32 written = 0;
++    auto put = [&](const void* data, UINT32 bytes) {
++        FileWrite(hFile, data, bytes, &written);
++        return written == bytes;
++    };
++    PathStPtr node = nullptr;
++    auto action = [&](uint8_t op, uint32_t count, bool) -> uint32_t {
++        switch (op) {
++        case 0: node = Menptr[ubID].pMercPath; return node != nullptr;
++        case 1: node = node->pNext; return node != nullptr;
++        case 2: return put(&count, sizeof(count));
++        case 3: return put(node, sizeof(PathSt));
++        default: return 0;
++        }
++    };
++    return RunHostedWrite(action, ja2_save_merc_path_write);
++#else
+ 	UINT32	uiNumOfNodes=0;
+ 	PathStPtr	pTempPath = Menptr[ ubID ].pMercPath;
+ 	UINT32	uiNumBytesWritten=0;
+@@ -11371,6 +11492,7 @@
+ 	}
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1767,6 +1767,7 @@
+ add_test(NAME save.input_tactical_entry COMMAND p710_native_save_input_tests --tactical-entry)
+ add_test(NAME save.input_clock_short COMMAND p710_native_save_input_tests --clock-short)
+ add_test(NAME save.input_clock_entry COMMAND p710_native_save_input_tests --clock-entry)
++add_test(NAME save.merc_writers COMMAND p710_native_save_input_tests --merc-writers)
+ add_test(NAME save.input_slot COMMAND p710_native_save_input_tests --invalid-slot)
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_save_input_tests p710_rust_save_header)
+diff --git a/tests/native-core/native_save_input_tests.cpp b/tests/native-core/native_save_input_tests.cpp
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -34,6 +34,141 @@
+ #include <cstring>
+ 
+ #include "screenids.h"
++#include "Soldier Profile.h"
++#include "Keys.h"
++BOOLEAN SaveMercProfiles(HWFILE);
++BOOLEAN SaveSoldierStructure(HWFILE);
++BOOLEAN SaveMercPathFromSoldierStruct(HWFILE, UINT16);
++namespace merc_test {
++constexpr HWFILE file = 98765;
++static PathSt nodes[4];
++static KEY_ON_RING keys[2][NUM_KEYS];
++static unsigned mode, step, cut, fault;
++static bool enabled;
++static void expect(bool ok) {
++    if (!ok) {
++        std::fprintf(stderr, "merc test: mode=%u step=%u cut=%u fault=%u\n", mode, step, cut, fault);
++        std::abort();
++    }
++}
++static BOOLEAN write(HWFILE handle, const void* src, UINT32 bytes, UINT32* written) {
++    expect(handle == file && src && written);
++    auto field = [&](const void* addr, size_t n) { expect(src == addr && bytes == n); };
++    auto scalar = [&](int expected) {
++        int value;
++        expect(bytes == sizeof(value));
++        std::memcpy(&value, src, bytes);
++        expect(value == expected);
++    };
++    bool length = false;
++    unsigned i = step++;
++    if (mode == 0) {
++        auto& m = gMercProfiles[i < 26 ? 0 : 1 + (i - 26) / 20];
++        unsigned pos = i < 26 ? i : (i - 26) % 20;
++        if (!pos) {
++            field(&m, SIZEOF_MERCPROFILESTRUCT_POD);
++            expect(m.uiProfileChecksum == m.GetChecksum());
++            if (!i) {
++                m.inv = {21, 22}; m.bInvStatus = {31, 32}; m.bInvNumber = {41, 42};
++            }
++        } else if (pos == 1) scalar(i == 1 ? 2 : 0);
++        else if (i < 8) {
++            const int triple[] = {21,31,41,23,32,42};
++            scalar(triple[i - 2]);
++            if (i == 2) { m.bInvStatus[0]++; m.bInvNumber[0]++; m.inv[1]++; }
++        } else {
++            switch (i < 26 ? i - 8 : pos - 2) {
++            case 0: field(&m.records, sizeof(STRUCT_Records)); break;
++            case 1: field(&m.usBackground, 2); break;
++            case 2: field(&m.ubSnitchExposedCooldown, sizeof(m.ubSnitchExposedCooldown)); break;
++            case 3: field(&m.usDynamicOpinionFlagmask, sizeof(m.usDynamicOpinionFlagmask)); break;
++            case 4: field(&m.sDynamicOpinionLongTerm, sizeof(m.sDynamicOpinionLongTerm)); break;
++            case 5: field(&m.usVoiceIndex, 4); break;
++            case 6: field(&m.Type, 4); break;
++            default: {
++                const void* growth[] = {&m.bGrowthModifierLife, &m.bGrowthModifierStrength,
++                    &m.bGrowthModifierAgility, &m.bGrowthModifierDexterity, &m.bGrowthModifierWisdom,
++                    &m.bGrowthModifierMarksmanship, &m.bGrowthModifierExplosive, &m.bGrowthModifierLeadership,
++                    &m.bGrowthModifierMedical, &m.bGrowthModifierMechanical, &m.bGrowthModifierExpLevel};
++                field(growth[(i < 26 ? i - 8 : pos - 2) - 7], 1);
++            }
++            }
++        }
++    } else if (mode == 1 && (i <= 256 || i >= 269)) {
++        length = true;
++        expect(bytes == 1 && *static_cast<const UINT8*>(src) == (i == 256));
++        if (i == 255) Menptr[256].bActive = TRUE;
++    } else if (mode == 1 && i < 266) {
++        auto& m = Menptr[256];
++        switch (i) {
++        case 257: field(&m, SIZEOF_SOLDIERTYPE_POD); expect(m.uiMercChecksum == m.GetChecksum()); break;
++        case 258: scalar(0); break;
++        case 259: field(&m.aiData, sizeof(m.aiData)); break;
++        case 260: field(&m.flags, sizeof(m.flags)); break;
++        case 261: field(&m.timeChanges, sizeof(m.timeChanges)); break;
++        case 262: field(&m.timeCounters, sizeof(m.timeCounters)); break;
++        case 263: field(&m.newdrugs, sizeof(m.newdrugs)); break;
++        case 264: field(&m.stats, sizeof(m.stats)); break;
++        case 265: field(&m.pathing, sizeof(m.pathing)); break;
++        }
++    } else if (mode == 1) {
++        length = true;
++        if (i == 266) { scalar(0); Menptr[256].pKeyRing = keys[0]; }
++        if (i == 267) {
++            expect(bytes == 1 && *static_cast<const UINT8*>(src) == 1);
++            Menptr[256].pKeyRing = keys[1];
++        }
++        if (i == 268) field(keys[1], sizeof(keys[1]));
++    } else {
++        length = true;
++        if (!i) { scalar(1); Menptr[256].pMercPath = nodes + 1; }
++        else if (i == 1) { field(nodes + 1, sizeof(PathSt)); nodes[1].pNext = nodes + 3; }
++        else field(nodes + 3, sizeof(PathSt));
++    }
++    if (step == cut && fault == 2) throw step;
++    *written = bytes - (step == cut && fault == unsigned(length));
++    return step != cut || fault == unsigned(length);
++}
++static void run(unsigned stop, unsigned kind) {
++    auto& m = Menptr[256];
++    auto& p = gMercProfiles[0];
++    p.inv.clear(); p.bInvStatus.clear(); p.bInvNumber.clear();
++    m.bActive = FALSE; m.pKeyRing = nullptr; m.pMercPath = nodes;
++    nodes[1].pNext = nodes + 2;
++    step = 0; cut = stop; fault = kind;
++    bool threw = false, ok = false;
++    try {
++        ok = mode == 0 ? SaveMercProfiles(file) : mode == 1 ? SaveSoldierStructure(file)
++            : SaveMercPathFromSoldierStruct(file, 256);
++    } catch (unsigned at) { expect(at == stop); threw = true; }
++    const unsigned total = mode == 0 ? NUM_PROFILES * 20 + 6 : mode == 1 ? TOTAL_SOLDIERS + 12 : 3;
++    expect(threw == (stop && kind == 2));
++    expect(ok == (!stop || kind == 0));
++    expect(step == (ok ? total : stop));
++    m.pKeyRing = nullptr; m.pMercPath = nullptr;
++}
++static int matrix() {
++    enabled = true;
++    for (auto& p : gMercProfiles) { p.inv.clear(); p.bInvStatus.clear(); p.bInvNumber.clear(); }
++    Menptr[256].inv = Inventory(0);
++    for (mode = 0; mode < 3; ++mode) {
++        run(0, 0);
++        const unsigned total = step;
++        for (unsigned at = 1; at <= total; ++at) {
++            if (mode == 0 && at > 27 && at < total) continue;
++            if (mode == 1 && at > 1 && at < 256) continue;
++            if (mode == 1 && at > 270 && at < total) continue;
++            for (unsigned kind = 0; kind < 3; ++kind) {
++                run(at, kind);
++                run(0, 0);
++            }
++        }
++    }
++    std::puts("PASS: merc profiles, soldiers, paths, live data, failures, throws and followups");
++    return 0;
++}
++}
++
+ extern INT32 gbSelectedSaveLocation;
+ struct TAG_UI_EVENT;
+ extern INT8 gbWorldSectorZ;
+@@ -3523,6 +3658,7 @@
+ }
+ extern "C" BOOLEAN __real__Z9FileWritejPKvjPj(HWFILE, const void*, UINT32, UINT32*);
+ extern "C" BOOLEAN __wrap__Z9FileWritejPKvjPj(HWFILE file, const void* src, UINT32 size, UINT32* written) {
++    if (merc_test::enabled) return merc_test::write(file, src, size, written);
+     if (!sectorActive) return __real__Z9FileWritejPKvjPj(file, src, size, written);
+     entryCheck(file == 731 && size == sizeof(SAVED_GAME_HEADER) && written);
+     const auto& h = *static_cast<const SAVED_GAME_HEADER*>(src);
+@@ -4150,6 +4286,7 @@
+ void chainCallerStart(unsigned fault, bool current);
+ unsigned chainCallerCount();
+ int main(int argc, char** argv) {
++    if (argc == 2 && !std::strcmp(argv[1], "--merc-writers")) return merc_test::matrix();
+     if (argc == 2 && !std::strcmp(argv[1], "--save-pause")) return saveEntryMatrix(false, false, false, false, true, true);
+ #ifdef P710_RUST_SAVE
+     if (argc == 2 && !std::strcmp(argv[1], "--writer-tail-effects")) return saveEntryMatrix(true, false, false, false, true, false, true);

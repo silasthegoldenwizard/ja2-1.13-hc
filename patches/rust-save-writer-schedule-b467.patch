@@ -1,0 +1,228 @@
+diff --git a/Strategic/Scheduling.cpp b/Strategic/Scheduling.cpp
+--- a/Strategic/Scheduling.cpp
++++ b/Strategic/Scheduling.cpp
+@@ -2,7 +2,7 @@
+ 	#include "types.h"
+ 	#include "Scheduling.h"
+ #ifdef P710_RUST_SAVE
+-#include "ja2_save.h"
++#include "ObjectWriteHost.h"
+ #include <type_traits>
+ 
+ static_assert(std::is_same_v<decltype(&ja2_save_schedule_load), UINT32 (*)(UINT8, UINT8)>);
+@@ -718,6 +718,26 @@
+ 
+ BOOLEAN SaveSchedules(HWFILE hFile, FLOAT dMajorMapVersion, UINT8 ubMinorMapVersion)
+ {
++#ifdef P710_RUST_SAVE
++    SCHEDULENODE* current = nullptr;
++    auto action = [&](uint8_t op, uint32_t value, bool) -> uint32_t {
++        switch (op) {
++        case 0: current = gpScheduleList; break;
++        case 1: current = current->next; break;
++        case 2: {
++            UINT8 count = static_cast<UINT8>(value);
++            UINT32 written = 0;
++            FileWrite(hFile, &count, sizeof(count), &written);
++            return written;
++        }
++        case 3: return current->Save(hFile, dMajorMapVersion, ubMinorMapVersion);
++        default: return 0;
++        }
++        if (!current) return 0;
++        return (current->usFlags & SCHEDULE_FLAGS_TEMPORARY) ? 1 : 2;
++    };
++    return RunHostedWrite(action, ja2_save_schedule_write);
++#else
+ 	// Now, count the number of schedules in the list
+ 	INT32 iNum = 0;
+ 	SCHEDULENODE* curr = gpScheduleList;
+@@ -728,11 +748,7 @@
+ 			iNum++;
+ 		curr = curr->next;
+ 	}
+-#ifdef P710_RUST_SAVE
+-	UINT8 ubNum = ja2_save_schedule_count(iNum);
+-#else
+ 	UINT8 ubNum = (UINT8)((iNum >= 32) ? 32 : iNum);
+-#endif
+ 	UINT32 uiBytesWritten;
+ 	FileWrite(hFile, &ubNum, sizeof(ubNum), &uiBytesWritten);
+ 	if(uiBytesWritten != sizeof(ubNum))
+@@ -754,6 +770,7 @@
+ 		curr = curr->next;
+ 	}
+ 	return(TRUE);
++#endif
+ }
+ 
+ //Each schedule has upto four parts to it, so sort them chronologically.
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1030,6 +1030,16 @@
+   add_test(NAME save.general_span_dispatch COMMAND p710_native_general_save_tests --general-span-dispatch)
+   add_test(NAME save.general_dispatch COMMAND p710_native_general_save_tests --general-dispatch)
+ endif()
++
++add_executable(p710_native_schedule_write_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_schedule_write_tests.cpp")
++target_link_libraries(p710_native_schedule_write_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++target_link_options(p710_native_schedule_write_tests PRIVATE "LINKER:--wrap=_Z9FileWritejPKvjPj" "LINKER:--wrap=_Z9FileClosej")
++if(P710_RUST_SAVE)
++  target_compile_definitions(p710_native_schedule_write_tests PRIVATE P710_RUST_SAVE)
++endif()
++add_test(NAME save.schedule_write_matrix COMMAND p710_native_schedule_write_tests)
+ 
+ add_executable(p710_native_quotes_write_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_quotes_write_tests.cpp")
+@@ -1737,7 +1747,7 @@
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_schedule_save_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_schedule_save_tests PRIVATE P710_RUST_SAVE)
+-  foreach(symbol IN ITEMS load count order pair morning awake empty)
++  foreach(symbol IN ITEMS load write order pair morning awake empty)
+     target_link_options(p710_native_schedule_save_tests PRIVATE "LINKER:--wrap=ja2_save_schedule_${symbol}")
+   endforeach()
+   add_test(NAME save.schedule_dispatch COMMAND p710_native_schedule_save_tests --schedule-dispatch)
+diff --git a/tests/native-core/native_schedule_save_tests.cpp b/tests/native-core/native_schedule_save_tests.cpp
+--- a/tests/native-core/native_schedule_save_tests.cpp
++++ b/tests/native-core/native_schedule_save_tests.cpp
+@@ -326,7 +326,7 @@
+ 
+ extern "C" {
+ std::uint32_t __real_ja2_save_schedule_load(std::uint8_t, std::uint8_t);
+-std::uint8_t __real_ja2_save_schedule_count(std::uint32_t);
++std::uint32_t __real_ja2_save_schedule_write(Ja2ObjectWriteHost);
+ Ja2ScheduleOrder __real_ja2_save_schedule_order(Ja2ScheduleTimes);
+ Ja2SchedulePair __real_ja2_save_schedule_pair(Ja2ScheduleActions, std::uint8_t);
+ std::uint32_t __real_ja2_save_schedule_morning(Ja2ScheduleTimes);
+@@ -337,9 +337,18 @@
+     const auto value = __real_ja2_save_schedule_load(count, hosed);
+     return smFake(SmLoad) ? 0 : value;
+ }
+-std::uint8_t __wrap_ja2_save_schedule_count(std::uint32_t count) {
+-    const auto value = __real_ja2_save_schedule_count(count);
+-    return smFake(SmCount) ? 0 : value;
++std::uint32_t __wrap_ja2_save_schedule_write(Ja2ObjectWriteHost host) {
++    if (!smFake(SmCount)) return __real_ja2_save_schedule_write(host);
++    // Hide the permanent node only during counting. The real writer must
++    // emit zero and stop at this node on the second pass.
++    struct Probe { Ja2ObjectWriteHost host; bool first; } probe{host, true};
++    return __real_ja2_save_schedule_write({&probe, [](void* p, std::uint8_t op, std::uint32_t v,
++                                                     std::uint8_t map) noexcept {
++        auto& s = *static_cast<Probe*>(p);
++        auto r = s.host.event(s.host.context, op, v, map);
++        if (op == 0 && s.first) { s.first = false; r.value = 1; }
++        return r;
++    }});
+ }
+ Ja2ScheduleOrder __wrap_ja2_save_schedule_order(Ja2ScheduleTimes input) {
+     const auto value = __real_ja2_save_schedule_order(input);
+diff --git a/tests/native-core/native_schedule_write_tests.cpp b/tests/native-core/native_schedule_write_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_schedule_write_tests.cpp
+@@ -0,0 +1,101 @@
++#include "BufferMan.h"
++#include "Scheduling.h"
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++
++namespace {
++struct Failure {unsigned at;};
++unsigned cases,step,layout,fault,mode,status,limit,ids[40],length;
++bool vanilla;
++SCHEDULENODE* nodes;
++void check(bool ok) {
++    if (!ok) {
++        std::fprintf(stderr,"schedule case %u step %u layout %u fault %u mode %u\n",cases,step,layout,fault,mode);
++        std::abort();
++    }
++}
++void run(unsigned setting,FLOAT major,UINT8 minor,unsigned at=0,unsigned rc=1,unsigned how=0) {
++    ++cases; step=0; layout=setting; fault=at; status=rc; mode=how;
++    vanilla=major==VANILLA_MAJOR_MAP_VERSION && minor==VANILLA_MINOR_MAP_VERSION;
++    const unsigned sizes[]={0,0,1,31,32,33,48,3,3,3,0,2};
++    const unsigned count=sizes[setting];
++    limit=count>32?32:count;
++    length=limit;
++    for (unsigned i=0;i<100;i++) {
++        auto& row=nodes[i];
++        std::memset(static_cast<void*>(&row),0,sizeof(row));
++        row.next=i<2*count?nodes+i+1:nullptr;
++        row.usFlags=UINT16(2+(i%2?0:SCHEDULE_FLAGS_TEMPORARY));
++        row.ubScheduleID=UINT8(i+1);
++        row.ubSoldierID=SoldierID(7);
++        for (unsigned j=0;j<4;j++) {
++            row.usTime[j]=UINT16(500+i+j);
++            row.usData1[j]=100+i+j;
++            row.usData2[j]=200+i+j;
++            row.ubAction[j]=UINT8(3+j);
++        }
++    }
++    gpScheduleList=setting?nodes:nullptr;
++    for (unsigned i=0;i<limit;i++) ids[i]=2*i+1;
++    if (setting==7) {ids[0]=3;ids[1]=5;length=2;}
++    if (setting==8) {ids[1]=5;length=2;}
++    if (setting==9) length=0;
++    if (setting==11) ids[1]=2;
++    try {
++        auto result=SaveSchedules(29,major,minor);
++        check(mode!=4 && result==(mode==0));
++    } catch (Failure e) {check(mode==4 && e.at==fault);}
++    check(step==(mode?at:length+1));
++}
++}
++extern "C" void __wrap__Z9FileClosej(HWFILE) {check(false);}
++extern "C" BOOLEAN __wrap__Z9FileWritejPKvjPj(HWFILE f,const void* ptr,UINT32 n,UINT32* out) {
++    check(f==29 && ptr && out && ++step<=length+1);
++    if (step==1) check(n==1 && *static_cast<const UINT8*>(ptr)==limit);
++    else {
++        auto& row=nodes[ids[step-2]];
++        if (vanilla) {
++            _OLD_SCHEDULENODE old{};
++            old.ubScheduleID=row.ubScheduleID;old.ubSoldierID=7;old.usFlags=row.usFlags;
++            for (unsigned j=0;j<4;++j) {
++                old.usTime[j]=row.usTime[j];old.usData1[j]=row.usData1[j];
++                old.usData2[j]=row.usData2[j];old.ubAction[j]=row.ubAction[j];
++            }
++            check(n==sizeof old && !std::memcmp(ptr,&old,n));
++        } else check(ptr==&row && n==sizeof row);
++    }
++    *out=n;
++    if (step==fault) {
++        if (mode==1) --*out;
++        if (mode==2) ++*out;
++        if (mode==3) *out=0;
++    }
++    const auto rc=step==fault?status:1u;
++    if (step==1) {
++        if (layout==7) gpScheduleList=nodes+3;
++        if (layout==9) gpScheduleList=nullptr;
++        if (layout==10) gpScheduleList=nodes+1;
++    }
++    if (step==2 && layout==8) nodes[1].next=nodes+4;
++    if (step==2 && layout==11) nodes[2].usFlags=2;
++    if (step==fault && mode==4) throw Failure{step};
++    return rc;
++}
++int main() {
++    static SCHEDULENODE storage[100];
++    nodes=storage;
++    for (unsigned v=0;v<4;v++) {
++        FLOAT major=v&1?VANILLA_MAJOR_MAP_VERSION:MAJOR_MAP_VERSION;
++        UINT8 minor=v&2?VANILLA_MINOR_MAP_VERSION:MINOR_MAP_VERSION;
++        for (unsigned s=0;s<12;s++) run(s,major,minor);
++        if (v==1 || v==2) continue;
++        for (unsigned at=1;at<=33;++at)
++            for (unsigned rc:{0,1,2,255})
++                for (unsigned how=0;how<=4;++how) {
++                    run(5,major,minor,at,rc,how);run(2,major,minor);
++                }
++    }
++    gpScheduleList=nullptr;
++    std::printf("PASS: %u schedule writes, live links and versions\n",cases);
++}

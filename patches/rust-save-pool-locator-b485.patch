@@ -1,0 +1,362 @@
+diff --git a/Tactical/Handle Items.cpp b/Tactical/Handle Items.cpp
+--- a/Tactical/Handle Items.cpp
++++ b/Tactical/Handle Items.cpp
+@@ -4871,20 +4871,120 @@
+ }
+ 
+ 
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++#include "ObjectWriteHost.h"
++namespace {
++enum PoolLocatorAction : UINT8 {
++    PLCount = 0,
++    PLCapacity = 1,
++    PLSetCount = 2,
++    PLSelect = 3,
++    PLAllocated = 4,
++    PLSetAllocated = 5,
++    PLResultValue = 6,
++    PLSetColor = 7,
++    PLAddSlot = 8,
++    PLSetTimer = 9,
++    PLFreeSlot = 10,
++    PLSetPool = 11,
++    PLSetFrame = 12,
++    PLClock = 13,
++    PLSetTime = 14,
++    PLSetCallback = 15,
++    PLInputFlags = 16,
++    PLLockMask = 17,
++    PLSetFlags = 18,
++    PLHasPool = 19,
++    PLMatches = 20,
++    PLHasCallback = 21,
++    PLInvoke = 22,
++    PLDone = 23,
++    PLReset = 24,
++    PLFlags = 25,
++    PLLocked = 26,
++    PLLoadPool = 27,
++    PLLastTime = 28,
++    PLFrame = 29,
++    PLColor = 30,
++    PLRemoveSlot = 31,
++    PLRender = 32,
++    PLRecountSlots = 33,
++};
++
++// Each nested operation gets a separate cursor. Callbacks may reuse the slot.
++struct PoolLocatorHost {
++    ITEM_POOL* pool = nullptr;
++    ITEM_POOL_LOCATOR_HOOK callback = nullptr;
++    UINT8 flags = 0;
++    ITEM_POOL_LOCATOR* slot = nullptr;
++    INT32 result = 0;
++
++    UINT32 operator()(UINT8 action, UINT32 value, bool) {
++        switch (action) {
++            case PLCount: return guiNumFlashItemSlots;
++            case PLCapacity: return NUM_ITEM_FLASH_SLOTS;
++            case PLSetCount: guiNumFlashItemSlots = value; break;
++            case PLSelect: slot = &FlashItemSlots[value]; break;
++            case PLAllocated: return slot->fAllocated;
++            case PLSetAllocated: slot->fAllocated = static_cast<BOOLEAN>(value); break;
++            case PLResultValue: result = static_cast<INT32>(value); break;
++            case PLSetColor: pool->bFlashColor = static_cast<INT8>(value); break;
++            case PLAddSlot: return AddFlashItemSlot(pool, callback, 0);
++            case PLSetTimer: pool->uiTimerID = value; break;
++            case PLFreeSlot: return GetFreeFlashItemSlot();
++            case PLSetPool: slot->pItemPool = pool; break;
++            case PLSetFrame: slot->bRadioFrame = static_cast<INT8>(value); break;
++            case PLClock: return GetJA2Clock();
++            case PLSetTime: slot->uiLastFrameUpdate = value; break;
++            case PLSetCallback: slot->Callback = callback; break;
++            case PLInputFlags: return flags;
++            case PLLockMask: return ITEM_LOCATOR_LOCKED;
++            case PLSetFlags: slot->ubFlags = static_cast<UINT8>(value); break;
++            case PLHasPool: return pool != nullptr;
++            case PLMatches: return slot->pItemPool == pool;
++            case PLHasCallback: return slot->Callback != nullptr;
++            case PLInvoke: slot->Callback(); break;
++            case PLDone: return COUNTERDONE(CYCLERENDERITEMCOLOR);
++            case PLReset: RESETCOUNTER(CYCLERENDERITEMCOLOR); break;
++            case PLFlags: return slot->ubFlags;
++            case PLLocked: return gTacticalStatus.fLockItemLocators;
++            case PLLoadPool: pool = slot->pItemPool; break;
++            case PLLastTime: return slot->uiLastFrameUpdate;
++            case PLFrame: return slot->bRadioFrame;
++            case PLColor: return pool->bFlashColor;
++            case PLRemoveSlot: return RemoveFlashItemSlot(pool);
++            case PLRender: SetRenderFlags(RENDER_FLAG_FULL); break;
++            case PLRecountSlots: RecountFlashItemSlots(); break;
++        }
++        return 0;
++    }
++};
++}
++#endif
+ void SetItemPoolLocator( ITEM_POOL *pItemPool )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    PoolLocatorHost host{pItemPool};
++    RunHostedWrite(host, ja2_save_pool_locator_set);
++#else
+ 	pItemPool->bFlashColor = 59;
+ 
+ 	pItemPool->uiTimerID		= AddFlashItemSlot( pItemPool, NULL, 0 );
+ 
++#endif
+ }
+ 
+ void SetItemPoolLocatorWithCallback( ITEM_POOL *pItemPool, ITEM_POOL_LOCATOR_HOOK Callback )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    PoolLocatorHost host{pItemPool, Callback};
++    RunHostedWrite(host, ja2_save_pool_locator_callback);
++#else
+ 	pItemPool->bFlashColor = 59;
+ 
+ 	pItemPool->uiTimerID		= AddFlashItemSlot( pItemPool, Callback, 0 );
+ 
++#endif
+ }
+ 
+ 
+@@ -4908,6 +5008,11 @@
+ 
+ INT32 GetFreeFlashItemSlot(void)
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    PoolLocatorHost host{};
++    RunHostedWrite(host, ja2_save_pool_locator_free);
++    return host.result;
++#else
+ 	UINT32 uiCount;
+ 
+ 	for(uiCount=0; uiCount < guiNumFlashItemSlots; uiCount++)
+@@ -4920,11 +5025,16 @@
+ 		return((INT32)guiNumFlashItemSlots++);
+ 
+ 	return(-1);
++#endif
+ }
+ 
+ 
+ void RecountFlashItemSlots(void)
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    PoolLocatorHost host{};
++    RunHostedWrite(host, ja2_save_pool_locator_recount);
++#else
+ 	INT32 uiCount;
+ 
+ 	for(uiCount=guiNumFlashItemSlots-1; (uiCount >=0) ; uiCount--)
+@@ -4935,11 +5045,17 @@
+ 			break;
+ 		}
+ 	}
++#endif
+ }
+ 
+ 
+ INT32	AddFlashItemSlot( ITEM_POOL *pItemPool, ITEM_POOL_LOCATOR_HOOK Callback, UINT8 ubFlags )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    PoolLocatorHost host{pItemPool, Callback, ubFlags};
++    RunHostedWrite(host, ja2_save_pool_locator_add);
++    return host.result;
++#else
+ 	INT32			iFlashItemIndex;
+ 
+ 	if( ( iFlashItemIndex = GetFreeFlashItemSlot() )==(-1) )
+@@ -4958,11 +5074,17 @@
+ 
+ 
+ 	return( iFlashItemIndex );
++#endif
+ }
+ 
+ 
+ BOOLEAN RemoveFlashItemSlot( ITEM_POOL *pItemPool )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    PoolLocatorHost host{pItemPool};
++    RunHostedWrite(host, ja2_save_pool_locator_remove);
++    return host.result;
++#else
+ 	UINT32 uiCount;
+ 
+ 	CHECKF( pItemPool != NULL );
+@@ -4987,11 +5109,16 @@
+ 	}
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ 
+ void HandleFlashingItems( )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    PoolLocatorHost host{};
++    RunHostedWrite(host, ja2_save_pool_locator_handle);
++#else
+ 	UINT32 cnt;
+ 	ITEM_POOL		*pItemPool;
+ 	//LEVELNODE		*pObject;
+@@ -5094,6 +5221,7 @@
+ 
+ 		RecountFlashItemSlots( );
+ 	}
++#endif
+ }
+ 
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1593,6 +1593,12 @@
+   target_link_options(p710_native_map_revealed_tests PRIVATE "LINKER:--wrap=${symbol}")
+ endforeach()
+ add_test(NAME save.map_revealed_matrix COMMAND p710_native_map_revealed_tests)
++add_executable(p710_native_pool_locator_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_pool_locator_tests.cpp")
++target_link_libraries(p710_native_pool_locator_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++add_test(NAME save.pool_locator_matrix COMMAND p710_native_pool_locator_tests)
++
+ add_executable(p710_native_pool_visibility_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_pool_visibility_tests.cpp")
+ target_link_libraries(p710_native_pool_visibility_tests PRIVATE
+diff --git a/tests/native-core/native_pool_locator_tests.cpp b/tests/native-core/native_pool_locator_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_pool_locator_tests.cpp
+@@ -0,0 +1,127 @@
++#include "GameSettings.h"
++#include "Items.h"
++#include "Overhead.h"
++#include "World Items.h"
++#include "Handle Items.h"
++#include "Timer Control.h"
++#include "renderworld.h"
++#include <cstdio>
++#include <cstdlib>
++
++extern UINT32 guiNumFlashItemSlots;
++extern ITEM_POOL_LOCATOR FlashItemSlots[];
++INT32 GetFreeFlashItemSlot();
++void RecountFlashItemSlots();
++INT32 AddFlashItemSlot(ITEM_POOL*, ITEM_POOL_LOCATOR_HOOK, UINT8);
++BOOLEAN RemoveFlashItemSlot(ITEM_POOL*);
++
++#define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "pool locator line %d\n", __LINE__); std::abort(); } } while (0)
++namespace {
++ITEM_POOL a{}, b{}, c{};
++auto& count = guiNumFlashItemSlots;
++auto& slots = FlashItemSlots;
++auto& counter = giTimerCounters[CYCLERENDERITEMCOLOR];
++int visits;
++
++void seed() {
++    count = 0;
++    for (int i = 0; i < 50; ++i) slots[i] = {};
++    a = b = c = {};
++    visits = 0;
++    gTacticalStatus.fLockItemLocators = FALSE;
++    guiBaseJA2Clock = 100;
++    counter = 0;
++    giTimerIntervals[CYCLERENDERITEMCOLOR] = 17;
++    ClearRenderFlags(~0u);
++    SetRenderFlags(RENDER_FLAG_MARKED);
++}
++
++void reuse() {
++    CHECK(!slots[0].fAllocated && !a.bFlashColor && count == 1 && counter == 17);
++    CHECK(GetRenderFlags() == RENDER_FLAG_MARKED);
++    ++visits;
++    SetItemPoolLocator(&b);
++    SetItemPoolLocator(&c);
++    CHECK(count == 2 && b.uiTimerID == 0 && c.uiTimerID == 1);
++}
++
++void failOnce() {
++    CHECK(!slots[0].fAllocated);
++    ++visits;
++    if (visits == 1) throw 491;
++}
++}
++
++int main() {
++    seed();
++    CHECK(!RemoveFlashItemSlot(nullptr) && RemoveFlashItemSlot(&a));
++    RecountFlashItemSlots();
++    CHECK(count == 0 && GetFreeFlashItemSlot() == 0 && count == 1);
++    CHECK(GetFreeFlashItemSlot() == 0 && count == 1);
++    for (int i = 0; i < 50; ++i) CHECK(AddFlashItemSlot(&a, nullptr, 0x81) == i);
++    CHECK(count == 50 && GetFreeFlashItemSlot() == -1);
++    SetItemPoolLocatorWithCallback(&b, reuse);
++    CHECK(b.uiTimerID == ~0u && b.bFlashColor == 59 && count == 50);
++    for (int i = 0; i < 50; ++i)
++        CHECK(slots[i].pItemPool == &a && !slots[i].Callback && slots[i].ubFlags == 0x83);
++    CHECK(RemoveFlashItemSlot(&a) && !slots[0].fAllocated && slots[1].fAllocated);
++    slots[25].fAllocated = slots[49].fAllocated = FALSE;
++    CHECK(AddFlashItemSlot(&b, nullptr, 0) == 0 && count == 50);
++    CHECK(GetFreeFlashItemSlot() == 25);
++    RecountFlashItemSlots();
++    CHECK(count == 49);
++    for (int i = 0; i < 49; ++i) slots[i].fAllocated = FALSE;
++    RecountFlashItemSlots();
++    CHECK(count == 49);
++
++    seed();
++    SetItemPoolLocatorWithCallback(&a, reuse);
++    a.bFlashColor = 2;
++    HandleFlashingItems();
++    CHECK(visits == 1 && count == 2 && slots[0].pItemPool == &b && slots[1].pItemPool == &c);
++    CHECK(b.bFlashColor == 59 && c.bFlashColor == 58 && !slots[1].ubFlags);
++    CHECK(GetRenderFlags() == (RENDER_FLAG_MARKED | RENDER_FLAG_FULL));
++
++    seed();
++    SetItemPoolLocatorWithCallback(&a, failOnce);
++    a.bFlashColor = 2;
++    try { HandleFlashingItems(); CHECK(false); } catch (int code) { CHECK(code == 491); }
++    CHECK(visits == 1 && count == 1 && counter == 17 && !slots[0].fAllocated);
++    CHECK(!a.bFlashColor && GetRenderFlags() == RENDER_FLAG_MARKED);
++    SetItemPoolLocatorWithCallback(&a, failOnce);
++    CHECK(a.uiTimerID == 0 && RemoveFlashItemSlot(&a) && visits == 2);
++
++    unsigned cases = 0;
++    for (UINT32 start : {0u, 535u, ~40u, ~0u})
++    for (UINT32 age : {0u, 1u, 79u, 80u, 81u, 82u, 1000u, ~0u})
++    for (int frame : {0, 3, 4, 5})
++    for (int color : {0, 1, 2, 59})
++    for (int mode : {0, 1, 2, 3}) {
++        seed();
++        guiBaseJA2Clock = start;
++        SetItemPoolLocator(&a);
++        auto& slot = slots[0];
++        CHECK(count == 1 && slot.pItemPool == &a && slot.fAllocated && !slot.Callback);
++        CHECK(slot.uiLastFrameUpdate == start && slot.bRadioFrame == 0 && slot.ubFlags == ITEM_LOCATOR_LOCKED);
++        CHECK(a.bFlashColor == 59 && a.uiTimerID == 0);
++        slot.bRadioFrame = frame;
++        slot.ubFlags |= ITEM_LOCATOR_DELAY;
++        a.bFlashColor = color;
++        guiBaseJA2Clock += age;
++        if (mode == 0) counter = 1;
++        gTacticalStatus.fLockItemLocators = mode == 1 || mode == 2;
++        if (mode == 2) slot.ubFlags = ITEM_LOCATOR_DELAY;
++        HandleFlashingItems();
++        bool active = mode >= 2, advanced = active && age > 80, expired = active && color == 2;
++        CHECK(counter == (mode ? 17 : 1) && count == 1);
++        CHECK(slot.ubFlags == (ITEM_LOCATOR_DELAY | (active ? 0 : ITEM_LOCATOR_LOCKED)));
++        CHECK(slot.uiLastFrameUpdate == (advanced ? start + age : start));
++        CHECK(slot.bRadioFrame == (advanced ? (frame == 4 ? 0 : frame + 1) : frame));
++        CHECK(slot.fAllocated == !expired && a.bFlashColor == (expired ? 0 : color - active));
++        CHECK(GetRenderFlags() == (RENDER_FLAG_MARKED | (expired ? RENDER_FLAG_FULL : 0)));
++        HandleFlashingItems();
++        CHECK(a.bFlashColor == (expired ? 0 : color - active));
++        ++cases;
++    }
++    std::printf("PASS: pool locator sequences: %u\n", cases);
++}

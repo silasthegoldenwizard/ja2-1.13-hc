@@ -1,0 +1,596 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -9007,6 +9007,18 @@
+             return FALSE;
+         }
+     }
++    Ja2LoadReturnPlan loadReturnPlan{};
++    {
++        bool confirmed = false;
++        for (unsigned attempt = 0; attempt < 2 && !confirmed; ++attempt) {
++            loadReturnPlan = ja2_save_load_return_plan();
++            confirmed = ja2_save_load_return_plan_confirm(loadReturnPlan) == 1;
++        }
++        if (!confirmed) {
++            saveInput.FreeBuffer();
++            return FALSE;
++        }
++    }
+ #include "SaveWorldTeardown.inc"
+ #else
+ 	gLastLoadAttempt.fPreservedCurrentState = FALSE;
+@@ -9643,40 +9655,21 @@
+ #endif
+ 
+ #ifdef P710_RUST_SAVE
+-	if (ApplyPostLoadRepairs()) return FALSE;
++#include "SaveLoadReturn.inc"
+ #else
+ 	ApplyPostLoadRepairs();
+-#endif
+-
+-#ifdef P710_RUST_SAVE
+-	const auto world = RestoreLoadedWorld(SaveGameHeader.fWorldLoaded, ubSavedGameID);
+-	if (world == WorldRestore::Rejected) return FALSE;
+-	if (world == WorldRestore::ExitDialog)
+-#else
++
+ 	UINT8 worldFallbacks;
+ 	if (RestoreLoadedWorld(SaveGameHeader.fWorldLoaded, ubSavedGameID, worldFallbacks) == WorldRestore::ExitDialog)
+-#endif
+ 		return TRUE;
+ 
+-#ifdef P710_RUST_SAVE
+-	if (!ApplyPilotAndCampaignRepairs()) return FALSE;
+-#else
+ 	ApplyPilotAndCampaignRepairs();
+-#endif
+-
+-#ifdef P710_RUST_SAVE
+-	if (!ResumeLoadedGame()) return FALSE;
+-#else
++
+ 	ResumeLoadedGame();
+-#endif
+ 
+ 	UINT8 reinforcementFallbacks;
+ 	auto loadPool = [&](UINT8 slot) {
+-#ifdef P710_RUST_SAVE
+-		return poolReader(slot, pool);
+-#else
+ 		return pool.selected ? LoadHeldInventoryPool(pool) : LoadInventoryPoolQ(slot);
+-#endif
+ 	};
+ 	if (!RestoreReinforcementsAndTeam(ubSavedGameID, reinforcementFallbacks, loadPool)) return FALSE;
+ 
+@@ -9689,6 +9682,7 @@
+ 	DebugQuestInfo("\n--------- Game loaded ---------");
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ 
+diff --git a/Ja2/SaveLoadReturn.inc b/Ja2/SaveLoadReturn.inc
+new file mode 100644
+--- /dev/null
++++ b/Ja2/SaveLoadReturn.inc
+@@ -0,0 +1,48 @@
++    // Final blocks have already released the input. Only the confirmed
++    // graph selects the next action, including both successful returns.
++    unsigned edge = 0;
++    for (;;) {
++        edge = loadReturnPlan.next[edge];
++        switch (edge) {
++        case 1:
++            if (ApplyPostLoadRepairs()) edge = 12;
++            break;
++        case 2: {
++            const auto world = RestoreLoadedWorld(SaveGameHeader.fWorldLoaded, ubSavedGameID);
++            if (world == WorldRestore::Rejected) edge = 13;
++            else if (world == WorldRestore::ExitDialog) edge = 17;
++            break;
++        }
++        case 3:
++            if (!ApplyPilotAndCampaignRepairs()) edge = 14;
++            break;
++        case 4:
++            if (!ResumeLoadedGame()) edge = 15;
++            break;
++        case 5: {
++            UINT8 reinforcementFallbacks;
++            auto loadPool = [&](UINT8 slot) { return poolReader(slot, pool); };
++            if (!RestoreReinforcementsAndTeam(ubSavedGameID, reinforcementFallbacks, loadPool))
++                edge = 16;
++            break;
++        }
++        case 6:
++#if LOADSAVEGAME_LOGTIME
++            TimingLog("Update functions", 9);
++#endif
++            break;
++        case 7:
++#if LOADSAVEGAME_LOGTIME
++            TimingLogTotalTime("LoadSavedGame total", 9);
++#endif
++            break;
++        case 8:
++#if LOADSAVEGAME_LOGTIME
++            TimingLogStop();
++#endif
++            break;
++        case 9: DebugQuestInfo("\n--------- Game loaded ---------"); break;
++        case 10: return TRUE;
++        case 11: return FALSE;
++        }
++    }
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1341,6 +1341,30 @@
+   "LINKER:--wrap=_Z21TacticalRemoveSoldier9SoldierID" "LINKER:--wrap=_Z17RenderProgressBarhj"
+   "LINKER:--wrap=_Z10FileExistsPKc" "LINKER:--wrap=_Z30LoadStrategicInfoFromSavedFilePPc")
+ target_link_options(p710_native_save_input_tests PRIVATE
++  "LINKER:--wrap=_Z21SetCurrentWorldSectorssa"
++  "LINKER:--wrap=_Z46LoadCurrentSectorsInformationFromTempItemsFilev"
++  "LINKER:--wrap=_Z41InitExitGameDialogBecauseFileHackDetectedv"
++  "LINKER:--wrap=_Z6InitAIv"
++  "LINKER:--wrap=_Z19UpdateMercsInSectorssa"
++  "LINKER:--wrap=_Z13PostSchedulesv"
++  "LINKER:--wrap=_Z18UIHandleLUIEndLockP12TAG_UI_EVENT"
++  "LINKER:--wrap=_Z13SetFontShadowh"
++  "LINKER:--wrap=_Z16SaveGameSettingsv"
++  "LINKER:--wrap=_Z16SaveFeatureFlagsv"
++  "LINKER:--wrap=_Z31InitalizeStaticExternalNPCFacesv"
++  "LINKER:--wrap=_Z21LoadCarPortraitValuesv"
++  "LINKER:--wrap=_Z31HandleHelicopterOnGroundGraphicv"
++  "LINKER:--wrap=_Z25AddEveryDayStrategicEventhjj"
++  "LINKER:--wrap=_Z30RemoveLoadingScreenProgressBarv"
++  "LINKER:--wrap=_Z13ResetSoundMapv"
++  "LINKER:--wrap=_Z12SetMusicModeh"
++  "LINKER:--wrap=_Z48ResetOncePerConvoRecordsForAllNPCsInLoadedSectorv"
++  "LINKER:--wrap=_Z24CheckSquadMovementGroupsv"
++  "LINKER:--wrap=_Z29UpdateStrategicDetectionLevelv"
++  "LINKER:--wrap=_Z26UpdateSkyriderCostModifierv"
++  "LINKER:--wrap=_Z32HandlePlayerTogglingLightEffectsh"
++  "LINKER:--wrap=_Z18LoadInventoryPoolQh"
++  "LINKER:--wrap=_Z14DebugQuestInfoPc"
+   "LINKER:--wrap=_Z37LoadStrategicTownLoyaltyFromSavedGamePPc"
+   "LINKER:--wrap=_Z35LoadVehicleInformationFromSavedGamePPcj"
+   "LINKER:--wrap=_Z43LoadMilitiaMovementInformationFromSavedGamePPcj"
+@@ -1381,6 +1405,7 @@
+   "LINKER:--wrap=_Z38LoadUnderGroundSectorInfoFromSavedGamePPc" "LINKER:--wrap=_Z33UpdateFortificationPossibleAmountv"
+   "LINKER:--wrap=_Z30LoadSquadInfoFromSavedGameFilePPc" "LINKER:--wrap=_Z44LoadStrategicMovementGroupsFromSavedGameFilePPc"
+   "LINKER:--wrap=_Z33LoadMapTempFilesFromSavedGameFilePPc")
++add_test(NAME save.load_return COMMAND p710_native_save_input_tests --load-return)
+ add_test(NAME save.section_final COMMAND p710_native_save_input_tests --section-final)
+ add_test(NAME save.key_mines COMMAND p710_native_save_input_tests --key-mines)
+ add_test(NAME save.quest_npc COMMAND p710_native_save_input_tests --quest-npc)
+@@ -1416,6 +1441,7 @@
+   add_test(NAME save.chain_dispatch COMMAND p710_native_save_input_tests --chain-dispatch)
+   add_test(NAME save.gate_effects COMMAND p710_native_save_input_tests --gate-effects)
+   add_test(NAME save.prefix_effects COMMAND p710_native_save_input_tests --prefix-effects)
++  add_test(NAME save.load_return_effects COMMAND p710_native_save_input_tests --load-return-effects)
+   add_test(NAME save.section_final_effects COMMAND p710_native_save_input_tests --section-final-effects)
+   add_test(NAME save.key_mines_effects COMMAND p710_native_save_input_tests --key-mines-effects)
+   add_test(NAME save.quest_npc_effects COMMAND p710_native_save_input_tests --quest-npc-effects)
+@@ -1433,6 +1459,12 @@
+     "LINKER:--wrap=ja2_save_header_flow" "LINKER:--wrap=ja2_save_header_flow_confirm"
+     "LINKER:--wrap=ja2_save_gate_step" "LINKER:--wrap=ja2_save_gate_step_confirm"
+     "LINKER:--wrap=ja2_save_prefix_step" "LINKER:--wrap=ja2_save_prefix_step_confirm"
++    "LINKER:--wrap=ja2_save_cancel_orders_confirm"
++    "LINKER:--wrap=ja2_save_restore_sector_confirm"
++    "LINKER:--wrap=ja2_save_refuel_sites_confirm"
++    "LINKER:--wrap=ja2_save_resume_plan_confirm"
++    "LINKER:--wrap=ja2_save_inventory_load_confirm"
++    "LINKER:--wrap=ja2_save_load_return_plan" "LINKER:--wrap=ja2_save_load_return_plan_confirm"
+     "LINKER:--wrap=ja2_save_section_final_plan" "LINKER:--wrap=ja2_save_section_final_plan_confirm"
+     "LINKER:--wrap=ja2_save_key_mines_plan" "LINKER:--wrap=ja2_save_key_mines_plan_confirm"
+     "LINKER:--wrap=ja2_save_quest_npc_plan" "LINKER:--wrap=ja2_save_quest_npc_plan_confirm"
+diff --git a/tests/native-core/native_save_input_tests.cpp b/tests/native-core/native_save_input_tests.cpp
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -29,6 +29,9 @@
+ 
+ #include "screenids.h"
+ extern INT32 gbSelectedSaveLocation;
++struct TAG_UI_EVENT;
++extern INT8 gbWorldSectorZ;
++extern UINT32 guiReinforceTurn, guiMilitiaReinforceTurn;
+ extern UINT16 VAL_SLOT_START;
+ extern UINT32 guiBrokenSaveGameVersion, guiPreviousOptionScreen;
+ extern BOOLEAN gfSchedulesHosed, gfStartedFadingOut, fFirstTimeInGameScreen;
+@@ -403,6 +406,13 @@
+ bool questNpc, questEffects;
+ bool keyMines, keyEffects;
+ bool sectionFinal, sectionEffects;
++bool loadReturn, returnEffects;
++enum class ReturnCase {
++    Exit, NoPool, PostThrow, PilotThrow, ResumeThrow, PoolThrow, PoolReject, DebugThrow,
++    PostReject, WorldReject, PilotReject, ResumeReject, TeamReject, Normal
++};
++ReturnCase returnCase;
++unsigned returnStage, poolReads, exitDialogs, debugCalls, denied;
+ unsigned sectionStop, sectionVisit, watchedReads;
+ bool sectionThrow, repairsReached;
+ enum class KeyCase { KeyFlag, Quotes, QuotesFlag, QuotesThrow, RandomFlag, Smoke, SmokeFlag,
+@@ -1372,6 +1382,24 @@
+ }
+ 
+ #ifdef P710_RUST_SAVE
++static unsigned returnFault, returnPlans, returnChecks;
++extern "C" decltype(ja2_save_load_return_plan) __real_ja2_save_load_return_plan;
++extern "C" decltype(ja2_save_load_return_plan_confirm) __real_ja2_save_load_return_plan_confirm;
++extern "C" Ja2LoadReturnPlan __wrap_ja2_save_load_return_plan() {
++    check(p.active && !p.world && poolSteps && LastLoadAttemptPreservedCurrentState());
++    check(returnPlans == returnChecks);
++    ++returnPlans;
++    auto plan = __real_ja2_save_load_return_plan();
++    if (returnFault == 2) plan.next[17] ^= 1;
++    if (returnFault == 1 && returnPlans == 1) plan.next[0] ^= 1;
++    return plan;
++}
++extern "C" uint8_t __wrap_ja2_save_load_return_plan_confirm(Ja2LoadReturnPlan candidate) {
++    check(p.active && !p.world && LastLoadAttemptPreservedCurrentState());
++    check(returnPlans == ++returnChecks);
++    const auto status = __real_ja2_save_load_return_plan_confirm(candidate);
++    return returnFault == 4 || (returnFault == 3 && returnChecks == 1) ? 2 : status;
++}
+ static unsigned sectionFault, sectionPlans, sectionChecks;
+ extern "C" decltype(ja2_save_section_final_plan) __real_ja2_save_section_final_plan;
+ extern "C" decltype(ja2_save_section_final_plan_confirm) __real_ja2_save_section_final_plan_confirm;
+@@ -2123,11 +2151,218 @@
+     if (!sectionFinal) return __real__Z33UpdatePersistantGroupsFromOldSavej(a);
+     check(a == fixtureVersion() && !repairsReached && sectionVisit == 28 && p.frees == 1 && !p.buffer);
+     repairsReached = true;
+-    throw AtSoldiers;
+-}
++    if (!loadReturn) throw AtSoldiers;
++    check(!returnStage && reports == 51);
++    returnStage = 1;
++    if (returnCase == ReturnCase::PostThrow) throw AtEventReader;
++    gGameExternalOptions.fEnableInventoryPoolQ = returnCase != ReturnCase::NoPool;
++    gTacticalStatus.ubAttackBusyCount = 0;
++    gbWorldSectorZ = 1;
++}
++extern "C" BOOLEAN __real__Z21SetCurrentWorldSectorssa(INT16, INT16, INT8);
++extern "C" BOOLEAN __wrap__Z21SetCurrentWorldSectorssa(INT16 x, INT16 y, INT8 z) {
++    if (!loadReturn) return __real__Z21SetCurrentWorldSectorssa(x, y, z);
++    check(returnCase == ReturnCase::Exit && !entryPhase);
++    return TRUE;
++}
++// Keep the real repair, world, pilot, resume and team routines. Replace
++// external game effects only during the headless return fixture.
++extern "C" BOOLEAN __real__Z46LoadCurrentSectorsInformationFromTempItemsFilev();
++extern "C" BOOLEAN __wrap__Z46LoadCurrentSectorsInformationFromTempItemsFilev() {
++    if (!loadReturn || !repairsReached) return __real__Z46LoadCurrentSectorsInformationFromTempItemsFilev();
++    check(returnStage == 1 && returnCase == ReturnCase::Exit);
++    return FALSE;
++}
++extern "C" void __real__Z41InitExitGameDialogBecauseFileHackDetectedv();
++extern "C" void __wrap__Z41InitExitGameDialogBecauseFileHackDetectedv() {
++    if (!loadReturn || !repairsReached) return __real__Z41InitExitGameDialogBecauseFileHackDetectedv();
++    check(returnStage == 1 && ++exitDialogs == 1 && returnCase == ReturnCase::Exit);
++    returnStage = 2;
++}
++extern "C" BOOLEAN __real__Z6InitAIv();
++extern "C" BOOLEAN __wrap__Z6InitAIv() {
++    if (!loadReturn || !repairsReached) return __real__Z6InitAIv();
++    check(returnStage == 1 && reports == 52);
++    returnStage = 2;
++    return TRUE;
++}
++extern "C" void __real__Z19UpdateMercsInSectorssa(INT16, INT16, INT8);
++extern "C" void __wrap__Z19UpdateMercsInSectorssa(INT16 a, INT16 b, INT8 c) {
++    if (!loadReturn || !repairsReached) return __real__Z19UpdateMercsInSectorssa(a, b, c);
++    check(returnStage == 2);
++}
++extern "C" void __real__Z13PostSchedulesv();
++extern "C" void __wrap__Z13PostSchedulesv() {
++    if (!loadReturn || !repairsReached) return __real__Z13PostSchedulesv();
++    check(returnStage == 2);
++}
++extern "C" UINT32 __real__Z18UIHandleLUIEndLockP12TAG_UI_EVENT(TAG_UI_EVENT*);
++extern "C" UINT32 __wrap__Z18UIHandleLUIEndLockP12TAG_UI_EVENT(TAG_UI_EVENT* a) {
++    if (!loadReturn || !repairsReached) return __real__Z18UIHandleLUIEndLockP12TAG_UI_EVENT(a);
++    check(returnStage == 2);
++    return TRUE;
++}
++extern "C" void __real__Z13SetFontShadowh(UINT8);
++extern "C" void __wrap__Z13SetFontShadowh(UINT8 a) {
++    if (!loadReturn || !repairsReached) return __real__Z13SetFontShadowh(a);
++    check(returnStage == 2);
++}
++extern "C" BOOLEAN __real__Z16SaveGameSettingsv();
++extern "C" BOOLEAN __wrap__Z16SaveGameSettingsv() {
++    if (!loadReturn || !repairsReached) return __real__Z16SaveGameSettingsv();
++    check(returnStage == 2);
++    return TRUE;
++}
++extern "C" BOOLEAN __real__Z16SaveFeatureFlagsv();
++extern "C" BOOLEAN __wrap__Z16SaveFeatureFlagsv() {
++    if (!loadReturn || !repairsReached) return __real__Z16SaveFeatureFlagsv();
++    check(returnStage == 2);
++    return TRUE;
++}
++extern "C" void __real__Z31InitalizeStaticExternalNPCFacesv();
++extern "C" void __wrap__Z31InitalizeStaticExternalNPCFacesv() {
++    if (!loadReturn || !repairsReached) return __real__Z31InitalizeStaticExternalNPCFacesv();
++    check(returnStage == 2);
++}
++extern "C" BOOLEAN __real__Z21LoadCarPortraitValuesv();
++extern "C" BOOLEAN __wrap__Z21LoadCarPortraitValuesv() {
++    if (!loadReturn || !repairsReached) return __real__Z21LoadCarPortraitValuesv();
++    check(returnStage == 2);
++    return TRUE;
++}
++extern "C" void __real__Z31HandleHelicopterOnGroundGraphicv();
++extern "C" void __wrap__Z31HandleHelicopterOnGroundGraphicv() {
++    if (!loadReturn || !repairsReached) return __real__Z31HandleHelicopterOnGroundGraphicv();
++    check(returnStage == 2 && reports == 56);
++    returnStage = 3;
++    if (returnCase == ReturnCase::PilotThrow) throw AtEventReader;
++}
++extern "C" BOOLEAN __real__Z25AddEveryDayStrategicEventhjj(UINT8, UINT32, UINT32);
++extern "C" BOOLEAN __wrap__Z25AddEveryDayStrategicEventhjj(UINT8 a, UINT32 b, UINT32 c) {
++    if (!loadReturn || !repairsReached) return __real__Z25AddEveryDayStrategicEventhjj(a, b, c);
++    check(returnStage == 3);
++    return TRUE;
++}
++extern "C" void __real__Z30RemoveLoadingScreenProgressBarv();
++extern "C" void __wrap__Z30RemoveLoadingScreenProgressBarv() {
++    if (!loadReturn || !repairsReached) return __real__Z30RemoveLoadingScreenProgressBarv();
++    check(returnStage == 3 && reports == 57);
++    returnStage = 4;
++    if (returnCase == ReturnCase::ResumeThrow) throw AtEventReader;
++}
++extern "C" void __real__Z13ResetSoundMapv();
++extern "C" void __wrap__Z13ResetSoundMapv() {
++    if (!loadReturn || !repairsReached) return __real__Z13ResetSoundMapv();
++    check(returnStage == 4);
++}
++extern "C" BOOLEAN __real__Z12SetMusicModeh(UINT8);
++extern "C" BOOLEAN __wrap__Z12SetMusicModeh(UINT8 a) {
++    if (!loadReturn || !repairsReached) return __real__Z12SetMusicModeh(a);
++    check(returnStage == 4);
++    return TRUE;
++}
++extern "C" void __real__Z48ResetOncePerConvoRecordsForAllNPCsInLoadedSectorv();
++extern "C" void __wrap__Z48ResetOncePerConvoRecordsForAllNPCsInLoadedSectorv() {
++    if (!loadReturn || !repairsReached) return __real__Z48ResetOncePerConvoRecordsForAllNPCsInLoadedSectorv();
++    check(returnStage == 4);
++}
++extern "C" void __real__Z24CheckSquadMovementGroupsv();
++extern "C" void __wrap__Z24CheckSquadMovementGroupsv() {
++    if (!loadReturn || !repairsReached) return __real__Z24CheckSquadMovementGroupsv();
++    check(returnStage == 4);
++}
++extern "C" void __real__Z29UpdateStrategicDetectionLevelv();
++extern "C" void __wrap__Z29UpdateStrategicDetectionLevelv() {
++    if (!loadReturn || !repairsReached) return __real__Z29UpdateStrategicDetectionLevelv();
++    check(returnStage == 4);
++}
++extern "C" void __real__Z26UpdateSkyriderCostModifierv();
++extern "C" void __wrap__Z26UpdateSkyriderCostModifierv() {
++    if (!loadReturn || !repairsReached) return __real__Z26UpdateSkyriderCostModifierv();
++    check(returnStage == 4);
++}
++extern "C" void __real__Z32HandlePlayerTogglingLightEffectsh(BOOLEAN);
++extern "C" void __wrap__Z32HandlePlayerTogglingLightEffectsh(BOOLEAN a) {
++    if (!loadReturn || !repairsReached) return __real__Z32HandlePlayerTogglingLightEffectsh(a);
++    check(returnStage == 4 && !a);
++    // No soldiers or scheduled reinforcements in this fixture.
++    guiReinforceTurn = guiMilitiaReinforceTurn = 0;
++    gTacticalStatus.Team[gbPlayerNum].bFirstID = 1;
++    gTacticalStatus.Team[gbPlayerNum].bLastID = 0;
++}
++extern "C" BOOLEAN __real__Z18LoadInventoryPoolQh(UINT8);
++extern "C" BOOLEAN __wrap__Z18LoadInventoryPoolQh(UINT8 a) {
++    if (!loadReturn || !repairsReached) return __real__Z18LoadInventoryPoolQh(a);
++    check(returnStage == 4 && a == 0 && ++poolReads == 1 && p.frees == 1);
++    returnStage = 5;
++    if (returnCase == ReturnCase::PoolThrow) throw AtEventReader;
++    return returnCase != ReturnCase::PoolReject;
++}
++extern "C" void __real__Z14DebugQuestInfoPc(CHAR8*);
++extern "C" void __wrap__Z14DebugQuestInfoPc(CHAR8* a) {
++    if (!loadReturn || !repairsReached) return __real__Z14DebugQuestInfoPc(a);
++    check(returnStage == (returnCase == ReturnCase::NoPool ? 4u : 5u) && ++debugCalls == 1 &&
++          !std::strcmp(a, "\n--------- Game loaded ---------") && guiCurrentSaveGameVersion == SAVE_GAME_VERSION);
++    returnStage = 6;
++    if (returnCase == ReturnCase::DebugThrow) throw AtEventReader;
++}
++#ifdef P710_RUST_SAVE
++extern "C" decltype(ja2_save_cancel_orders_confirm) __real_ja2_save_cancel_orders_confirm;
++extern "C" uint8_t __wrap_ja2_save_cancel_orders_confirm(uint32_t a, uint8_t b) {
++    const auto status = __real_ja2_save_cancel_orders_confirm(a, b);
++    if (loadReturn && returnCase == ReturnCase::PostReject) {
++        check(status == 1 && ++denied <= 2 && p.frees == 1);
++        return 0;
++    }
++    return status;
++}
++extern "C" decltype(ja2_save_restore_sector_confirm) __real_ja2_save_restore_sector_confirm;
++extern "C" uint8_t __wrap_ja2_save_restore_sector_confirm(uint32_t a, uint8_t b, uint8_t c) {
++    const auto status = __real_ja2_save_restore_sector_confirm(a, b, c);
++    if (loadReturn && returnCase == ReturnCase::WorldReject) {
++        check(status == 1 && ++denied <= 2 && p.frees == 1);
++        return 0;
++    }
++    return status;
++}
++extern "C" decltype(ja2_save_refuel_sites_confirm) __real_ja2_save_refuel_sites_confirm;
++extern "C" uint8_t __wrap_ja2_save_refuel_sites_confirm(uint32_t a, uint8_t b) {
++    const auto status = __real_ja2_save_refuel_sites_confirm(a, b);
++    if (loadReturn && returnCase == ReturnCase::PilotReject) {
++        check(status == 1 && ++denied <= 2 && p.frees == 1);
++        return 0;
++    }
++    return status;
++}
++extern "C" decltype(ja2_save_resume_plan_confirm) __real_ja2_save_resume_plan_confirm;
++extern "C" uint8_t __wrap_ja2_save_resume_plan_confirm(uint8_t a, uint32_t b, uint64_t c) {
++    const auto status = __real_ja2_save_resume_plan_confirm(a, b, c);
++    if (loadReturn && returnCase == ReturnCase::ResumeReject) {
++        check(status == 1 && ++denied <= 2 && p.frees == 1);
++        return 0;
++    }
++    return status;
++}
++extern "C" decltype(ja2_save_inventory_load_confirm) __real_ja2_save_inventory_load_confirm;
++extern "C" uint8_t __wrap_ja2_save_inventory_load_confirm(uint8_t a, uint8_t b, uint8_t c, uint8_t d) {
++    const auto status = __real_ja2_save_inventory_load_confirm(a, b, c, d);
++    if (loadReturn && returnCase == ReturnCase::TeamReject && b) {
++        check(status == 1 && ++denied <= 2 && p.frees == 1);
++        return 0;
++    }
++    return status;
++}
++#endif
+ extern "C" void __real__Z32SetRelativeStartAndEndPercentagehttPw(UINT8, UINT16, UINT16, STR16);
+ extern "C" void __wrap__Z32SetRelativeStartAndEndPercentagehttPw(UINT8 id, UINT16 start, UINT16 end, STR16 label) {
+     if (!eventPrefixMatrix) return __real__Z32SetRelativeStartAndEndPercentagehttPw(id, start, end, label);
++    if (loadReturn && reports >= 51) {
++        const bool done = reports == 56;
++        check(!id && reports <= 56 && start == 102 + reports - 51 &&
++              end == (done ? 100 : start + 1) && !std::wcscmp(label, done ? L"Done!" : L"Final Checks..."));
++        ++reports;
++        return;
++    }
+     if (sectionFinal && reports >= 26) {
+         const wchar_t* labels[] = {
+             L"Vehicle Information...",
+@@ -2246,7 +2481,13 @@
+ extern "C" void __real__Z30CreateLoadingScreenProgressBarh(BOOLEAN);
+ extern "C" void __wrap__Z30CreateLoadingScreenProgressBarh(BOOLEAN reset) {
+     if (!eventRead) __real__Z30CreateLoadingScreenProgressBarh(reset);
+-    else check(++entryPhase == 2 && !reset);
++    else {
++        if (loadReturn && returnCase == ReturnCase::Exit) {
++            check(!entryPhase); // EnterSavedWorld skips BeginLoadScreen for a loaded world.
++            entryPhase = 1;
++        }
++        check(++entryPhase == 2 && !reset);
++    }
+ }
+ 
+ extern "C" BOOLEAN __wrap__Z18LoadDataFromBufferPvRPciPKc(
+@@ -2448,6 +2689,7 @@
+         if (headerPasses && rc) {
+             std::memset(destination, 0, headerBytes);
+             auto* header = static_cast<SAVED_GAME_HEADER*>(destination);
++            if (loadReturn && returnCase == ReturnCase::Exit) header->fWorldLoaded = TRUE;
+             header->uiSavedGameVersion = scenario == Scenario::Version || scenario == Scenario::OldCommit
+                 ? (fixedEffect ? fixedVersion : 64) : (scenario == Scenario::TacticalShort109 || scenario == Scenario::ClockShort109
+                     ? 109 : (scenario == Scenario::TacticalShort110 ||
+@@ -3005,10 +3247,12 @@
+     soldierEffects = argc == 2 && !std::strcmp(argv[1], "--soldier-mail-effects");
+     groupEffects = argc == 2 && !std::strcmp(argv[1], "--group-maps-effects");
+     questEffects = argc == 2 && !std::strcmp(argv[1], "--quest-npc-effects");
++    returnEffects = argc == 2 && !std::strcmp(argv[1], "--load-return-effects");
+     sectionEffects = argc == 2 && !std::strcmp(argv[1], "--section-final-effects");
+     keyEffects = argc == 2 && !std::strcmp(argv[1], "--key-mines-effects");
+ #endif
+-    sectionFinal = sectionEffects || (argc == 2 && !std::strcmp(argv[1], "--section-final"));
++    loadReturn = returnEffects || (argc == 2 && !std::strcmp(argv[1], "--load-return"));
++    sectionFinal = loadReturn || sectionEffects || (argc == 2 && !std::strcmp(argv[1], "--section-final"));
+     keyMines = sectionFinal || keyEffects || (argc == 2 && !std::strcmp(argv[1], "--key-mines"));
+     questNpc = keyMines || questEffects || (argc == 2 && !std::strcmp(argv[1], "--quest-npc"));
+     groupMaps = questNpc || groupEffects || (argc == 2 && !std::strcmp(argv[1], "--group-maps"));
+@@ -3118,7 +3362,13 @@
+         ClockCase::ThrowEntry, ClockCase::Normal};
+     constexpr EventCase eventRuns[] = {EventCase::Reject, EventCase::Buffer, EventCase::LaptopBuffer,
+         EventCase::LaptopFalse, EventCase::ProfileReject, EventCase::Throw, EventCase::Normal};
+-    const unsigned runs = sectionEffects ? 5u : sectionFinal ? 16u :
++#ifdef P710_RUST_SAVE
++    constexpr unsigned returnRuns = 2 * unsigned(ReturnCase::Normal);
++#else
++    constexpr unsigned returnRuns = 2 * unsigned(ReturnCase::PostReject);
++#endif
++    const unsigned runs = returnEffects ? 5u : loadReturn ? returnRuns :
++                          sectionEffects ? 5u : sectionFinal ? 16u :
+                           keyEffects ? 5u : keyMines ? 24u :
+                           questEffects ? 5u : questNpc ? 24u :
+                           groupEffects ? 5u : groupMaps ? 20u : soldierEffects ? 5u : soldierMail ? 18u :
+@@ -3256,7 +3506,12 @@
+             if (questNpc) questCase = keyMines || questEffects || iCase % 2 ? QuestCase::Normal : QuestCase(iCase / 2);
+             sectionVisit = watchedReads = sectionStop = 0;
+             sectionThrow = repairsReached = false;
+-            if (sectionFinal && !sectionEffects && !(iCase % 2)) {
++            if (loadReturn) {
++                returnCase = returnEffects || iCase % 2 ? ReturnCase::Normal : ReturnCase(iCase / 2);
++                returnStage = poolReads = exitDialogs = debugCalls = denied = 0;
++                gGameExternalOptions.fEnableInventoryPoolQ = FALSE;
++            }
++            if (sectionFinal && !loadReturn && !sectionEffects && !(iCase % 2)) {
+                 constexpr unsigned stops[] = {1,18,19,23,24,26,27,28};
+                 sectionStop = stops[iCase / 2];
+                 sectionThrow = iCase % 4 == 2;
+@@ -3272,8 +3527,10 @@
+             groupFault = groupEffects ? damage[iCase] : 0;
+             questPlans = questChecks = 0;
+             questFault = questEffects ? damage[iCase] : 0;
++            returnPlans = returnChecks = 0;
+             sectionPlans = sectionChecks = 0;
+             keyPlans = keyChecks = 0;
++            returnFault = returnEffects ? damage[iCase] : 0;
+             sectionFault = sectionEffects ? damage[iCase] : 0;
+             keyFault = keyEffects ? damage[iCase] : 0;
+             eventPlanFault = eventPrefixEffects ? damage[iCase] : 0;
+@@ -3433,11 +3690,14 @@
+             if (soldierMail) check(mailPlans == mailChecks && mailPlans == (mailFault ? 2u : 1u));
+             if (groupMaps) check(groupPlans == groupChecks && groupPlans == (groupFault ? 2u : 1u));
+             if (questNpc) check(questPlans == questChecks && questPlans == (questFault ? 2u : 1u));
++            if (loadReturn) check(returnPlans == returnChecks && returnPlans == (returnFault ? 2u : 1u));
+             if (sectionFinal) check(sectionPlans == sectionChecks && sectionPlans == (sectionFault ? 2u : 1u));
+             if (keyMines) check(keyPlans == keyChecks && keyPlans == (keyFault ? 2u : 1u));
+             if (eventPlanFault == 2 || eventPlanFault == 4 || mailFault == 2 || mailFault == 4 ||
+                 groupFault == 2 || groupFault == 4 || questFault == 2 || questFault == 4 ||
+-                keyFault == 2 || keyFault == 4 || sectionFault == 2 || sectionFault == 4) {
++                keyFault == 2 || keyFault == 4 || sectionFault == 2 || sectionFault == 4 ||
++                returnFault == 2 || returnFault == 4) {
++                if (loadReturn) check(!returnStage && !poolReads && !debugCalls);
+                 if (sectionFinal) check(!sectionVisit && !repairsReached);
+                 if (keyMines) check(!keyStage);
+                 if (questNpc) check(!questStage && !opponentBlocks);
+@@ -3471,6 +3731,28 @@
+             }
+         }
+ #endif
++        if (loadReturn) {
++            constexpr unsigned stages[] = {2,6,1,3,4,5,5,6,1,1,2,3,5,6};
++            const auto stage = stages[unsigned(returnCase)];
++            const bool exit = returnCase == ReturnCase::Exit;
++            const bool success = exit || returnCase == ReturnCase::NoPool || returnCase == ReturnCase::Normal;
++            const bool threw = (returnCase >= ReturnCase::PostThrow && returnCase <= ReturnCase::PoolThrow) ||
++                               returnCase == ReturnCase::DebugThrow;
++            const bool rejected = returnCase >= ReturnCase::PostReject && returnCase < ReturnCase::Normal;
++            check(result == unsigned(success) && outcome == (threw ? unsigned(AtEventReader) : 0u) &&
++                  p.world == 12 && !LastLoadAttemptPreservedCurrentState() && entryPhase == 2 &&
++                  !p.buffer && p.frees == 1 && !p.backendOwned && !gpLoadBufferStart && !giLoadBufferSize &&
++                  repairsReached && sectionVisit == 28 && returnStage == stage && exitDialogs == unsigned(exit) &&
++                  poolReads == unsigned(stage >= 5 && returnCase != ReturnCase::NoPool) &&
++                  debugCalls == unsigned(stage == 6) && denied == (rejected ? 2u : 0u) &&
++                  reports == (exit || stage == 1 ? 51u : stage < 4 ? 56u : 57u));
++            if (!p.ok) {
++                std::fprintf(stderr, "return %u: outcome %u result %u reports %u stage %u pool %u debug %u frees %u denied %u\n",
++                             iCase, outcome, result, reports, returnStage, poolReads, debugCalls, unsigned(p.frees), denied);
++                return 1;
++            }
++            continue;
++        }
+         if (sectionFinal) {
+             check(!result && p.world == 12 && !LastLoadAttemptPreservedCurrentState() && entryPhase == 2 &&
+                   !p.buffer && p.frees == 1 && !p.backendOwned && !gpLoadBufferStart && !giLoadBufferSize &&
+@@ -3747,6 +4029,10 @@
+         std::puts("input: zero rejects before teardown; shifted laptop span falls back with both attachments");
+     else if (laptopCases)
+         std::puts("input: absent laptop and four short blocks rejected before teardown; four exact prefixes accepted");
++    else if (returnEffects)
++        std::puts("PASS: load return plan retries before teardown and clean followup");
++    else if (loadReturn)
++        std::puts("PASS: load return, exit dialog, single pool callback and clean followup");
+     else if (sectionEffects)
+         std::puts("PASS: section final plan retries before teardown and clean followup");
+     else if (sectionFinal)

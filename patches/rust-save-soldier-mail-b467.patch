@@ -1,0 +1,365 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -8947,6 +8947,18 @@
+             return FALSE;
+         }
+     }
++    Ja2SoldierMailPlan soldierMailPlan{};
++    {
++        bool confirmed = false;
++        for (unsigned attempt = 0; attempt < 2 && !confirmed; ++attempt) {
++            soldierMailPlan = ja2_save_soldier_mail_plan();
++            confirmed = ja2_save_soldier_mail_plan_confirm(soldierMailPlan) == 1;
++        }
++        if (!confirmed) {
++            saveInput.FreeBuffer();
++            return FALSE;
++        }
++    }
+ #include "SaveWorldTeardown.inc"
+ #else
+ 	gLastLoadAttempt.fPreservedCurrentState = FALSE;
+@@ -9198,6 +9210,9 @@
+ 
+ 
+ 
++#ifdef P710_RUST_SAVE
++#include "SaveSoldierMail.inc"
++#else
+ 	ReportLoadProgress( L"Soldier Structure...", 30 );
+ 
+ 
+@@ -9254,6 +9269,7 @@
+ #ifdef JA2BETAVERSION
+ 		LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Strategic Information");
+ 	#endif
++#endif
+ 
+ 	/*// Flugente: Load strategic supply data
+ 	if( !LoadStrategicSupplyFromSavedFile( hFile ) )
+diff --git a/Ja2/SaveSoldierMail.inc b/Ja2/SaveSoldierMail.inc
+new file mode 100644
+--- /dev/null
++++ b/Ja2/SaveSoldierMail.inc
+@@ -0,0 +1,64 @@
++    UINT8 fileFallbacks = 0;
++    {
++        // Each action reports its own index on success. Events 20..23
++        // take the preconfirmed failure edges; transfers own their cleanup.
++        unsigned edge = 0;
++        while (const unsigned action = soldierMailPlan.next[edge]) {
++            edge = action;
++            switch (action) {
++            case 1: ReportLoadProgress(L"Soldier Structure...", 30); break;
++            case 2:
++                if (!LoadSoldierStructure(&fileBuffer)) edge = 20;
++                break;
++            case 3:
++                if (gfBufferLoadFailed) edge = 20;
++                break;
++            case 4:
++#ifdef JA2BETAVERSION
++                LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Soldier Structure");
++#endif
++                break;
++            case 5:
++#if LOADSAVEGAME_LOGTIME
++                TimingLog("LoadSoldierStructure", 8);
++#endif
++                break;
++            case 6:
++                if (!ReadFileTransfers(SavedFile::Finances, fileBuffer, saveInput, fileFallbacks)) edge = 21;
++                break;
++            case 7: ReportLoadProgress(L"Email...", 1); break;
++            case 8:
++                if (!LoadEmailFromSavedGame(&fileBuffer)) edge = 22;
++                break;
++            case 9:
++                if (gfBufferLoadFailed) edge = 22;
++                break;
++            case 10:
++#ifdef JA2BETAVERSION
++                LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Email");
++#endif
++                break;
++            case 11: ReportLoadProgress(L"Strategic Information...", 1); break;
++            case 12: LoadStrategicInfoFromSavedFile(&fileBuffer); break;
++            case 13:
++                if (gfBufferLoadFailed) edge = 23;
++                break;
++            case 14:
++#ifdef JA2BETAVERSION
++                LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Strategic Information");
++#endif
++                break;
++            case 15:
++                DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadSoldierStructure failed"));
++                break;
++            case 16:
++                DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadEmailFromSavedGame failed"));
++                break;
++            case 17:
++                DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadStrategicInfoFromSavedFile failed"));
++                break;
++            case 18: saveInput.FreeBuffer(); break;
++            case 19: return FALSE;
++            }
++        }
++    }
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1337,6 +1337,10 @@
+ add_test(NAME save.input_preflight COMMAND p710_native_save_input_tests --preflight)
+ add_test(NAME save.input_commit COMMAND p710_native_save_input_tests --commit)
+ add_test(NAME save.input_semantic COMMAND p710_native_save_input_tests --semantic)
++target_link_options(p710_native_save_input_tests PRIVATE
++  "LINKER:--wrap=_Z21TacticalRemoveSoldier9SoldierID" "LINKER:--wrap=_Z17RenderProgressBarhj"
++  "LINKER:--wrap=_Z10FileExistsPKc" "LINKER:--wrap=_Z30LoadStrategicInfoFromSavedFilePPc")
++add_test(NAME save.soldier_mail COMMAND p710_native_save_input_tests --soldier-mail)
+ add_test(NAME save.event_prefix COMMAND p710_native_save_input_tests --event-prefix)
+ add_test(NAME save.tactical_clock COMMAND p710_native_save_input_tests --tactical-clock)
+ add_test(NAME save.inventory_init COMMAND p710_native_save_input_tests --inventory-init)
+@@ -1367,6 +1371,7 @@
+   add_test(NAME save.chain_dispatch COMMAND p710_native_save_input_tests --chain-dispatch)
+   add_test(NAME save.gate_effects COMMAND p710_native_save_input_tests --gate-effects)
+   add_test(NAME save.prefix_effects COMMAND p710_native_save_input_tests --prefix-effects)
++  add_test(NAME save.soldier_mail_effects COMMAND p710_native_save_input_tests --soldier-mail-effects)
+   add_test(NAME save.event_prefix_effects COMMAND p710_native_save_input_tests --event-prefix-effects)
+   add_test(NAME save.tactical_clock_effects COMMAND p710_native_save_input_tests --tactical-clock-effects)
+   add_test(NAME save.inventory_init_effects COMMAND p710_native_save_input_tests --inventory-init-effects)
+@@ -1379,6 +1384,7 @@
+     "LINKER:--wrap=ja2_save_header_flow" "LINKER:--wrap=ja2_save_header_flow_confirm"
+     "LINKER:--wrap=ja2_save_gate_step" "LINKER:--wrap=ja2_save_gate_step_confirm"
+     "LINKER:--wrap=ja2_save_prefix_step" "LINKER:--wrap=ja2_save_prefix_step_confirm"
++    "LINKER:--wrap=ja2_save_soldier_mail_plan" "LINKER:--wrap=ja2_save_soldier_mail_plan_confirm"
+     "LINKER:--wrap=ja2_save_event_prefix_plan" "LINKER:--wrap=ja2_save_event_prefix_plan_confirm"
+     "LINKER:--wrap=ja2_save_tactical_clock_plan" "LINKER:--wrap=ja2_save_tactical_clock_plan_confirm"
+     "LINKER:--wrap=ja2_save_entry_alternate_confirm"
+diff --git a/tests/native-core/native_save_input_tests.cpp b/tests/native-core/native_save_input_tests.cpp
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -397,6 +397,11 @@
+ enum class EventCase { Normal, Reject, Buffer, LaptopBuffer, LaptopFalse, ProfileReject, Throw };
+ EventCase eventCaseNow;
+ bool eventPrefixMatrix, eventPrefixEffects;
++bool soldierMail, soldierEffects;
++enum class MailCase { Soldier, SoldierBuffer, Finances, History, Files, Mail, MailBuffer,
++                      StrategyBuffer, Throw, Normal };
++MailCase mailCase;
++unsigned removed, slots, opens, closes, emails, strategies;
+ unsigned reports, eventCalls, laptopCalls;
+ unsigned entryPhase;
+ enum class ClockCase { Normal, Buffer, FalseReturn, ThrowEntry, DenyEntry };
+@@ -1348,6 +1353,24 @@
+ }
+ 
+ #ifdef P710_RUST_SAVE
++static unsigned mailFault, mailPlans, mailChecks;
++extern "C" decltype(ja2_save_soldier_mail_plan) __real_ja2_save_soldier_mail_plan;
++extern "C" decltype(ja2_save_soldier_mail_plan_confirm) __real_ja2_save_soldier_mail_plan_confirm;
++extern "C" Ja2SoldierMailPlan __wrap_ja2_save_soldier_mail_plan() {
++    check(p.active && !p.world && poolSteps && LastLoadAttemptPreservedCurrentState());
++    check(mailPlans == mailChecks);
++    ++mailPlans;
++    auto plan = __real_ja2_save_soldier_mail_plan();
++    if (mailFault == 2) plan.next[21] ^= 1;
++    if (mailFault == 1 && mailPlans == 1) plan.next[0] ^= 1;
++    return plan;
++}
++extern "C" uint8_t __wrap_ja2_save_soldier_mail_plan_confirm(Ja2SoldierMailPlan candidate) {
++    check(p.active && !p.world && LastLoadAttemptPreservedCurrentState());
++    check(mailPlans == ++mailChecks);
++    const auto status = __real_ja2_save_soldier_mail_plan_confirm(candidate);
++    return mailFault == 4 || (mailFault == 3 && mailChecks == 1) ? 2 : status;
++}
+ static unsigned eventPlanFault, eventPlans, eventPlanChecks;
+ extern "C" decltype(ja2_save_event_prefix_plan) __real_ja2_save_event_prefix_plan;
+ extern "C" decltype(ja2_save_event_prefix_plan_confirm) __real_ja2_save_event_prefix_plan_confirm;
+@@ -1474,7 +1497,21 @@
+     p.backendOwned = true;
+     return {&p.context, &operations};
+ }
++extern "C" BOOLEAN __real__Z10FileExistsPKc(const char*);
++extern "C" BOOLEAN __wrap__Z10FileExistsPKc(const char* name) {
++    if (soldierMail && p.active && reports >= 5) return FALSE;
++    return __real__Z10FileExistsPKc(name);
++}
+ extern "C" HWFILE __wrap__Z8FileOpenPcjhS_(STR name, UINT32 options, BOOLEAN del, STR profile) {
++    if (soldierMail && p.active && reports >= 5) {
++        const char* paths[] = {"TEMP\\finances.dat", "TEMP\\History.dat", "TEMP\\files.dat"};
++        check(opens < 3 && opens == closes && reports == opens + 5 && !std::strcmp(name, paths[opens]) &&
++              options == (FILE_ACCESS_WRITE | FILE_CREATE_ALWAYS) && !del);
++        ++opens;
++        if ((opens == 1 && mailCase == MailCase::Finances) || (opens == 2 && mailCase == MailCase::History) ||
++            (opens == 3 && mailCase == MailCase::Files)) return 0;
++        return 500 + opens;
++    }
+     if (loadProbe.enabled) {
+         check(p.active && gameStatePreserved() && untouched() && !p.world && name &&
+               options == (FILE_ACCESS_READ | FILE_OPEN_EXISTING) && !del && !profile && !loadProbe.closes);
+@@ -1555,6 +1592,10 @@
+     } catch (...) { mark(ReadError); throw; }
+ }
+ extern "C" void __wrap__Z9FileClosej(HWFILE file) {
++    if (soldierMail && p.active && reports >= 5) {
++        check(file == 500 + opens && ++closes == opens);
++        return;
++    }
+     if (loadProbe.enabled) {
+         check(p.active && file == 0 && loadProbe.opens == 1 && !loadProbe.closes);
+         ++loadProbe.closes;
+@@ -1664,13 +1705,39 @@
+     mark(Profile);
+     return FALSE;
+ }
++extern "C" BOOLEAN __real__Z21TacticalRemoveSoldier9SoldierID(SoldierID);
++extern "C" BOOLEAN __wrap__Z21TacticalRemoveSoldier9SoldierID(SoldierID id) {
++    if (!soldierMail || !p.active || reports != 4) return __real__Z21TacticalRemoveSoldier9SoldierID(id);
++    check(id.i == removed++);
++    return TRUE;
++}
++extern "C" void __real__Z17RenderProgressBarhj(UINT8, UINT32);
++extern "C" void __wrap__Z17RenderProgressBarhj(UINT8 id, UINT32 percent) {
++    if (!soldierMail || !p.active) __real__Z17RenderProgressBarhj(id, percent);
++}
++extern "C" BOOLEAN __real__Z30LoadStrategicInfoFromSavedFilePPc(CHAR8**);
++extern "C" BOOLEAN __wrap__Z30LoadStrategicInfoFromSavedFilePPc(CHAR8** cursor) {
++    if (!soldierMail) return __real__Z30LoadStrategicInfoFromSavedFilePPc(cursor);
++    check(reports == 9 && emails == 1 && ++strategies == 1 && !gfBufferLoadFailed);
++    if (mailCase == MailCase::Throw) throw AtEventReader;
++    if (mailCase == MailCase::StrategyBuffer) gfBufferLoadFailed = TRUE;
++    return FALSE;
++}
+ extern "C" void __real__Z32SetRelativeStartAndEndPercentagehttPw(UINT8, UINT16, UINT16, STR16);
+ extern "C" void __wrap__Z32SetRelativeStartAndEndPercentagehttPw(UINT8 id, UINT16 start, UINT16 end, STR16 label) {
+     if (!eventPrefixMatrix) return __real__Z32SetRelativeStartAndEndPercentagehttPw(id, start, end, label);
++    if (soldierMail && reports >= 4) {
++        const wchar_t* next[] = {L"Finances Data File...", L"History File...", L"The Laptop FILES file...",
++                                 L"Email...", L"Strategic Information...", L"UnderGround Information..."};
++        check(!id && reports < 10 && !std::wcscmp(label, next[reports - 4]) &&
++              start == reports + 27 && end == start + 1);
++        if (++reports == 10) throw AtSoldiers;
++        return;
++    }
+     const wchar_t* labels[] = {L"Strategic Events...", L"Laptop Info", L"Merc Profiles...", L"Soldier Structure..."};
+     check(entryPhase == 2 && !id && reports < 4 && !std::wcscmp(label, labels[reports]) &&
+           start == (reports ? 1 : 0) && end == (reports == 3 ? 31 : 1));
+-    if (++reports == 4) throw AtSoldiers;
++    if (++reports == 4 && !soldierMail) throw AtSoldiers;
+ }
+ extern "C" BOOLEAN __real__Z32LoadStrategicEventsFromSavedGamePPc(CHAR8**);
+ extern "C" BOOLEAN __wrap__Z32LoadStrategicEventsFromSavedGamePPc(CHAR8** cursor) {
+@@ -1763,6 +1830,24 @@
+         mark(EventReader);
+         if (eventPrefixMatrix && eventCaseNow != EventCase::Throw) return result;
+         throw AtEventReader;
++    }
++    if (soldierMail && reports >= 4) {
++        // The profile fixture ends here. Supply inactive slots, empty files and an empty inbox.
++        check(cursor == gpLoadBufferStart + giLoadBufferSize);
++        if (reports == 4) {
++            check(removed == TOTAL_SOLDIERS && length == 1 && !std::strcmp(label, "Soldier active flag"));
++            ++slots;
++            if (mailCase == MailCase::Soldier) return FALSE;
++            if (mailCase == MailCase::SoldierBuffer && slots == TOTAL_SOLDIERS) gfBufferLoadFailed = TRUE;
++        } else if (reports == 8) {
++            check(length == 4 && !std::strcmp(label, "Num of emails") && ++emails == 1);
++            if (mailCase == MailCase::Mail) return FALSE;
++            if (mailCase == MailCase::MailBuffer) gfBufferLoadFailed = TRUE;
++        } else {
++            check(reports >= 5 && reports <= 7 && length == 4 && !std::strcmp(label, "Temp file size"));
++        }
++        std::memset(destination, 0, length);
++        return TRUE;
+     }
+     if (eventPrefixMatrix && reports >= 2)
+         return __real__Z18LoadDataFromBufferPvRPciPKc(destination, cursor, length, label);
+@@ -2414,8 +2499,10 @@
+     clockMatrix = clockEffects || (argc == 2 && !std::strcmp(argv[1], "--tactical-clock"));
+ #ifdef P710_RUST_SAVE
+     eventPrefixEffects = argc == 2 && !std::strcmp(argv[1], "--event-prefix-effects");
+-#endif
+-    eventPrefixMatrix = eventPrefixEffects || (argc == 2 && !std::strcmp(argv[1], "--event-prefix"));
++    soldierEffects = argc == 2 && !std::strcmp(argv[1], "--soldier-mail-effects");
++#endif
++    soldierMail = soldierEffects || (argc == 2 && !std::strcmp(argv[1], "--soldier-mail"));
++    eventPrefixMatrix = soldierMail || eventPrefixEffects || (argc == 2 && !std::strcmp(argv[1], "--event-prefix"));
+     eventCases = eventPrefixMatrix || clockMatrix || eventEffects || laptopCases || (argc == 2 && !std::strcmp(argv[1], "--event-preflight"));
+     const bool commit = chain || fixedEffect || eventCases || (argc == 2 && !std::strcmp(argv[1], "--commit"));
+     const bool semantic = argc == 2 && !std::strcmp(argv[1], "--semantic");
+@@ -2520,7 +2607,8 @@
+         ClockCase::ThrowEntry, ClockCase::Normal};
+     constexpr EventCase eventRuns[] = {EventCase::Reject, EventCase::Buffer, EventCase::LaptopBuffer,
+         EventCase::LaptopFalse, EventCase::ProfileReject, EventCase::Throw, EventCase::Normal};
+-    const unsigned runs = eventPrefixEffects ? 5u : eventPrefixMatrix ? 7u : clockEffects ? 6u : clockMatrix ? 4u : chain ? (handoffEffects ? 14u : teardownEffects || poolRouteEffects || chainFaults || prefixEffects || gateEffects ? 6u : 2u) : teamEffects ? sizeof teamCases / sizeof *teamCases : sourceEffect ? prefixRuns : semanticEffects ? 4 * prefixRuns :
++    const unsigned runs = soldierEffects ? 5u : soldierMail ? 18u :
++        eventPrefixEffects ? 5u : eventPrefixMatrix ? 7u : clockEffects ? 6u : clockMatrix ? 4u : chain ? (handoffEffects ? 14u : teardownEffects || poolRouteEffects || chainFaults || prefixEffects || gateEffects ? 6u : 2u) : teamEffects ? sizeof teamCases / sizeof *teamCases : sourceEffect ? prefixRuns : semanticEffects ? 4 * prefixRuns :
+         inputMatrix ? 2 * (sizeof cases / sizeof *cases) : inputDispatch ? 24u :
+         headerDispatch ? 30u : headerMatrix ? 6u : inventoryMatrix ? 12u : optionCommit ? 5u : fixedEffect ? 2 * prefixRuns : semantic
+         ? sizeof semanticScenarios / sizeof *semanticScenarios
+@@ -2645,10 +2733,14 @@
+         if (eventPrefixMatrix) {
+             eventRead = true;
+             reports = eventCalls = laptopCalls = 0;
+-            eventCaseNow = eventPrefixEffects ? EventCase::Normal : eventRuns[iCase];
++            eventCaseNow = soldierMail || eventPrefixEffects ? EventCase::Normal : eventRuns[iCase];
++            removed = slots = opens = closes = emails = strategies = 0;
++            if (soldierMail) mailCase = soldierEffects || iCase % 2 ? MailCase::Normal : MailCase(iCase / 2);
+ #ifdef P710_RUST_SAVE
+             constexpr unsigned damage[] = {2, 1, 4, 3, 0};
+             eventPlans = eventPlanChecks = 0;
++            mailPlans = mailChecks = 0;
++            mailFault = soldierEffects ? damage[iCase] : 0;
+             eventPlanFault = eventPrefixEffects ? damage[iCase] : 0;
+ #endif
+         }
+@@ -2803,7 +2895,8 @@
+         }
+         if (eventPrefixMatrix) {
+             check(eventPlans == eventPlanChecks && eventPlans == (eventPlanFault ? 2u : 1u));
+-            if (eventPlanFault == 2 || eventPlanFault == 4) {
++            if (soldierMail) check(mailPlans == mailChecks && mailPlans == (mailFault ? 2u : 1u));
++            if (eventPlanFault == 2 || eventPlanFault == 4 || mailFault == 2 || mailFault == 4) {
+                 check(!outcome && !result && !p.world && !reports && !eventCalls && !laptopCalls && !entryPhase &&
+                       !p.buffer && p.frees == 1 && !p.backendOwned && !gpLoadBufferStart && !giLoadBufferSize &&
+                       gameStatePreserved() && LastLoadAttemptPreservedCurrentState());
+@@ -2833,6 +2926,26 @@
+             }
+         }
+ #endif
++        if (soldierMail) {
++            constexpr unsigned expected[] = {4,4,5,6,7,8,8,9,9,10};
++            const auto stage = expected[unsigned(mailCase)];
++            const bool failed = mailCase == MailCase::SoldierBuffer || mailCase == MailCase::Mail ||
++                                mailCase == MailCase::MailBuffer || mailCase == MailCase::StrategyBuffer;
++            check(!result && p.world == 12 && !LastLoadAttemptPreservedCurrentState() && entryPhase == 2 &&
++                  !p.buffer && p.frees == 1 && !p.backendOwned && !gpLoadBufferStart && !giLoadBufferSize &&
++                  eventCalls == 1 && laptopCalls == 1 && reports == stage && removed == TOTAL_SOLDIERS &&
++                  slots == (mailCase == MailCase::Soldier ? 1u : TOTAL_SOLDIERS) &&
++                  opens == (stage >= 8 ? 3 : stage - 4) && closes == (stage >= 8 ? 3 : opens ? opens - 1 : 0) &&
++                  emails == unsigned(stage >= 8) && strategies == unsigned(stage >= 9) &&
++                  outcome == (stage == 10 ? unsigned(AtSoldiers) : mailCase == MailCase::Throw ? unsigned(AtEventReader) : 0u) &&
++                  bool(gfBufferLoadFailed) == failed);
++            if (!p.ok) {
++                std::fprintf(stderr, "soldier/mail %u: outcome %u reports %u slots %u files %u/%u mail %u strategy %u flag %u\n",
++                             iCase, outcome, reports, slots, opens, closes, emails, strategies, unsigned(gfBufferLoadFailed));
++                return 1;
++            }
++            continue;
++        }
+         if (eventPrefixMatrix) {
+             const bool complete = eventCaseNow == EventCase::Normal || eventCaseNow == EventCase::LaptopFalse;
+             const bool profileError = eventCaseNow == EventCase::ProfileReject;
+@@ -3009,6 +3122,10 @@
+         std::puts("input: zero rejects before teardown; shifted laptop span falls back with both attachments");
+     else if (laptopCases)
+         std::puts("input: absent laptop and four short blocks rejected before teardown; four exact prefixes accepted");
++    else if (soldierEffects)
++        std::puts("PASS: soldier mail plan retries before teardown and clean followup");
++    else if (soldierMail)
++        std::puts("PASS: soldiers, transfers, mail and strategy through underground progress");
+     else if (eventPrefixEffects)
+         std::puts("PASS: event prefix retries before teardown and clean followup");
+     else if (eventPrefixMatrix)

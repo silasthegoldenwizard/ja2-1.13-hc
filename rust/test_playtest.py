@@ -1540,6 +1540,24 @@ class HeldPoolObserverTests(unittest.TestCase):
 
 
 class LaunchReportTests(unittest.TestCase):
+    def test_only_counted_three_item_scene_requires_debug(self):
+        import io
+        import runpy
+        main = runpy.run_path(str(Path(__file__).with_name("playtest.py")))["main"]
+        base = ["playtest.py", "gesamt", "--sector-cross", "--rust-calls"]
+        scene = "--expect-a9-three-items"
+        lock = Mock(side_effect=RuntimeError("build reached"))
+        with patch.dict(main.__globals__, locked=lock):
+            with patch("sys.argv", [*base, scene, "--release"]), patch("sys.stderr", io.StringIO()) as err:
+                with self.assertRaises(SystemExit) as exit_:
+                    main()
+                self.assertEqual(exit_.exception.code, 2)
+                self.assertIn("--expect-a9-three-items benötigt Debug", err.getvalue())
+                lock.assert_not_called()
+            for args in ([*base, scene], [*base, "--release"], ["playtest.py", "save", "--release"]):
+                with patch("sys.argv", args), self.assertRaisesRegex(RuntimeError, "build reached"):
+                    main()
+
     def test_save_and_cold_load_have_distinct_counter_reports(self):
         import ast
         from parity_cache import require
@@ -1635,6 +1653,12 @@ class ReaderCompatibilityCountsTests(unittest.TestCase):
         names = {"ja2_save_teardown_plan", "ja2_save_teardown_plan_confirm",
                  "ja2_save_inventory_init_plan", "ja2_save_inventory_init_plan_confirm",
                  "ja2_save_tactical_clock_plan", "ja2_save_tactical_clock_plan_confirm",
+                 "ja2_save_load_return_plan", "ja2_save_load_return_plan_confirm",
+                 "ja2_save_section_final_plan", "ja2_save_section_final_plan_confirm",
+                 "ja2_save_key_mines_plan", "ja2_save_key_mines_plan_confirm",
+                 "ja2_save_quest_npc_plan", "ja2_save_quest_npc_plan_confirm",
+                 "ja2_save_group_maps_plan", "ja2_save_group_maps_plan_confirm",
+                 "ja2_save_soldier_mail_plan", "ja2_save_soldier_mail_plan_confirm",
                  "ja2_save_event_prefix_plan", "ja2_save_event_prefix_plan_confirm"}
         counts = calls.parse("\n".join(f"{n} 2 0" for n in names), names)
         self.assertEqual(calls.check_teardown(counts, 1, 1), names)
@@ -1781,6 +1805,140 @@ int main(int argc, char**) {
                            input=source, cwd=root, text=True, check=True)
             for extra in ([], ["missing"]):
                 subprocess.run([exe, *extra], cwd=root, check=True)
+
+    def test_save_pause_screen_bytes(self):
+        import shutil
+        import subprocess
+
+        cxx = shutil.which("clang++-23") or shutil.which("c++")
+        self.assertIsNotNone(cxx)
+        source = """
+#include <cassert>
+#include <cstdint>
+#include <cstring>
+int main() {
+    bool saveEntryInvalid = false, saveReturnInvalid = false;
+    int id = 8;
+    struct { uint8_t next[45]; } observed = {{
+        2,17,3,4,5,6,7,10,11,11,11,12,13,14,15,16,17,18,22,22,22,22,23,24,0,7,
+        22,22,22,22,22,19,22,22,22,20,22,22,22,22,22,22,22,21,22}};
+    auto entry = [&]{ return ENTRY_CHECK; };
+    assert(!entry());
+    observed.next[1] = 0;
+    assert(entry());
+    {
+        struct { uint8_t next[25]; } observed = {{
+            1,2,3,4,5,6,7,8,9,10,17,12,13,14,15,16,17,18,19,20,21,22,17,14,19}};
+        auto finish = [&]{ return RETURN_CHECK; };
+        assert(!finish());
+        observed.next[10] = 0;
+        assert(finish());
+        observed.next[10] = 17;
+        observed.next[22] = 0;
+        assert(finish());
+    }
+}
+"""
+        source = source.replace("ENTRY_CHECK", calls.status_test("ja2_save_entry_plan"))
+        source = source.replace("RETURN_CHECK", calls.status_test("ja2_save_return_plan"))
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "pause"
+            subprocess.run([cxx, "-std=c++17", "-x", "c++", "-", "-o", exe],
+                           input=source, cwd=tmp, text=True, check=True)
+            subprocess.run([exe], cwd=tmp, check=True)
+
+    def test_save_entry_counts(self):
+        names = {"ja2_save_entry_plan", "ja2_save_entry_plan_confirm",
+                 "ja2_save_header_state_plan", "ja2_save_header_state_plan_confirm",
+                 "ja2_save_description_plan", "ja2_save_description_plan_confirm",
+                 "ja2_save_header_sector_plan", "ja2_save_header_sector_plan_confirm",
+                 "ja2_save_writer_tail_plan", "ja2_save_writer_tail_plan_confirm",
+                 "ja2_save_writer_campaign_plan", "ja2_save_writer_campaign_plan_confirm",
+                 "ja2_save_writer_postal_plan", "ja2_save_writer_postal_plan_confirm",
+                 "ja2_save_writer_combat_plan", "ja2_save_writer_combat_plan_confirm",
+                 "ja2_save_writer_militia_plan", "ja2_save_writer_militia_plan_confirm",
+                 "ja2_save_writer_quest_plan", "ja2_save_writer_quest_plan_confirm",
+                 "ja2_save_writer_laptop_plan", "ja2_save_writer_laptop_plan_confirm",
+                 "ja2_save_clock_write", "ja2_save_laptop_write",
+                 "ja2_save_writer_prefix_plan", "ja2_save_writer_prefix_plan_confirm",
+                 "ja2_save_writer_fixed_plan", "ja2_save_writer_fixed_plan_confirm",
+                 "ja2_save_writer_tables_plan", "ja2_save_writer_tables_plan_confirm",
+                 "ja2_save_dealer_write", "ja2_save_bullet_write", "ja2_save_physics_write",
+                 "ja2_save_explosion_write",
+                 "ja2_save_team_turn_write", "ja2_save_creature_write",
+                 "ja2_save_strategic_ai_write",
+                 "ja2_save_schedule_write",
+                 "ja2_save_cursor_write",
+                 "ja2_save_campaign_stats_write", "ja2_save_incident_stats_write",
+                 "ja2_save_dynamic_dialogue_write", "ja2_save_pmc_write",
+                 "ja2_save_asd_write", "ja2_save_individual_militia_write",
+                 "ja2_save_merc_availability_write",
+                 "ja2_save_lua_globals_write",
+                 "ja2_save_autosave_slots_write",
+                 "ja2_save_email_data_write",
+                 "ja2_save_hidden_towns_write",
+                 "ja2_save_briefing_write",
+                 "ja2_save_encyclopedia_write",
+                 "ja2_save_rebel_write",
+                 "ja2_save_general_write",
+                 "ja2_save_mines_write",
+                 "ja2_save_patrol_write",
+                 "ja2_save_movement_write",
+                 "ja2_save_sector_write",
+                 "ja2_save_knowledge_write", "ja2_save_lua_write",
+                 "ja2_save_opponent_write",
+                 "ja2_save_message_write", "ja2_save_map_temp_write",
+                 "ja2_save_merc_profiles_write", "ja2_save_soldiers_write",
+                 "ja2_save_merc_profile_write", "ja2_save_soldier_write", "ja2_save_merc_path_write",
+                 "ja2_save_vehicle_write", "ja2_save_vehicle_movement_write",
+                 "ja2_save_renewal_write", "ja2_save_leave_write",
+                 "ja2_save_orders_write", "ja2_save_shipping_write",
+                 "ja2_save_npc_quotes_write", "ja2_save_backup_quotes_write", "ja2_save_civ_quotes_write",
+                 "ja2_save_return_plan", "ja2_save_return_plan_confirm"}
+        for saves in (0, 1, 3):
+            outer = "ja2_save_individual_militia_write"
+            record = "ja2_save_militia_record_write"
+            counts = calls.parse("\n".join(f"{n} {saves} 0" + (" 0" if n == outer else "") for n in names), names)
+            counts[record] = dict(aufrufe=0, status_abweichend=0)
+            embedded = "ja2_save_embedded_write"
+            counts[embedded] = dict(aufrufe=4 * saves, status_abweichend=0)
+            counts["ja2_save_merc_profile_write"]["aufrufe"] = 255 * saves
+            item = "ja2_save_dealer_item_write"
+            real = "ja2_save_real_object_write"
+            counts[real] = dict(aufrufe=0, status_abweichend=0)
+            for visits, wrong in [(int(not saves), 0), (saves, 1)]:
+                with self.assertRaises(RuntimeError):
+                    calls.check_save_entry(dict(counts, **{item: dict(aufrufe=visits, status_abweichend=wrong)}), saves, active=saves)
+            counts[item] = dict(aufrufe=saves * 30, status_abweichend=0)
+            for name in calls.MERC_WRITERS:
+                with self.assertRaises(RuntimeError):
+                    calls.check_save_entry(dict(counts, **{name: dict(aufrufe=counts[name]["aufrufe"] + 1,
+                                                                       status_abweichend=0)}), saves, active=saves)
+            for visits, wrong in [(1, 0), (0, 1)]:
+                with self.assertRaises(RuntimeError):
+                    calls.check_save_entry(dict(counts, **{record: dict(aufrufe=visits, status_abweichend=wrong)}), saves, active=saves)
+            if saves:
+                nested = {**counts, outer: dict(counts[outer], mitglieder=7), record: dict(aufrufe=7, status_abweichend=0)}
+                self.assertEqual(calls.check_save_entry(nested, saves, active=saves), names | {item, record, embedded})
+            for visits, wrong in [(50 * saves + 1, 0), (0, 1)]:
+                with self.assertRaises(RuntimeError):
+                    calls.check_save_entry(dict(counts, **{real: dict(aufrufe=visits, status_abweichend=wrong)}), saves, active=saves)
+            if saves:
+                full = dict(counts, **{real: dict(aufrufe=50 * saves, status_abweichend=0)})
+                self.assertEqual(calls.check_save_entry(full, saves, active=saves), names | {item, real, embedded})
+            self.check_soldier_writers(counts, saves, names | {item, embedded} if saves else set())
+            for visits, wrong in [(abs(4 * saves - 1), 0), (4 * saves, 1)]:
+                with self.assertRaises(RuntimeError):
+                    calls.check_save_entry(dict(counts, **{embedded: dict(aufrufe=visits, status_abweichend=wrong)}), saves, active=saves)
+            for name in names:
+                damaged = counts.copy()
+                del damaged[name]
+                with self.assertRaises(RuntimeError):
+                    calls.check_save_entry(damaged, saves, active=saves)
+                for visits, wrong in [(saves + 1, 0), (saves, 1), (abs(saves - 1), 0)]:
+                    damaged[name] = dict(aufrufe=visits, status_abweichend=wrong)
+                    with self.assertRaises(RuntimeError):
+                        calls.check_save_entry(damaged, saves, active=saves)
 
     def test_load_slot_counts(self):
         names = {"ja2_save_load_slot", "ja2_save_load_slot_confirm"}
@@ -2253,6 +2411,75 @@ int main(int argc, char**) {
                     with self.assertRaisesRegex(RuntimeError, key):
                         check({**counts, key: {**row, field: row[field] + 1}}, attempts)
 
+    def test_map_record_native_unwind(self):
+        import shutil
+        import subprocess
+
+        cxx = shutil.which("clang++-23") or shutil.which("c++")
+        if not cxx:
+            self.skipTest("C++17-Compiler fehlt")
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            header = root / "ja2_save.h"
+            names = set(calls.MAP_RECORD_NATIVE)
+            self.assertEqual(len(names), 3)
+            header.write_text("#include <stdint.h>\nstruct Ja2ObjectWriteHost {};\n" + "".join(
+                f"uint32_t {name}(struct Ja2ObjectWriteHost host);\n" for name in sorted(names)))
+            source = calls.source([header], names, subset=True) + r"""
+#include <cassert>
+#include <exception>
+struct Failure {};
+static const auto failure = std::make_exception_ptr(Failure{});
+static uint32_t status;
+"""
+            for name, native in calls.MAP_RECORD_NATIVE.items():
+                source += f"""
+extern "C" uint32_t __real_{name}(Ja2ObjectWriteHost) {{ return status; }}
+extern "C" void __real_{native}(int visits, unsigned short fail) {{
+    for (int i = 0; i < visits; ++i) __wrap_{name}({{}});
+    if (fail) std::rethrow_exception(failure);
+}}
+void check_{name}() {{
+    unsigned entries = 0, calls = 0, errors = 0, mismatches = 0;
+    auto step = [&](int visits, bool fail, uint32_t reply) {{
+        status = reply;
+        try {{
+            __wrap_{native}(visits, fail);
+            assert(!fail);
+        }} catch (const Failure&) {{
+            assert(fail && std::current_exception() == failure);
+        }}
+        ++entries;
+        calls += visits;
+        errors += reply == 1 ? 0 : visits;
+        mismatches += visits != 1;
+        assert(native_{name} == entries && calls_{name} == calls);
+        assert(other_{name} == errors && mismatch_{name} == mismatches);
+    }};
+    for (bool fail : {{true, false}}) {{
+        step(1, fail, 1);
+        step(1, false, 1);
+        step(0, fail, 1);
+        step(1, false, 1);
+        step(2, fail, 1);
+        step(1, false, 1);
+        assert(entries == calls && mismatches != 0);
+        step(1, fail, 0);
+        step(1, false, 1);
+    }}
+}}
+"""
+            source += "int main() {\n" + "".join(f"check_{name}();\n" for name in sorted(names))
+            source += "return !writeRustCalls();\n}\n"
+            exe = root / "map-record"
+            subprocess.run([cxx, "-std=c++17", "-x", "c++", "-", "-o", exe],
+                           input=source, cwd=root, text=True, check=True)
+            subprocess.run([exe], cwd=root, check=True)
+            data = (root / "rust-calls.dat").read_text()
+            self.assertEqual(sorted(data.splitlines()), [f"{name} 16 2 16 4" for name in sorted(names)])
+            with self.assertRaisesRegex(RuntimeError, "native Kartenaufrufe"):
+                calls.parse(data, names)
+
     def test_sector_file_visits(self):
         name = "ja2_save_sector_file"
         check = calls.check_sector_file_visits
@@ -2260,16 +2487,574 @@ int main(int argc, char**) {
             for n in (minimum, minimum + 1):
                 counts = {name + suffix: {"aufrufe": n, "status_abweichend": 0}
                           for suffix in ("", "_confirm")}
-                self.assertEqual(set(check(counts, attempts, cold=cold)), set(counts))
+                counts.update({key: dict(aufrufe=n, status_abweichend=0) for key in calls.MAP_TRANSFERS})
+                counts["ja2_save_map_load"]["aufrufe"] = attempts
+                counts["ja2_save_map_items_flush"]["aufrufe"] = 0 if cold else attempts
+                self.assertEqual(set(check(counts, attempts, cold=cold)),
+                                 {key for key, row in counts.items() if row["aufrufe"]})
                 self.assertEqual(check({name: counts[name]}, attempts, cold=cold, legacy=True), (name,))
                 for key, row in counts.items():
                     with self.assertRaisesRegex(RuntimeError, key):
                         check({k: v for k, v in counts.items() if k != key}, attempts, cold=cold)
                     for field in row:
+                        if field == "aufrufe" and key in (calls.SECTOR_FLOW | calls.WORLD_STORE | calls.WORLD_BOMBS | calls.WORLD_SLOTS | calls.SECTOR_TRANSFER | calls.NPC_TEMP | calls.WORLD_MAP | calls.POOL_QUERY | calls.POOL_ACCESS | calls.POOL_VISIBILITY | calls.POOL_LOCATOR | calls.POOL_GRAPHIC | calls.MOVE_HOSTS.keys() | {calls.MAP_REPLAY} | calls.MAP_ROOFS | calls.MAP_REWRITE | calls.MAP_RECORD | calls.MAP_APPLY | calls.MAP_CACHE | calls.MAP_REVEALED | calls.MAP_CORPSES | calls.MAP_DOORS | calls.MAP_ITEMS - {"ja2_save_map_items_flush"}
+                                                         | calls.PRESERVED | calls.LINKS | calls.ORDER | calls.PLACEMENT | calls.MAP_NESTED | calls.INSERT_HOSTS.keys() | {"ja2_save_map_add", "ja2_save_map_retrieve"}):
+                            continue
                         with self.assertRaisesRegex(RuntimeError, key):
                             check({**counts, key: {**row, field: row[field] + 1}}, attempts, cold=cold)
             with self.assertRaisesRegex(RuntimeError, name):
                 check({k: {**v, "aufrufe": minimum - 1} for k, v in counts.items()}, attempts, cold=cold)
+
+    def test_pool_host_binding(self):
+        import shutil
+        import subprocess
+
+        cxx = shutil.which("clang++-23") or shutil.which("c++")
+        if not cxx:
+            self.skipTest("C++17-Compiler fehlt")
+        lookup, handle = "ja2_save_pool_query_lookup", "ja2_save_pool_locator_handle"
+        add, remove = "ja2_save_pool_graphic_add", "ja2_save_pool_graphic_remove"
+        move = "ja2_save_pool_move_remove"
+        names = {lookup, handle, add, remove, move} | calls.INSERT_RESULTS
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            header = root / "ja2_save.h"
+            header.write_text("#include <stdint.h>\nstruct Ja2ObjectWriteHost { void* context; "
+                              "void (*event)(void*, uint8_t, uint32_t, uint8_t); };\n" + "".join(
+                                  f"uint32_t {name}(struct Ja2ObjectWriteHost host);\n" for name in names))
+            code = calls.source([header], names, subset=True) + r"""
+namespace { struct PoolQueryHost {}; struct PoolLocatorHost {}; }
+namespace { struct PoolGraphicAddHost {}; struct PoolGraphicRemoveHost {}; }
+namespace { struct PoolMoveRemoveHost {}; }
+namespace { struct PoolInsertAddHost {}; struct PoolInsertIndexedHost {}; struct PoolInsertInternalHost {}; }
+template<class T> struct ObjectWriteHost {
+    static void Event(void*, uint8_t, uint32_t, uint8_t) {}
+};
+extern "C" uint32_t __real_ja2_save_pool_query_lookup(Ja2ObjectWriteHost) { return 1; }
+extern "C" uint32_t __real_ja2_save_pool_locator_handle(Ja2ObjectWriteHost) { return 1; }
+extern "C" uint32_t __real_ja2_save_pool_graphic_add(Ja2ObjectWriteHost) { return 1; }
+extern "C" uint32_t __real_ja2_save_pool_graphic_remove(Ja2ObjectWriteHost) { return 1; }
+extern "C" uint32_t __real_ja2_save_pool_move_remove(Ja2ObjectWriteHost) { return 1; }
+uint32_t result;
+extern "C" uint32_t __real_ja2_save_pool_insert_add(Ja2ObjectWriteHost) { return result; }
+extern "C" uint32_t __real_ja2_save_pool_insert_indexed(Ja2ObjectWriteHost) { return result; }
+extern "C" uint32_t __real_ja2_save_pool_insert_internal(Ja2ObjectWriteHost) { return result; }
+int main(int argc, char**) {
+    for (unsigned i = 0; i < 2; ++i) {
+        result = i ? 1 : argc == 6 ? 2 : argc == 7 ? UINT32_MAX : 0;
+        count_ja2_save_pool_insert_add(__builtin_return_address(0));
+        __wrap_ja2_save_pool_insert_add({&argc, ObjectWriteHost<PoolInsertAddHost>::Event});
+        count_ja2_save_pool_insert_indexed(__builtin_return_address(0));
+        __wrap_ja2_save_pool_insert_indexed({&argc, ObjectWriteHost<PoolInsertIndexedHost>::Event});
+        __wrap_ja2_save_pool_insert_internal({&argc, ObjectWriteHost<PoolInsertInternalHost>::Event});
+    }
+    Ja2ObjectWriteHost a{&argc, ObjectWriteHost<PoolGraphicAddHost>::Event};
+    Ja2ObjectWriteHost r{&argc, ObjectWriteHost<PoolGraphicRemoveHost>::Event};
+    __wrap_ja2_save_pool_graphic_add(argc == 4 ? r : a);
+    Ja2ObjectWriteHost m{&argc, ObjectWriteHost<PoolMoveRemoveHost>::Event};
+    __wrap_ja2_save_pool_graphic_remove(argc == 4 ? a : argc == 5 ? m : r);
+    __wrap_ja2_save_pool_move_remove(argc == 5 ? r : m);
+    Ja2ObjectWriteHost q{&argc, ObjectWriteHost<PoolQueryHost>::Event};
+    Ja2ObjectWriteHost h{&argc, ObjectWriteHost<PoolLocatorHost>::Event};
+    for (int i = 0; i < 159; ++i)
+        __wrap_ja2_save_pool_query_lookup(argc == 2 || (argc == 3 && i == 5) ? h : q);
+    for (int i = 0; i < 8; ++i) __wrap_ja2_save_pool_locator_handle(argc == 2 ? q : h);
+    return !writeRustCalls();
+}
+"""
+            exe = root / "pool-hosts"
+            subprocess.run([cxx, "-std=c++17", "-O2", "-x", "c++", "-", "-o", exe],
+                           input=code, cwd=root, text=True, check=True)
+            for args in ([], ["swap"], ["one", "wrong"], ["swap", "graphic", "hosts"],
+                         ["swap", "both", "remove", "hosts"], ["abort"] * 5, ["invalid"] * 6):
+                subprocess.run([exe, *args], cwd=root, check=True)
+                path = root / "rust-calls.dat"
+                raw = path.read_text()
+                path.unlink()
+                if len(args) >= 5:
+                    data = drive.pool_host_counts(raw, exe)
+                    for line in data.splitlines():
+                        key = line.split()[0]
+                        if key in calls.INSERT_RESULTS:
+                            self.assertEqual(line.split()[1:7], ["2", "1", str(calls.INSERT_HOSTS[key]), "2", "0", "1"])
+                            with self.assertRaisesRegex(RuntimeError, key):
+                                calls.parse(line, {key})
+                    continue
+                if args:
+                    with self.assertRaisesRegex(RuntimeError, "nativer Aufruf"):
+                        drive.pool_host_counts(raw, exe)
+                    continue
+                data = drive.pool_host_counts(raw, exe)
+                rows = calls.parse(data, names)
+                for key in calls.INSERT_RESULTS:
+                    self.assertEqual((rows[key]["null"], rows[key]["erfolg"], rows[key]["status_abweichend"]), (1, 1, 0))
+                    if key in calls.INSERT_NATIVE:
+                        self.assertEqual(rows[key]["nativ"], 2)
+                        self.assertEqual(rows[key]["sonstige"], 2)
+                        # The return PC now points into the map host's callback.
+                        symbol = "LoadWorldItemsFromMap(signed char**, float, int)"
+                        callback = symbol + "::$_0::operator()(unsigned char, unsigned int, bool) const"
+                        line = next(line for line in raw.splitlines() if line.startswith(key + " "))
+                        table = subprocess.check_output(["nm", "-SC", "--defined-only", exe], text=True)
+                        base = next(int(s.split()[0], 16) for s in table.splitlines() if s.endswith(" count_" + key))
+                        fields = line.split()
+                        self.assertEqual(len(fields), 10)
+                        pc = (base + int(fields[-2]) - 1) % (1 << 64)
+                        from unittest.mock import patch
+                        for caller, expected in ((callback, 2), (symbol, 0), (callback + " extra", 0)):
+                            with patch.object(drive.sp, "check_output", return_value=table + f"{pc:x} 1 t {caller}\n"):
+                                counts = calls.parse(drive.pool_host_counts(line, exe), {key})
+                                self.assertEqual(counts[key]["karte"], expected)
+                        short = next(line for line in raw.splitlines() if line.startswith(key + " ")).rsplit(" ", 2)[0]
+                        with self.assertRaisesRegex(RuntimeError, key):
+                            drive.pool_host_counts(short, exe)
+                    line = next(line for line in data.splitlines() if line.startswith(key + " "))
+                    for bad in (line.rsplit(" ", 1)[0], line.replace(" 2 1 1", " 2 0 1"), line + " 0"):
+                        with self.assertRaisesRegex(RuntimeError, key):
+                            calls.parse(bad, {key})
+                self.assertEqual(rows[lookup]["pool_query_host"], 159)
+                self.assertEqual(rows[handle]["pool_locator_host"], 8)
+                self.assertEqual(rows[add]["add_host"], 1)
+                self.assertEqual(rows[remove]["remove_host"], 1)
+                self.assertEqual(rows[move]["move_remove_host"], 1)
+                with self.assertRaisesRegex(RuntimeError, "Grafik-Host"):
+                    calls.parse(data.replace(add, "placeholder").replace(remove, add).replace("placeholder", remove), names)
+                with self.assertRaisesRegex(RuntimeError, "Pool-Host"):
+                    calls.parse(data.replace("159 0 159", "8 0 159").replace("8 0 0 8", "159 0 0 8"), names)
+
+    def test_a9_three_item_file_counts(self):
+        keys = ["ja2_save_map_items_" + op for op in ("save", "load", "count", "restore", "flush")]
+        for cold in (False, True):
+            for attempts in (1, 3):
+                visits = 294 * attempts * (1 if cold else 2)
+                counts = {name: dict(aufrufe=n, status_abweichend=0) for name, n in (
+                    ("ja2_save_sector_file", visits), ("ja2_save_sector_file_confirm", visits),
+                    ("ja2_save_map_next", visits), ("ja2_save_map_visit", visits),
+                    ("ja2_save_map_load", attempts), ("ja2_save_map_add", 0 if cold else attempts),
+                    ("ja2_save_map_retrieve", attempts))}
+                expected = (0, 1, 1, 1, 0) if cold else (1, 1, 1, 1, 1)
+                counts.update({key: dict(aufrufe=n * attempts, status_abweichend=0)
+                               for key, n in zip(keys, expected, strict=True)})
+
+                sector = sorted(calls.SECTOR_FLOW) + sorted(calls.MAP_CORPSES)
+                for key in calls.WORLD_SLOTS:
+                    n = 3 * attempts + (0 if cold else 8)
+                    if key.endswith(("_resize", "_used")):
+                        n = 1 if cold else 1063
+                    counts[key] = dict(aufrufe=n, status_abweichend=0)
+                    self.assertEqual(calls.status_test(key), "observed != 1")
+                lookup = "ja2_save_pool_query_lookup"
+                ownership = "ja2_save_pool_access_type"
+                added = counts["ja2_save_world_slots_add"]["aufrufe"]
+                type_queries = 0 if cold else 8
+                minimum_queries = 2 * added + type_queries
+                handle = "ja2_save_pool_locator_handle"
+                recount = "ja2_save_pool_locator_recount"
+                for key in calls.POOL_LOCATOR:
+                    n = 7 if key == handle else 3 if key == recount else 0
+                    counts[key] = dict(aufrufe=n, status_abweichend=0)
+                    self.assertEqual(calls.status_test(key), "observed != 1")
+                for key in calls.MOVE_HOSTS.keys() | calls.INSERT_HOSTS.keys():
+                    indexed = 0 if cold else 4
+                    n = added if key.endswith(("_remove", "_internal")) else 0
+                    if key.endswith("_add"):
+                        n = added - indexed
+                    if key.endswith("_indexed"):
+                        n = indexed
+                    counts[key] = {"aufrufe": n, "status_abweichend": 0,
+                                   key.removeprefix("ja2_save_pool_") + "_host": n}
+                    if key in calls.INSERT_RESULTS:
+                        counts[key].update(null=0, erfolg=n)
+                    if key in calls.INSERT_NATIVE:
+                        load = 3 * attempts if key.endswith("_add") else 0
+                        counts[key].update(nativ=n, karte=indexed if not load else 0,
+                                           extra=n-load if load else 0, laden=load, sonstige=0)
+                for key in calls.POOL_GRAPHIC:
+                    counts[key] = dict(aufrufe=0, status_abweichend=0)
+                graphic = ["ja2_save_pool_graphic_" + op for op in ("add", "remove")]
+                for key in graphic:
+                    op = key.rsplit("_", 1)[1]
+                    counts[key] = {"aufrufe": added, "status_abweichend": 0, op + "_host": added}
+                visibility = dict(look=0, reveal=0, on=0, hidden=0, adjust=2*added,
+                                  loop=2*added+4*attempts, obscured=2*added+4*attempts)
+                for op, n in visibility.items():
+                    key = "ja2_save_pool_visibility_" + op
+                    counts[key] = dict(aufrufe=n, status_abweichend=0)
+                    self.assertEqual(calls.status_test(key), "observed != 1")
+                for key in calls.POOL_ACCESS:
+                    counts[key] = dict(aufrufe=type_queries if key == ownership else 0, status_abweichend=0)
+                    self.assertEqual(calls.status_test(key), "observed != 1")
+                for key in calls.POOL_QUERY:
+                    counts[key] = dict(aufrufe=minimum_queries if key == lookup else 0, status_abweichend=0)
+                    self.assertEqual(calls.status_test(key), "observed != 1")
+                for key in calls.WORLD_BOMBS:
+                    counts[key] = dict(aufrufe=0, status_abweichend=0)
+                    self.assertEqual(calls.status_test(key), "observed != 1")
+                store = ((attempts, 0, attempts, 2*attempts, 4*attempts, 0, attempts, 2*attempts)
+                         if cold else (attempts+1, 0, attempts+1, 5*attempts+2, 7*attempts+4,
+                                       attempts, 0, 3*attempts+2))
+                for key, visits in zip(sorted(calls.WORLD_STORE), store, strict=True):
+                    counts[key] = dict(aufrufe=visits, status_abweichend=0)
+                    self.assertEqual(calls.status_test(key), "observed != 1")
+                s, n = (0, attempts) if cold else (attempts, attempts + 1)
+                for key in calls.PRESERVED:
+                    visits = 2*s if key == "ja2_save_preserved_civilian" else 0
+                    counts[key] = dict(aufrufe=visits, status_abweichend=0)
+                    self.assertEqual(calls.status_test(key), "observed != 1")
+                for key in calls.LINKS:
+                    visits = dict(save=s, legacy=0, enemy=attempts, civilian=0, look=0)[key.rsplit("_", 1)[1]]
+                    counts[key] = dict(aufrufe=visits, status_abweichend=0)
+                    self.assertEqual(calls.status_test(key), "observed != 1")
+                for key in calls.ORDER:
+                    visits = dict(count=0, sort=0 if cold else 4, original=2*n, alternate=2*n,
+                                  profile16=0, profile8=0)[key.rsplit("_", 1)[1]]
+                    counts[key] = dict(aufrufe=visits, status_abweichend=0)
+                    self.assertEqual(calls.status_test(key), "observed != 1")
+                for key in calls.PLACEMENT:
+                    visits = dict(add=36, remove=36, basic=36, kill=4, init=1, load=1)[key.rsplit("_", 1)[1]]
+                    counts[key] = dict(aufrufe=visits*n, status_abweichend=0)
+                    self.assertEqual(calls.status_test(key), "observed != 1")
+                for key in calls.MAP_NESTED:
+                    counts[key] = dict(aufrufe=10*n if key.endswith("_placement") else 0, status_abweichend=0)
+                    self.assertEqual(calls.status_test(key), "observed != 1")
+                for key, visits in zip(sorted(calls.WORLD_MAP), (0 if cold else 4, n, n, 0, 0, 0, s), strict=True):
+                    counts[key] = dict(aufrufe=visits, status_abweichend=0)
+                    self.assertEqual(calls.status_test(key), "observed != 1")
+                for key, visits in zip(sorted(calls.NPC_TEMP), (0, 2+attempts, 0, s, 2*s), strict=True):
+                    counts[key] = dict(aufrufe=visits, status_abweichend=0)
+                    self.assertEqual(calls.status_test(key), "observed != 1")
+                for key, visits in zip(sorted(calls.SECTOR_TRANSFER), (attempts, 0, 0, s, 0), strict=True):
+                    counts[key] = dict(aufrufe=visits, status_abweichend=0)
+                    self.assertEqual(calls.status_test(key), "observed != 1")
+                extra = 0 if cold else 2
+                for key, visits in zip(sector, (n, 0, n, s, n+s, 0, extra, attempts, s+extra, n, s), strict=True):
+                    counts[key] = dict(aufrufe=visits, status_abweichend=0)
+                    self.assertEqual(calls.status_test(key), "observed != 1")
+                revealed = ["ja2_save_map_revealed_" + op for op in ("apply", "capture", "load", "save", "set_bit")]
+                per_attempt = (1, 0, 1, 0, 0) if cold else (1, 1, 1, 1, 136)
+                counts.update({key: dict(aufrufe=n * attempts, status_abweichend=0)
+                               for key, n in zip(revealed, per_attempt, strict=True)})
+                apply = ["ja2_save_map_apply_" + op for op in (
+                    "blood", "openable", "damage", "decal", "add_mine", "remove_mine", "window")]
+                for key, n in zip(apply, (6, 62, 0, 0, 0, 0, 0), strict=True):
+                    counts[key] = dict(aufrufe=n * attempts, status_abweichend=0)
+                    self.assertEqual(calls.status_test(key), "observed > 1" if key.endswith("window") else "observed != 1")
+                replay = [calls.MAP_REPLAY, *sorted(calls.MAP_ROOFS)]
+                counts[calls.MAP_REPLAY] = dict(aufrufe=attempts, status_abweichend=0)
+                self.assertEqual(calls.status_test(calls.MAP_REPLAY), "observed != 1")
+                for key in calls.MAP_REWRITE | calls.MAP_ROOFS:
+                    counts[key] = dict(aufrufe=0, status_abweichend=0)
+                    self.assertEqual(calls.status_test(key), "observed > 1")
+                record = sorted(calls.MAP_RECORD)
+                self.assertEqual(len(record), 15)
+                totals = {"add_struct": 1751, "remove_struct": 9} if cold else {
+                    "add_struct": 3501, "remove_struct": 17, "remove_object": 56, "mines": 1, "openable": 62}
+                for key in record:
+                    op = key.removeprefix("ja2_save_map_record_")
+                    extra = {"add_struct": 1751, "remove_struct": 9, "openable": 0 if cold else 62,
+                             "mines": 0 if cold else 1}
+                    n = totals.get(op, 0) + (attempts - 1) * extra.get(op, 0)
+                    counts[key] = dict(aufrufe=n, status_abweichend=0)
+                    if key in calls.MAP_RECORD_NATIVE:
+                        counts[key].update(nativ=n, zuordnung_falsch=0)
+                    self.assertEqual(calls.status_test(key), "observed != 1")
+                cache = ["ja2_save_map_cache_" + op for op in ("enable", "save", "get", "open", "write", "close")]
+                per_attempt = (2, 0, 0, 0, 0, 0) if cold else (4, 68, 68, 68, 68, 0)
+                counts.update({key: dict(aufrufe=n * attempts, status_abweichend=0)
+                               for key, n in zip(cache, per_attempt, strict=True)})
+                doors = ["ja2_save_map_doors_" + op for op in (
+                    "save_table", "load_table", "trash_table", "save_status", "load_status", "trash_status")]
+                visits = (0, attempts, 3, 0, attempts, 2) if cold else (attempts, attempts, 5, attempts, attempts, 3)
+                counts.update({key: dict(aufrufe=n, status_abweichend=0)
+                               for key, n in zip(doors, visits, strict=True)})
+
+                def check(rows):
+                    return calls.check_sector_file_visits(rows, attempts, cold=cold, a9_three_items=True)
+
+                # Both totals still satisfy the lookup floor and the timer bound
+                # after exchanging them (491: 223/28 warm, 159/8 cold).
+                a, b = (159, 8) if cold else (223, 28)
+                a, b = a * attempts, max(b * attempts, minimum_queries)
+                def bound(query, frames):
+                    return {**counts, lookup: dict(aufrufe=query, status_abweichend=0,
+                                                  pool_query_host=query, pool_locator_host=0),
+                            handle: dict(aufrufe=frames, status_abweichend=0,
+                                         pool_query_host=0, pool_locator_host=frames)}
+                measured = bound(a, b)
+                check(measured)
+                check(bound(b, a))
+                for left, right in ((measured[handle], measured[lookup]),
+                                    ({**measured[lookup], "aufrufe": b}, {**measured[handle], "aufrufe": a})):
+                    with self.assertRaisesRegex(RuntimeError, f"{lookup}|{handle}"):
+                        check({**measured, lookup: left, handle: right})
+                counts = bound(minimum_queries, 7)
+                for key, other in zip(graphic, reversed(graphic)):
+                    with self.assertRaisesRegex(RuntimeError, key):
+                        check({**counts, key: counts[other]})
+                    with self.assertRaisesRegex(RuntimeError, key):
+                        check({**counts, key: {**counts[key], "aufrufe": 0}})
+                sector.extend(sorted(calls.POOL_GRAPHIC))
+                sector.extend(sorted(calls.MOVE_HOSTS))
+                sector.extend(sorted(calls.INSERT_HOSTS))
+                self.assertEqual(set(check(counts)), {k for k, v in counts.items() if v["aufrufe"]})
+                plain, indexed_key = "ja2_save_pool_insert_add", "ja2_save_pool_insert_indexed"
+
+                def split_rows(n):
+                    return {**counts,
+                            plain: dict(aufrufe=added-n, status_abweichend=0, insert_add_host=added-n,
+                                        null=0, erfolg=added-n, nativ=added-n, karte=0,
+                                        extra=added-n-3*attempts, laden=3*attempts, sonstige=0),
+                            indexed_key: dict(aufrufe=n, status_abweichend=0, insert_indexed_host=n,
+                                              null=0, erfolg=n, nativ=n, karte=n, extra=0, laden=0, sonstige=0)}
+
+                if cold:
+                    with self.assertRaisesRegex(RuntimeError, indexed_key):
+                        check(split_rows(1))
+                else:
+                    check(split_rows(3))
+                    check(split_rows(5))
+                    wrong = split_rows(added - indexed)
+                    for key in (plain, indexed_key):
+                        for field in ("karte", "extra", "laden", "sonstige"):
+                            wrong[key][field] = counts[key][field]
+                    with self.assertRaisesRegex(RuntimeError, indexed_key):
+                        check(wrong)
+                    # The totals still balance when both consumers choose the
+                    # wrong entry and their native counts move along with them.
+                    wrong = split_rows(added - indexed)
+                    wrong[plain].update(karte=indexed, extra=0, laden=0)
+                    wrong[indexed_key].update(karte=0, extra=added-indexed-3*attempts, laden=3*attempts)
+                    with self.assertRaisesRegex(RuntimeError, indexed_key):
+                        check(wrong)
+                    swapped = split_rows(added - indexed)
+                    for key in (plain, indexed_key):
+                        swapped[key]["nativ"] = counts[key]["nativ"]
+                    with self.assertRaisesRegex(RuntimeError, indexed_key):
+                        check(swapped)
+                    with self.assertRaisesRegex(RuntimeError, indexed_key):
+                        check(split_rows(0))
+                for key in (plain, indexed_key, "ja2_save_pool_insert_internal"):
+                    field = key.removeprefix("ja2_save_pool_") + "_host"
+                    row = counts[key]
+                    if row["erfolg"]:
+                        with self.assertRaisesRegex(RuntimeError, key):
+                            check({**counts, key: {**row, "null": 1, "erfolg": row["erfolg"]-1}})
+                    n = row["aufrufe"] + 1
+                    for replacement in ({**row, field: n}, {**row, field: n, "aufrufe": n}):
+                        with self.assertRaisesRegex(RuntimeError, "ja2_save_pool_insert_"):
+                            check({**counts, key: replacement})
+                    with self.assertRaisesRegex(RuntimeError, key):
+                        check({k: v for k, v in counts.items() if k != key})
+                    with self.assertRaisesRegex(RuntimeError, key):
+                        suffix = f" {n} 0 0 0 {n}" if key in calls.INSERT_NATIVE else ""
+                        calls.parse(f"{key} {n} 0 {calls.INSERT_HOSTS[key]+1} {n} 0 {n}{suffix}\n", {key})
+                for delta in (1, 2):
+                    paired = {**counts, **{k: {**counts[k], "aufrufe": counts[k]["aufrufe"] + delta}
+                                           for k in record if k in ("ja2_save_map_record_add_struct",
+                                                                    "ja2_save_map_record_remove_struct")}}
+                    with self.assertRaisesRegex(RuntimeError, "ja2_save_map_record_"):
+                        check(paired)
+                    for key in calls.MAP_RECORD_NATIVE:
+                        paired[key] = {**paired[key], "nativ": paired[key]["aufrufe"]}
+                    check(paired)
+                for key in calls.MAP_RECORD_NATIVE:
+                    row = counts[key]
+                    for field in ("nativ", "zuordnung_falsch"):
+                        with self.assertRaisesRegex(RuntimeError, key):
+                            check({**counts, key: {**row, field: row[field] + 1}})
+                        with self.assertRaisesRegex(RuntimeError, key):
+                            check({**counts, key: {k: v for k, v in row.items() if k != field}})
+                silent = {**counts, **{k: dict(aufrufe=0, status_abweichend=0) for k in revealed}}
+                calls.check_sector_file_visits(silent, attempts, cold=cold)
+                with self.assertRaisesRegex(RuntimeError, "ja2_save_map_revealed_"):
+                    check(silent)
+                silent = {**counts, **{k: dict(aufrufe=0, status_abweichend=0) for k in cache}}
+                calls.check_sector_file_visits(silent, attempts, cold=cold)
+                with self.assertRaisesRegex(RuntimeError, "ja2_save_map_cache_enable"):
+                    check(silent)
+                silent = {**counts, **{k: dict(aufrufe=0, status_abweichend=0) for k in apply}}
+                calls.check_sector_file_visits(silent, attempts, cold=cold)
+                with self.assertRaisesRegex(RuntimeError, "ja2_save_map_apply_"):
+                    check(silent)
+                silent = {**counts, **{k: dict(aufrufe=0, status_abweichend=0) for k in record}}
+                calls.check_sector_file_visits(silent, attempts, cold=cold)
+                with self.assertRaisesRegex(RuntimeError, "ja2_save_map_record_"):
+                    check(silent)
+                silent = {**counts, calls.MAP_REPLAY: dict(aufrufe=0, status_abweichend=0)}
+                calls.check_sector_file_visits(silent, attempts, cold=cold)
+                with self.assertRaisesRegex(RuntimeError, calls.MAP_REPLAY):
+                    check(silent)
+                sector.extend(sorted(calls.WORLD_STORE | calls.WORLD_BOMBS | calls.SECTOR_TRANSFER | calls.NPC_TEMP | calls.WORLD_MAP))
+                sector.extend(sorted(calls.MAP_NESTED))
+                sector.extend(sorted(calls.PLACEMENT))
+                sector.extend(sorted(calls.ORDER))
+                sector.extend(sorted(calls.LINKS))
+                sector.extend(sorted(calls.PRESERVED))
+                sector.extend(sorted(calls.POOL_QUERY - {lookup}))
+                sector.extend(sorted(calls.POOL_VISIBILITY))
+                sector.extend(sorted(calls.POOL_LOCATOR - {handle, recount}))
+                check(bound(minimum_queries, counts[recount]["aufrufe"]))
+                for key in (handle, recount):
+                    with self.assertRaisesRegex(RuntimeError, key):
+                        check({k: v for k, v in counts.items() if k != key})
+                    for n, bad in ((0, 0), (1, 1), (-1, 0)):
+                        with self.assertRaisesRegex(RuntimeError, key):
+                            check({**counts, key: dict(aufrufe=n, status_abweichend=bad)})
+                    for other in calls.POOL_LOCATOR - {key}:
+                        with self.assertRaisesRegex(RuntimeError, f"{key}|{other}"):
+                            check({**counts, key: counts[other], other: counts[key]})
+                sector.extend(sorted(calls.POOL_ACCESS - {ownership}))
+                for n, bad in ((1 if cold else 0, 0), (added + 1, 0), (type_queries, 1)):
+                    with self.assertRaisesRegex(RuntimeError, ownership):
+                        check({**counts, ownership: dict(aufrufe=n, status_abweichend=bad)})
+                with self.assertRaisesRegex(RuntimeError, ownership):
+                    check({k: v for k, v in counts.items() if k != ownership})
+                for key in calls.POOL_ACCESS - {ownership}:
+                    if type_queries:
+                        with self.assertRaisesRegex(RuntimeError, ownership):
+                            check({**counts, ownership: counts[key], key: counts[ownership]})
+                if not cold:
+                    check({**counts, ownership: dict(aufrufe=7, status_abweichend=0)})
+                    with self.assertRaisesRegex(RuntimeError, lookup):
+                        check({**counts, ownership: dict(aufrufe=9, status_abweichend=0)})
+                check(bound(minimum_queries + 97, 7))
+                for n, bad in ((0, 0), (minimum_queries - 1, 0), (minimum_queries, 1)):
+                    with self.assertRaisesRegex(RuntimeError, lookup):
+                        check({**counts, lookup: dict(aufrufe=n, status_abweichend=bad)})
+                with self.assertRaisesRegex(RuntimeError, lookup):
+                    check({k: v for k, v in counts.items() if k != lookup})
+                for key in calls.POOL_QUERY - {lookup}:
+                    with self.assertRaisesRegex(RuntimeError, lookup):
+                        check({**counts, lookup: counts[key], key: counts[lookup]})
+                for key in calls.WORLD_SLOTS:
+                    with self.assertRaisesRegex(RuntimeError, key):
+                        check({k: v for k, v in counts.items() if k != key})
+                    for field in ("aufrufe", "status_abweichend"):
+                        with self.assertRaisesRegex(RuntimeError, key):
+                            check({**counts, key: {**counts[key], field: counts[key][field] + 1}})
+                    for other in calls.WORLD_SLOTS:
+                        if counts[key] != counts[other]:
+                            with self.assertRaisesRegex(RuntimeError, f"{key}|{other}"):
+                                check({**counts, key: counts[other], other: counts[key]})
+                for group in (revealed, cache, apply, record, replay, sector):
+                    for i, key in enumerate(group):
+                        for other in group[:i]:
+                            if counts[key] != counts[other]:
+                                with self.assertRaisesRegex(RuntimeError, f"{key}|{other}"):
+                                    check({**counts, key: counts[other], other: counts[key]})
+                for key in keys + doors + revealed + cache + apply + record + sector:
+                    row = counts[key]
+                    for n in {0, 1, 2 * attempts, 68, 136, row["aufrufe"] + 1, max(0, row["aufrufe"] - 1)} - {row["aufrufe"]}:
+                        with self.assertRaisesRegex(RuntimeError, f"{key} erwartet .*erhalten {n}"):
+                            check({**counts, key: {**row, "aufrufe": n}})
+                    with self.assertRaisesRegex(RuntimeError, key):
+                        check({k: v for k, v in counts.items() if k != key})
+                    with self.assertRaisesRegex(RuntimeError, key):
+                        check({**counts, key: {**row, "status_abweichend": 1}})
+                broken = {**counts, **{k: dict(aufrufe=99, status_abweichend=0) for k in keys}}
+                with self.assertRaisesRegex(RuntimeError, keys[0]):
+                    check(broken)
+                empty = {**counts, **{k: dict(aufrufe=0, status_abweichend=0) for k in keys[:-1]}}
+                calls.check_sector_file_visits(empty, attempts, cold=cold)
+                with self.assertRaisesRegex(RuntimeError, keys[int(cold)]):
+                    check(empty)
+
+    def test_sector_file_visits_transfer_minimum(self):
+        def check(searches, added, retrieved):
+            counts = {name: dict(aufrufe=n, status_abweichend=0) for name, n in (
+                ("ja2_save_sector_file", searches), ("ja2_save_sector_file_confirm", searches),
+                ("ja2_save_map_next", searches), ("ja2_save_map_visit", 294),
+                ("ja2_save_map_load", 1), ("ja2_save_map_add", added),
+                ("ja2_save_map_retrieve", retrieved))}
+            counts.update({key: dict(aufrufe=0, status_abweichend=0) for key in calls.MAP_ITEMS | calls.MAP_DOORS | calls.MAP_CORPSES | calls.MAP_REVEALED | calls.MAP_APPLY | calls.MAP_CACHE | calls.MAP_RECORD | calls.MAP_REWRITE | calls.MAP_ROOFS | calls.SECTOR_FLOW | calls.WORLD_STORE | calls.WORLD_BOMBS | calls.WORLD_SLOTS | calls.SECTOR_TRANSFER | calls.NPC_TEMP | calls.WORLD_MAP | calls.POOL_QUERY | calls.POOL_ACCESS | calls.POOL_VISIBILITY | calls.POOL_LOCATOR | calls.POOL_GRAPHIC | calls.MOVE_HOSTS.keys() | {calls.MAP_REPLAY}})
+            counts.update({key: dict(aufrufe=0, status_abweichend=0) for key in calls.INSERT_HOSTS.keys() | calls.MAP_NESTED | calls.PLACEMENT | calls.ORDER | calls.LINKS | calls.PRESERVED})
+            return set(calls.check_sector_file_visits(counts, 1, cold=True))
+
+        for added, retrieved in ((0, 0), (0, 6), (3, 3)):
+            with self.subTest(added=added, retrieved=retrieved):
+                with self.assertRaisesRegex(RuntimeError, "Kartentransfers"):
+                    check(301, added, retrieved)
+        empty = check(294, 0, 0)
+        self.assertEqual(check(301, 0, 7), empty | {"ja2_save_map_retrieve"})
+        self.assertEqual(check(301, 3, 4), empty | {"ja2_save_map_add", "ja2_save_map_retrieve"})
+
+    def test_block_visits(self):
+        counts = {n: dict(aufrufe=3, status_abweichend=0) for n in calls.BLOCK_READERS}
+        counts.update({n: dict(aufrufe=0, status_abweichend=0) for n in calls.MAP_EFFECTS})
+        counts[calls.SHELL_READER] = dict(aufrufe=3, status_abweichend=0, physik=0, hinterlassenschaften=0,
+                                          cursor=3, physikplaetze=0, listen=0, posten=0)
+        counts.update({n: dict(aufrufe=0, status_abweichend=0) for n in calls.GROUP_READERS})
+        counts["ja2_save_movement_layout"] = dict(aufrufe=6, status_abweichend=0)
+        counts["ja2_save_waypoints_read"]["aufrufe"] = 6
+        counts["ja2_save_enemy_group_read"]["aufrufe"] = 6
+        counts["ja2_save_soldier_path_count"] = dict(aufrufe=5, status_abweichend=0)
+        path = "ja2_save_merc_path_read"
+        counts[path] = dict(aufrufe=5, status_abweichend=0)
+        counts["ja2_save_replace_quotes_read"] = dict(aufrufe=6, status_abweichend=0)
+        counts["ja2_save_quote_slot_read"] = dict(aufrufe=1590, status_abweichend=0)
+        block = "ja2_save_quote_block_read"
+        counts[block] = dict(aufrufe=0, status_abweichend=0)
+        counts[calls.MINE_LIST_READER] = dict(aufrufe=9, status_abweichend=0)
+        counts[calls.MILITIA_READER] = dict(aufrufe=0, status_abweichend=0)
+        for visits, wrong in [(2, 0), (3, 1)]:
+            counts[calls.INCIDENT_READER] = dict(aufrufe=visits, status_abweichend=wrong)
+            with self.assertRaises(RuntimeError):
+                calls.check_block_visits(counts, 3)
+        counts[calls.INCIDENT_READER] = dict(aufrufe=3, status_abweichend=0)
+        self.assertNotIn(block, calls.check_block_visits(counts, 3))
+        counts[calls.INCIDENT_READER]["aufrufe"] += 1
+        counts[block]["aufrufe"] = 1530
+        self.assertEqual(len(calls.check_block_visits(counts, 3)), 61)
+        for symbol in calls.MAP_EFFECTS:
+            row = dict(aufrufe=2, status_abweichend=0)
+            self.assertIn(symbol, calls.check_block_visits({**counts, symbol: row}, 3))
+            row["status_abweichend"] = 1
+            with self.assertRaises(RuntimeError):
+                calls.check_block_visits({**counts, symbol: row}, 3)
+        self.assertNotIn(calls.SHELL_READER, calls.BLOCK_READERS)
+        full = dict(aufrufe=10, status_abweichend=0, physik=2, hinterlassenschaften=5,
+                    cursor=3, physikplaetze=2, listen=2, posten=5)
+        def verify(row):
+            return calls.check_block_visits({**counts, calls.SHELL_READER: row}, 3)
+        self.assertIn(calls.SHELL_READER, verify(full))
+        for field in ("physik", "hinterlassenschaften", "cursor"):
+            for delta in (-1, 1):
+                with self.assertRaises(RuntimeError):
+                    verify({**full, field: full[field] + delta, "aufrufe": full["aufrufe"] + delta})
+        for change in (dict(physik=3, hinterlassenschaften=4), dict(cursor=2, physik=3),
+                       dict(physikplaetze=1), dict(posten=6), dict(listen=0), dict(listen=6),
+                       dict(status_abweichend=1), dict(aufrufe=9)):
+            with self.assertRaises(RuntimeError):
+                verify({**full, **change})
+        with self.assertRaises(RuntimeError):
+            verify({})
+        for visits, wrong in ((8, 0), (10, 0), (9, 1)):
+            with self.assertRaises(RuntimeError):
+                calls.check_block_visits({**counts, calls.MINE_LIST_READER: dict(aufrufe=visits, status_abweichend=wrong)}, 3)
+        self.assertNotIn(calls.MILITIA_READER, calls.check_block_visits(counts, 3))
+        counts[calls.MILITIA_READER]["aufrufe"] = 2
+        self.assertIn(calls.MILITIA_READER, calls.check_block_visits(counts, 3))
+        with self.assertRaises(RuntimeError):
+            calls.check_block_visits({**counts, calls.MILITIA_READER: dict(aufrufe=2, status_abweichend=1)}, 3)
+        for name in calls.QUOTE_READERS:
+            for key in ("aufrufe", "status_abweichend"):
+                with self.assertRaises(RuntimeError):
+                    calls.check_block_visits({**counts, name: {**counts[name], key: counts[name][key] + 1}}, 3)
+        for visits, wrong in [(4, 0), (6, 0), (5, 1)]:
+            with self.assertRaises(RuntimeError):
+                calls.check_block_visits({**counts, path: dict(aufrufe=visits, status_abweichend=wrong)}, 3)
+        for name in calls.GROUP_READERS:
+            with self.assertRaises(RuntimeError):
+                calls.check_block_visits({**counts, name: dict(aufrufe=7, status_abweichend=0)}, 3)
+            with self.assertRaises(RuntimeError):
+                calls.check_block_visits({**counts, name: {**counts[name], "status_abweichend": 1}}, 3)
+        for name in calls.LEGACY_READERS:
+            with self.assertRaises(RuntimeError):
+                calls.check_block_visits({**counts, name: dict(aufrufe=1, status_abweichend=0)}, 3)
+        for name in calls.BLOCK_READERS:
+            for visits, wrong in [(2, 0), (4, 0), (3, 1)]:
+                with self.assertRaises(RuntimeError):
+                    calls.check_block_visits({**counts, name: dict(aufrufe=visits, status_abweichend=wrong)}, 3)
 
     def test_knowledge_visits(self):
         name = "ja2_save_knowledge_bytes"
@@ -2324,6 +3109,7 @@ int main(int argc, char**) {
         for attempts, stock in ((1, 654), (3, 1854), (3, 1932)):
             counts = {name + suffix: {"aufrufe": attempts if name == names[0] else stock, "status_abweichend": 0}
                       for name in names for suffix in ("", "_confirm")}
+            counts.update({n: dict(aufrufe=stock, status_abweichend=0) for n in calls.DEALER_ITEM_READERS})
             self.assertEqual(set(calls.check_dealer_visits(counts, attempts)), set(counts))
             old = {name: counts[name] for name in names}
             self.assertEqual(calls.check_dealer_visits(old, attempts, legacy=True), names)
@@ -2410,10 +3196,66 @@ int main(int argc, char**) {
                 with self.assertRaises(RuntimeError):
                     calls.check_laptop_visits(counts, 3)
 
+    def test_restore_substitution_outside_mail_section(self):
+        import shutil
+        import subprocess
+
+        cxx = shutil.which("clang++-23") or shutil.which("c++")
+        if not cxx:
+            self.skipTest("C++17-Compiler fehlt")
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            header = root / "ja2_save.h"
+            names = {"ja2_save_soldier_table_read", "ja2_save_restore_file", "ja2_save_load_mail"}
+            header.write_text("#include <stdint.h>\n" + "".join(
+                f"uint32_t {name}(uint32_t host);\n" for name in sorted(names)))
+            observer = Path(calls.__file__).with_name("observer.cpp").read_text()
+            start = observer.index("namespace embedded_calls {")
+            end = observer.index('extern "C" HWFILE __real_', start)
+            source = calls.source([header], names, subset=True) + r"""
+#include <cassert>
+#include <cstring>
+#include <cstdlib>
+using HWFILE = unsigned;
+using UINT32 = uint32_t;
+constexpr UINT32 FILE_ACCESS_WRITE = 1;
+""" + observer[start:end] + r"""
+extern "C" uint32_t __real_ja2_save_soldier_table_read(uint32_t) { return 1; }
+extern "C" uint32_t __real_ja2_save_restore_file(uint32_t) { return 1; }
+extern "C" uint32_t __real_ja2_save_load_mail(uint32_t) { return 1; }
+void load(int inside) {
+    embedded_calls::current.begin();
+    __wrap_ja2_save_soldier_table_read(0);
+    for (int i = 0; i < inside; ++i) __wrap_ja2_save_restore_file(0);
+    __wrap_ja2_save_load_mail(0);
+    for (int i = inside; i < 4; ++i) __wrap_ja2_save_restore_file(0);
+}
+int main() {
+    embedded_calls::current.begin();
+    __wrap_ja2_save_soldier_table_read(0);
+    // Abort before mail, then immediately retry with a complete section.
+    load(3);
+    assert(other_ja2_save_soldier_table_read == 0 && other_ja2_save_restore_file == 0);
+    assert(completedMailSections == 1 && other_ja2_save_load_mail == 0);
+    load(2); // Same four restores, one displaced beyond the mail entry.
+    assert(calls_ja2_save_restore_file == 8 && completedMailSections == 1 && other_ja2_save_load_mail == 1);
+    load(4);
+    assert(completedMailSections == 1 && other_ja2_save_load_mail == 2);
+    load(3);
+    assert(calls_ja2_save_restore_file == 16 && completedMailSections == 2 && other_ja2_save_load_mail == 2);
+}
+"""
+            exe = root / "restore-section"
+            subprocess.run([cxx, "-std=c++17", "-x", "c++", "-", "-o", exe],
+                           input=source, cwd=root, text=True, check=True)
+            subprocess.run([exe], cwd=root, check=True)
+
     def test_embedded_visits_with_old_and_checked_reports(self):
         for suffix in ("", "_checked"):
             counts = {"ja2_save_" + name + suffix: {"aufrufe": visits, "status_abweichend": 0}
                       for name, visits in (("embedded_step", 8), ("restore_next", 16))}
+            counts.update({"ja2_save_restore_file": dict(aufrufe=6, status_abweichend=0),
+                           "ja2_save_load_mail": dict(aufrufe=2, status_abweichend=0)})
             self.assertEqual(set(calls.check_embedded_visits(counts, 2)), set(counts))
             for name in counts:
                 for field, change in (("aufrufe", -1), ("status_abweichend", 1)):
@@ -2428,6 +3270,10 @@ int main(int argc, char**) {
         for suffix in ("", "_checked"):
             counts = {"ja2_save_profile_" + name: {"aufrufe": visits, "status_abweichend": 0}
                       for name, visits in (("count" + suffix, 2), ("action" + suffix, 510), ("items", 510))}
+            counts.update({"ja2_save_profile_" + name + "_read": dict(aufrufe=visits, status_abweichend=0)
+                           for name, visits in (("table", 2), ("inventory", 510), ("opinions", 510))})
+            counts.update({"ja2_save_" + name + "_read": dict(aufrufe=2, status_abweichend=0)
+                           for name in ("tactical", "clock", "laptop", "soldier_table")})
             self.assertEqual(set(calls.check_profile_visits(counts, 2)), set(counts))
             for name in counts:
                 for field in counts[name]:
@@ -2438,6 +3284,33 @@ int main(int argc, char**) {
         with self.assertRaisesRegex(RuntimeError, "count_checked"):
             calls.check_profile_visits(counts, 2)
 
+
+    def check_soldier_writers(self, counts, saves, expected):
+        profile, soldier, path = calls.MERC_WRITERS[1], *calls.MERC_WRITERS[3:]
+        self.assertEqual(calls.check_save_entry(counts, saves, active=saves), expected)
+        # Mail, A9, cold load and cold retry after rejected IPQ.
+        for active in ({0: (0, 7, 14), 1: (7,), 3: (0, 3)}[saves]):
+            written = active if saves else 0
+            rows = {**counts, soldier: dict(aufrufe=written, status_abweichend=0),
+                    path: dict(aufrufe=written, status_abweichend=0)}
+            with self.subTest(saves=saves, active=active):
+                self.assertEqual(calls.check_save_entry(rows, saves, active=active),
+                                 expected if written else expected - {soldier, path})
+                for name in (profile, soldier, path):
+                    missing = rows.copy()
+                    del missing[name]
+                    with self.assertRaises(RuntimeError):
+                        calls.check_save_entry(missing, saves, active=active)
+                    for field in ("aufrufe", "status_abweichend"):
+                        bad = {**rows, name: rows[name].copy()}
+                        bad[name][field] += 1
+                        with self.assertRaises(RuntimeError):
+                            calls.check_save_entry(bad, saves, active=active)
+                for wrong in {0, written + 1, 1284 * saves + 1} - {written}:
+                    bad = {**rows, soldier: dict(rows[soldier], aufrufe=wrong),
+                           path: dict(rows[path], aufrufe=wrong)}
+                    with self.assertRaises(RuntimeError):
+                        calls.check_save_entry(bad, saves, active=active)
 
     def test_explicit_legacy_zero_and_controls(self):
         for old in ("ja2_save_garrison_count", "ja2_save_garrison_links",

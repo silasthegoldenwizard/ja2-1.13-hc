@@ -1,0 +1,612 @@
+diff --git a/Strategic/Strategic Movement.cpp b/Strategic/Strategic Movement.cpp
+--- a/Strategic/Strategic Movement.cpp
++++ b/Strategic/Strategic Movement.cpp
+@@ -64,6 +64,7 @@
+ #include "connect.h"
+ #ifdef P710_RUST_SAVE
+ #include "ja2_save.h"
++#include "SaveBlockRead.h"
+ #include "ObjectWriteHost.h"
+ #endif
+ //forward declarations of common classes to eliminate includes
+@@ -4391,44 +4392,88 @@
+ #ifdef P710_RUST_SAVE
+ static_assert(STRATEGIC_TEAM_GROUPS == 161 && MAXTEAMS == 11 && OUR_TEAM == 0 && ENEMY_TEAM == 1);
+ 
+-static bool LoadMovementWord(CHAR8*& buffer, UINT32& value, const CHAR8* label)
+-{
+-	Ja2MovementWord word;
+-	if (!LoadDataFromBuffer(word.bytes, buffer, sizeof(word.bytes), label)) return false;
+-	const auto decoded = ja2_save_movement_decode(word);
+-	if (!decoded.valid)
+-	{
+-		gfBufferLoadFailed = TRUE;
+-		return false;
+-	}
+-	value = decoded.value;
+-	return true;
++// Distinguish transfer failure from an out-of-range word for the Rust reader.
++static uint32_t LoadMovementWord(CHAR8*& buffer, const CHAR8* label)
++{
++    Ja2MovementWord word;
++    if (!LoadDataFromBuffer(word.bytes, buffer, sizeof(word.bytes), label)) return UINT32_MAX;
++    const auto decoded = ja2_save_movement_decode(word);
++    return decoded.valid ? decoded.value : 256u;
+ }
+ #endif
+ 
+ BOOLEAN LoadStrategicMovementGroupsFromSavedGameFile(CHAR8** ppBuffer)
+ {
+-#ifndef P710_RUST_SAVE
++#ifdef P710_RUST_SAVE
++    GROUP *head = nullptr, *tail = nullptr, *node = nullptr, *scan = nullptr, *old = nullptr;
++    GROUP decoded{};
++    UINT32 saved[8] = {}, rebuilt[8] = {};
++    auto action = [&](uint8_t op, uint32_t) -> uint32_t {
++        switch (op) {
++        case 0: return LoadMovementWord(*ppBuffer, "Strategic Movement Group node amount");
++        case 1: gfBufferLoadFailed = TRUE; break;
++        case 2:
++            decoded = {};
++            return LoadDataFromBuffer(&decoded, *ppBuffer, sizeof(GROUP), "GROUP");
++        case 3: {
++            const auto layout = ja2_save_movement_layout(decoded.usGroupTeam, decoded.ubGroupSize, guiCurrentSaveGameVersion);
++            decoded.usGroupTeam = layout.team;
++            return layout.payload;
++        }
++        case 4:
++            node = (GROUP*)MemAlloc(sizeof(GROUP));
++            if (!node) return 0;
++            *node = decoded;
++            node->pWaypoints = nullptr;
++            node->pPlayerList = nullptr;
++            node->next = nullptr;
++            return 1;
++        case 5: return LoadPlayerGroupListBuffer(ppBuffer, &node);
++        case 6: return LoadEnemyGroupStructFromSavedGameBuffer(ppBuffer, node);
++        case 7: return LoadWayPointListBuffer(ppBuffer, node);
++        case 8: FreeStrategicMovementGroupStorage(node); break;
++        case 9: FreeStrategicMovementGroupListStorage(head); break;
++        case 10:
++            if (tail) tail->next = node;
++            else head = node;
++            tail = node;
++            break;
++        case 11:
++            scan = head;
++            return LoadDataFromBuffer(saved, *ppBuffer, sizeof(saved), "Strategic Movement Group uniqueIDMask");
++        case 12: return scan != nullptr;
++        case 13:
++            MarkGroupID(rebuilt, scan->ubGroupID, true);
++            scan = scan->next;
++            break;
++        case 14:
++            old = gpGroupList;
++            ClearStrategicMovementTransientGroupReferences();
++            break;
++        case 15:
++            gpGroupList = head;
++            memcpy(uniqueIDMask, rebuilt, sizeof(uniqueIDMask));
++            break;
++        case 16: FreeStrategicMovementGroupListStorage(old); break;
++        }
++        return 0;
++    };
++    return save_block::Run(action, ja2_save_movement_groups_read);
++#else
+ 	static const UINT32 MAX_SAVED_STRATEGIC_GROUPS = 255;
+-#endif
+ 	GROUP* pLoadedHead = NULL;
+ 	GROUP* pLoadedTail = NULL;
+ 	UINT32	uiNumberOfGroups = 0;
+ 	UINT32	savedUniqueIDMask[8] = {};
+ 	UINT32	rebuiltUniqueIDMask[8] = {};
+ 	UINT32	cnt;
+-#ifndef P710_RUST_SAVE
+ 	UINT32 bit, index, mask;
+-#endif
+ 	UINT8	ubNumPlayerGroupsEmpty = 0;
+ 	UINT8	ubNumEnemyGroupsEmpty = 0;
+ 	UINT8	ubNumPlayerGroupsFull = 0;
+ 	UINT8	ubNumEnemyGroupsFull = 0;
+ 
+ 	//load the number of nodes in the list
+-#ifdef P710_RUST_SAVE
+-	if (!LoadMovementWord(*ppBuffer, uiNumberOfGroups, "Strategic Movement Group node amount")) return false;
+-#else
+ 	if ( !LoadDataFromBuffer(&uiNumberOfGroups, *ppBuffer, sizeof(UINT32), "Strategic Movement Group node amount") )
+ 		return false;
+ 	if ( uiNumberOfGroups > MAX_SAVED_STRATEGIC_GROUPS )
+@@ -4436,7 +4481,6 @@
+ 		gfBufferLoadFailed = TRUE;
+ 		return false;
+ 	}
+-#endif
+ 
+ 	//loop through all the nodes and add them to the LL
+ 	for ( cnt = 0; cnt < uiNumberOfGroups; ++cnt )
+@@ -4456,16 +4500,6 @@
+ 		// I've changed this - instead of BOOLEAN fPlayer; there now is UINT8 usGroupTeam;
+ 		// This doesn't mess with the struct size, as BOOLEAN has the same size as UINT8 here.
+ 		// However, 
+-#ifdef P710_RUST_SAVE
+-		const auto layout = ja2_save_movement_layout(decoded.usGroupTeam, decoded.ubGroupSize, guiCurrentSaveGameVersion);
+-			if (layout.payload > 2)
+-			{
+-				gfBufferLoadFailed = TRUE;
+-				FreeStrategicMovementGroupListStorage( pLoadedHead );
+-				return false;
+-			}
+-			decoded.usGroupTeam = layout.team;
+-#else
+ 		if ( guiCurrentSaveGameVersion < STRATEGIC_TEAM_GROUPS )
+ 		{
+ 			if ( decoded.usGroupTeam == 0 )
+@@ -4485,7 +4519,6 @@
+ 			FreeStrategicMovementGroupListStorage( pLoadedHead );
+ 			return false;
+ 		}
+-#endif
+ 
+ 		pTemp = (GROUP*)MemAlloc(sizeof(GROUP));
+ 		if ( pTemp == NULL )
+@@ -4502,18 +4535,10 @@
+ 		// Add either the pointer or the linked list.
+ 		//
+ 
+-#ifdef P710_RUST_SAVE
+-		if (layout.payload != 2)
+-#else
+ 		if ( pTemp->usGroupTeam == OUR_TEAM )
+-#endif
+ 		{
+ 			//if there is a player list, add it
+-#ifdef P710_RUST_SAVE
+-			if (layout.payload == 1)
+-#else
+ 			if ( pTemp->ubGroupSize )
+-#endif
+ 			{
+ 
+ 				if (!LoadPlayerGroupListBuffer(ppBuffer, &pTemp))
+@@ -4591,14 +4616,10 @@
+ 		{
+ 			//report error?
+ 		}
+-#ifdef P710_RUST_SAVE
+-		MarkGroupID(rebuiltUniqueIDMask, pGroup->ubGroupID, true);
+-#else
+ 		index = pGroup->ubGroupID / 32;
+ 		bit = pGroup->ubGroupID % 32;
+ 		mask = ((UINT32)1) << bit;
+ 		rebuiltUniqueIDMask[index] |= mask;
+-#endif
+ 		pGroup = pGroup->next;
+ 	}
+ 
+@@ -4612,6 +4633,7 @@
+ 	FreeStrategicMovementGroupListStorage( pOldHead );
+ 
+ 	return(TRUE);
++#endif
+ }
+ 
+ 
+@@ -4736,9 +4758,39 @@
+ 
+ BOOLEAN LoadPlayerGroupListBuffer(CHAR8** ppBuffer, GROUP** ppGroup)
+ {
+-#ifndef P710_RUST_SAVE
++#ifdef P710_RUST_SAVE
++    GROUP* group = *ppGroup;
++    PLAYERGROUP *head = nullptr, *tail = nullptr;
++    SoldierID soldier;
++    auto action = [&](uint8_t op, uint32_t profile) -> uint32_t {
++        switch (op) {
++        case 0: return LoadMovementWord(*ppBuffer, "PLAYERGROUP size");
++        case 1: gfBufferLoadFailed = TRUE; break;
++        case 2: return LoadMovementWord(*ppBuffer, "PLAYERGROUP id");
++        case 3:
++            soldier = GetSoldierIDFromMercID((UINT8)profile);
++            return soldier != NOBODY;
++        case 4: {
++            auto* node = (PLAYERGROUP*)MemAlloc(sizeof(PLAYERGROUP));
++            if (!node) return 0;
++            memset(node, 0, sizeof(PLAYERGROUP));
++            node->ubProfileID = (UINT8)profile;
++            node->ubID = soldier;
++            node->pSoldier = node->ubID;
++            node->next = nullptr;
++            if (tail) tail->next = node;
++            else head = node;
++            tail = node;
++            return 1;
++        }
++        case 5: FreePlayerGroupListStorage(head); break;
++        case 6: group->pPlayerList = head; break;
++        }
++        return 0;
++    };
++    return save_block::Run(action, ja2_save_player_group_read);
++#else
+ 	static const UINT32 MAX_SAVED_PLAYER_GROUP_MEMBERS = 255;
+-#endif
+ 	PLAYERGROUP* pHead = NULL;
+ 	PLAYERGROUP* pTail = NULL;
+ 	UINT32 uiNumberOfNodes = 0;
+@@ -4748,9 +4800,6 @@
+ 	GROUP* pTempGroup = *ppGroup;
+ 
+ 	// Load the number of nodes in the player list
+-#ifdef P710_RUST_SAVE
+-	if (!LoadMovementWord(*ppBuffer, uiNumberOfNodes, "PLAYERGROUP size")) return false;
+-#else
+ 	if ( !LoadDataFromBuffer(&uiNumberOfNodes, *ppBuffer, sizeof(UINT32), "PLAYERGROUP size") )
+ 		return false;
+ 	if ( uiNumberOfNodes > MAX_SAVED_PLAYER_GROUP_MEMBERS )
+@@ -4758,19 +4807,11 @@
+ 		gfBufferLoadFailed = TRUE;
+ 		return false;
+ 	}
+-#endif
+ 
+ 	//loop through all the nodes and set them up
+ 	for ( cnt = 0; cnt < uiNumberOfNodes; ++cnt )
+ 	{
+ 		// Load the ubProfile ID for this node
+-#ifdef P710_RUST_SAVE
+-		if (!LoadMovementWord(*ppBuffer, uiProfileID, "PLAYERGROUP id"))
+-			{
+-				FreePlayerGroupListStorage( pHead );
+-				return false;
+-			}
+-#else
+ 		if ( !LoadDataFromBuffer(&uiProfileID, *ppBuffer, sizeof(UINT32), "PLAYERGROUP id") )
+ 		{
+ 			FreePlayerGroupListStorage( pHead );
+@@ -4782,7 +4823,6 @@
+ 			FreePlayerGroupListStorage( pHead );
+ 			return false;
+ 		}
+-#endif
+ 
+ 		sTempID = GetSoldierIDFromMercID((UINT8)uiProfileID);
+ 
+@@ -4818,6 +4858,7 @@
+ 
+ 	pTempGroup->pPlayerList = pHead;
+ 	return(TRUE);
++#endif
+ }
+ 
+ //Saves the enemy group struct to the saved game struct
+@@ -4869,6 +4910,24 @@
+ 
+ BOOLEAN LoadEnemyGroupStructFromSavedGameBuffer(CHAR8** ppBuffer, GROUP* pGroup)
+ {
++#ifdef P710_RUST_SAVE
++    ENEMYGROUP decoded{};
++    ENEMYGROUP* node = nullptr;
++    auto action = [&](uint8_t op, uint32_t) -> uint32_t {
++        switch (op) {
++        case 0: return LoadDataFromBuffer(&decoded, *ppBuffer, sizeof(decoded), "ENEMYGROUP");
++        case 1:
++            node = (ENEMYGROUP*)MemAlloc(sizeof(ENEMYGROUP));
++            return node != nullptr;
++        case 2:
++            *node = decoded;
++            pGroup->pEnemyGroup = node;
++            break;
++        }
++        return 0;
++    };
++    return save_block::Run(action, ja2_save_enemy_group_read);
++#else
+ 	ENEMYGROUP decoded = {};
+ 
+ 	//Load the enemy struct
+@@ -4884,6 +4943,7 @@
+ 	pGroup->pEnemyGroup = pEnemyGroup;
+ 
+ 	return(TRUE);
++#endif
+ }
+ 
+ void CheckMembersOfMvtGroupAndComplainAboutBleeding( SOLDIERTYPE *pSoldier )
+@@ -5045,17 +5105,39 @@
+ 
+ BOOLEAN LoadWayPointListBuffer(CHAR8** ppBuffer, GROUP* pGroup)
+ {
+-#ifndef P710_RUST_SAVE
++#ifdef P710_RUST_SAVE
++    WAYPOINT decoded{};
++    WAYPOINT *head = nullptr, *tail = nullptr;
++    auto action = [&](uint8_t op, uint32_t) -> uint32_t {
++        switch (op) {
++        case 0: return LoadMovementWord(*ppBuffer, "WAYPOINT size");
++        case 1: gfBufferLoadFailed = TRUE; break;
++        case 2:
++            decoded = {};
++            return LoadDataFromBuffer(&decoded, *ppBuffer, sizeof(decoded), "WAYPOINT");
++        case 3: {
++            auto* node = (WAYPOINT*)MemAlloc(sizeof(WAYPOINT));
++            if (!node) return 0;
++            *node = decoded;
++            node->next = nullptr;
++            if (tail) tail->next = node;
++            else head = node;
++            tail = node;
++            return 1;
++        }
++        case 4: FreeWayPointListStorage(head); break;
++        case 5: pGroup->pWaypoints = head; break;
++        }
++        return 0;
++    };
++    return save_block::Run(action, ja2_save_waypoints_read);
++#else
+ 	static const UINT32 MAX_SAVED_GROUP_WAYPOINTS = 255;
+-#endif
+ 	UINT32	uiNumberOfWayPoints = 0;
+ 	WAYPOINT* pHead = NULL;
+ 	WAYPOINT* pTail = NULL;
+ 
+ 	//Load the number of waypoints
+-#ifdef P710_RUST_SAVE
+-	if (!LoadMovementWord(*ppBuffer, uiNumberOfWayPoints, "WAYPOINT size")) return false;
+-#else
+ 	if ( !LoadDataFromBuffer(&uiNumberOfWayPoints, *ppBuffer, sizeof(UINT32), "WAYPOINT size") )
+ 		return false;
+ 	if ( uiNumberOfWayPoints > MAX_SAVED_GROUP_WAYPOINTS )
+@@ -5063,7 +5145,6 @@
+ 		gfBufferLoadFailed = TRUE;
+ 		return false;
+ 	}
+-#endif
+ 
+ 	for ( UINT32 cnt = 0; cnt < uiNumberOfWayPoints; ++cnt )
+ 	{
+@@ -5091,6 +5172,7 @@
+ 
+ 	pGroup->pWaypoints = pHead;
+ 	return(TRUE);
++#endif
+ }
+ 
+ void CalculateGroupRetreatSector( GROUP *pGroup )
+diff --git a/Tactical/Squads.cpp b/Tactical/Squads.cpp
+--- a/Tactical/Squads.cpp
++++ b/Tactical/Squads.cpp
+@@ -18,6 +18,7 @@
+ #include "BufferMan.h"
+ #ifdef P710_RUST_SAVE
+ #include "ja2_save.h"
++#include "SaveBlockRead.h"
+ #endif
+ 
+ 
+@@ -1533,6 +1534,36 @@
+ 
+ BOOLEAN LoadSquadInfoFromSavedGameFile(CHAR8** ppBuffer)
+ {
++#ifdef P710_RUST_SAVE
++    SAVE_SQUAD_INFO_STRUCT saved[NUMBER_OF_SQUADS][NUMBER_OF_SOLDIERS_PER_SQUAD];
++    SOLDIERTYPE* members[NUMBER_OF_SQUADS][NUMBER_OF_SOLDIERS_PER_SQUAD] = {};
++    INT8 movement[NUMBER_OF_SQUADS];
++    CHAR8* cursor = nullptr;
++    Ja2SquadRow row{};
++    auto action = [&](uint8_t op, uint32_t i) -> uint32_t {
++        switch (op) {
++        case 0: return ppBuffer && (cursor = *ppBuffer) != nullptr;
++        case 1: return LoadDataFromBuffer(saved, cursor, sizeof(saved), "SAVE_SQUAD_INFO_STRUCT");
++        case 2: {
++            Ja2SquadSaved ids{};
++            for (unsigned j = 0; j < NUMBER_OF_SOLDIERS_PER_SQUAD; ++j)
++                ids.ids[j] = saved[i][j].uiID;
++            row = ja2_save_squad_decode(ids);
++            return row.occupied;
++        }
++        case 3: return row.ids[i];
++        case 4: members[i / 10][i % 10] = &Menptr[row.ids[i % 10]]; break;
++        case 5: return LoadDataFromBuffer(movement, cursor, sizeof(movement), "SquadMovementGroups");
++        case 6:
++            memcpy(Squad, members, sizeof(Squad));
++            memcpy(SquadMovementGroups, movement, sizeof(SquadMovementGroups));
++            *ppBuffer = cursor;
++            break;
++        }
++        return 0;
++    };
++    return save_block::Run(action, ja2_save_squads_read);
++#else
+ 	SAVE_SQUAD_INFO_STRUCT sSquadSaveStruct[NUMBER_OF_SQUADS][NUMBER_OF_SOLDIERS_PER_SQUAD];
+ 	SOLDIERTYPE* loadedSquads[NUMBER_OF_SQUADS][NUMBER_OF_SOLDIERS_PER_SQUAD] = {};
+ 	INT8 loadedMovementGroups[NUMBER_OF_SQUADS];
+@@ -1558,19 +1589,6 @@
+ 
+ 	for ( iCounter = 0; iCounter < NUMBER_OF_SQUADS; iCounter++ )
+ 	{
+-#ifdef P710_RUST_SAVE
+-		Ja2SquadSaved saved{};
+-			for (iCounterB = 0; iCounterB < NUMBER_OF_SOLDIERS_PER_SQUAD; ++iCounterB)
+-				saved.ids[iCounterB] = sSquadSaveStruct[iCounter][iCounterB].uiID;
+-			const auto row = ja2_save_squad_decode(saved);
+-			if (row.occupied >= (1u << NUMBER_OF_SOLDIERS_PER_SQUAD)) return false;
+-			for (iCounterB = 0; iCounterB < NUMBER_OF_SOLDIERS_PER_SQUAD; ++iCounterB)
+-			{
+-				if (!(row.occupied & (1u << iCounterB))) continue;
+-				if (row.ids[iCounterB] >= TOTAL_SOLDIERS) return false;
+-				loadedSquads[iCounter][iCounterB] = &Menptr[row.ids[iCounterB]];
+-			}
+-#else
+ 		for ( iCounterB = 0; iCounterB < NUMBER_OF_SOLDIERS_PER_SQUAD; iCounterB++ )
+ 		{
+ 			const INT16 soldierID = sSquadSaveStruct[iCounter][iCounterB].uiID;
+@@ -1581,7 +1599,6 @@
+ 			loadedSquads[iCounter][iCounterB] =
+ 				soldierID == -1 ? NULL : &Menptr[soldierID];
+ 		}
+-#endif
+ 	}
+ 
+ 
+@@ -1596,6 +1613,7 @@
+ 	*ppBuffer = cursor;
+ 
+ 	return(TRUE);
++#endif
+ }
+ 
+ void GetLocationOfSquad( INT16 *sX, INT16 *sY, INT8 *bZ, INT8 bSquadValue )
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1775,6 +1775,7 @@
+ add_test(NAME save.input_clock_entry COMMAND p710_native_save_input_tests --clock-entry)
+ add_test(NAME save.merc_writers COMMAND p710_native_save_input_tests --merc-writers)
+ target_link_options(p710_native_save_input_tests PRIVATE "LINKER:--wrap=_Z14InitVIPSectorsv")
++add_test(NAME save.load_groups COMMAND p710_native_save_input_tests --load-groups)
+ add_test(NAME save.load_strategic COMMAND p710_native_save_input_tests --load-strategic)
+ add_test(NAME save.load_combat COMMAND p710_native_save_input_tests --load-combat)
+ add_test(NAME save.load_campaign COMMAND p710_native_save_input_tests --load-campaign)
+diff --git a/tests/native-core/native_save_input_tests.cpp b/tests/native-core/native_save_input_tests.cpp
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -48,6 +48,121 @@
+ extern "C" BOOLEAN __real__Z29LoadLightEffectsFromSavedGamePPc(CHAR8**);
+ extern "C" BOOLEAN __real__Z27LoadItemCursorFromSavedGamePPc(CHAR8**);
+ extern "C" BOOLEAN __real__Z26LoadCivQuotesFromSavedGamePPc(CHAR8**);
++#include "Strategic Movement.h"
++extern INT8 SquadMovementGroups[NUMBER_OF_SQUADS];
++extern UINT32 uniqueIDMask[8];
++extern GROUP* gpBattleGroup;
++extern "C" BOOLEAN __real__Z30LoadSquadInfoFromSavedGameFilePPc(CHAR8**);
++extern "C" BOOLEAN __real__Z44LoadStrategicMovementGroupsFromSavedGameFilePPc(CHAR8**);
++namespace groups_test {
++static bool active;
++static int step, limit, fault, cases;
++static void check(bool ok) {
++    if (!ok) {
++        std::fprintf(stderr, "groups case=%d step=%d limit=%d fault=%d\n", cases, step, limit, fault);
++        std::abort();
++    }
++}
++static BOOLEAN transfer(void* dst, char*& cursor, int size, const char* label) {
++    if (++step == limit) {
++        if (fault == 1) return FALSE;
++        if (fault == 2) throw std::bad_alloc();
++        if (fault == 3) throw 457;
++        gfBufferLoadFailed = TRUE;
++        return FALSE;
++    }
++    return __real__Z18LoadDataFromBufferPvRPciPKc(dst, cursor, size, label);
++}
++using Bytes = std::vector<char>;
++template<class T> static void append(Bytes& input, const T& value) {
++    const char* p = reinterpret_cast<const char*>(&value);
++    input.insert(input.end(), p, p + sizeof(value));
++}
++static void run(bool squad, Bytes& data, size_t consumed, int result, bool flag, int stop = 0, int mode = 0) {
++    ++cases;
++    limit = stop; fault = mode; step = 0;
++    gpLoadBufferStart = data.data(); giLoadBufferSize = int(data.size()); gfBufferLoadFailed = FALSE;
++    auto* p = gpLoadBufferStart;
++    active = true;
++    int rc;
++    try { rc = squad ? __real__Z30LoadSquadInfoFromSavedGameFilePPc(&p)
++                     : __real__Z44LoadStrategicMovementGroupsFromSavedGameFilePPc(&p); }
++    catch (const std::bad_alloc&) { rc = 2; }
++    catch (int value) { check(value == 457); rc = 3; }
++    active = false;
++    check(rc == result && p == data.data() + consumed && bool(gfBufferLoadFailed) == flag);
++    gpLoadBufferStart = nullptr; giLoadBufferSize = 0;
++}
++static int test() {
++    Bytes squad(4840, -1);
++    squad.back() = 71;
++    for (INT16 id : {-2, 1284, 1283}) {
++        std::memcpy(&squad[399 * 12], &id, 2);
++        if (id != 1283) run(true, squad, 0, 0, false);
++    }
++    for (int field : {1, 2}) for (int mode : {1, 2, 3, 4}) {
++        Squad[39][9] = &Menptr[2]; SquadMovementGroups[39] = 3;
++        run(true, squad, 0, mode == 2 || mode == 3 ? mode : 0, mode == 4, field, mode);
++        check(Squad[39][9] == &Menptr[2] && SquadMovementGroups[39] == 3);
++        run(true, squad, squad.size(), 1, false);
++        check(Squad[39][9] == &Menptr[1283] && !Squad[0][0] && SquadMovementGroups[39] == 71);
++    }
++    MercPtrs[0] = &Menptr[0]; Menptr[0].ubID = SoldierID(0);
++    Menptr[0].ubProfile = 10; Menptr[0].bActive = TRUE;
++    gTacticalStatus.Team[OUR_TEAM].bFirstID = gTacticalStatus.Team[OUR_TEAM].bLastID = SoldierID(0);
++    for (unsigned version : {160, 161}) {
++        guiCurrentSaveGameVersion = version;
++        Bytes data;
++        std::vector<size_t> offsets;
++        auto field = [&](const auto& v) { offsets.push_back(data.size()); append(data, v); };
++        GROUP g{};
++        g.ubGroupID = 255; g.usGroupTeam = version < 161 ? 1 : 0; g.ubGroupSize = 256;
++        field(2u); field(g); field(2u); field(10u); field(10u); field(0u);
++        g.ubGroupID = 32; g.usGroupTeam = version < 161 ? 0 : 10; g.ubGroupSize = 0;
++        ENEMYGROUP enemy{}; enemy.ubNumTroops = 7;
++        WAYPOINT wp{}; wp.x = 9; wp.next = &wp;
++        field(g); field(enemy); field(2u); field(wp); wp.x = 11; field(wp);
++        UINT32 mask[8] = {77}; field(mask);
++        run(false, data, data.size(), 1, false);
++        for (size_t i = 0; i < offsets.size(); ++i) for (int mode : {1, 4}) {
++            GROUP* old = gpBattleGroup = gpGroupList;
++            run(false, data, offsets[i], 0, mode == 4, i + 1, mode);
++            check(gpGroupList == old && gpBattleGroup == old && uniqueIDMask[7] == 0x80000000u);
++            run(false, data, data.size(), 1, false);
++            auto* p = gpGroupList;
++            check(p && !gpBattleGroup && p->usGroupTeam == OUR_TEAM && !p->pWaypoints);
++            auto* a = p->pPlayerList;
++            check(a && a->pSoldier == &Menptr[0] && a->next && !a->next->next);
++            p = p->next;
++            check(p && !p->next && p->usGroupTeam == (version < 161 ? 1 : 10) && p->pEnemyGroup->ubNumTroops == 7);
++            auto* q = p->pWaypoints;
++            check(q && q->x == 9 && q->next && q->next->x == 11 && !q->next->next);
++            check(uniqueIDMask[0] == 0 && uniqueIDMask[1] == 1 && uniqueIDMask[7] == 0x80000000u);
++        }
++        for (int mode : {2, 3}) {
++            run(false, data, 4, mode, false, 2, mode);
++            run(false, data, data.size(), 1, false);
++        }
++        for (int index : {0, 2, 4, 8}) {
++            Bytes bad = data;
++            bad[offsets[index] + 1] = 1;
++            run(false, bad, offsets[index] + 4, 0, true);
++            run(false, data, data.size(), 1, false);
++        }
++        Bytes bad = data;
++        bad[offsets[4]] = 11;
++        run(false, bad, offsets[4] + 4, 0, true);
++        bad = data; bad[offsets[6] + offsetof(GROUP, usGroupTeam)] = version < 161 ? 2 : 11;
++        run(false, bad, offsets[7], 0, true);
++        Bytes empty(36);
++        run(false, empty, 36, 1, false);
++        check(!gpGroupList && !uniqueIDMask[7]);
++    }
++    std::printf("PASS: %d group reads, failures and retries\n", cases);
++    return 0;
++}
++} // namespace groups_test
++
+ namespace strategic_test {
+ static bool active;
+ static int step, limit, fault, cases;
+@@ -3262,6 +3377,7 @@
+ 
+ extern "C" BOOLEAN __wrap__Z18LoadDataFromBufferPvRPciPKc(
+     void* destination, char*& cursor, int length, const char* label) {
++    if (groups_test::active) return groups_test::transfer(destination, cursor, length, label);
+     if (strategic_test::active) return strategic_test::transfer(destination, cursor, length, label);
+     if (combat_test::active) return combat_test::transfer(destination, cursor, length, label);
+     if (campaign_test::active) return campaign_test::transfer(destination, cursor, length, label);
+@@ -4901,6 +5017,7 @@
+ void chainCallerStart(unsigned fault, bool current);
+ unsigned chainCallerCount();
+ int main(int argc, char** argv) {
++    if (argc == 2 && !std::strcmp(argv[1], "--load-groups")) return groups_test::test();
+     if (argc == 2 && !std::strcmp(argv[1], "--load-strategic")) return strategic_test::test();
+     if (argc == 2 && !std::strcmp(argv[1], "--load-combat")) return combat_test::test();
+     if (argc == 2 && !std::strcmp(argv[1], "--load-campaign")) return campaign_test::test();

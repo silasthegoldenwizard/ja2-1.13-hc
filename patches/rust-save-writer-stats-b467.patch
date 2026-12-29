@@ -1,0 +1,199 @@
+diff --git a/Laptop/CampaignStats.cpp b/Laptop/CampaignStats.cpp
+--- a/Laptop/CampaignStats.cpp
++++ b/Laptop/CampaignStats.cpp
+@@ -97,9 +97,22 @@
+ 	if ( usOneTimeEventFlags & INCIDENT_ONETIMEEVENT_CITY_LIBERATED )	usInterestRating += 1000;
+ }
+ 
++#ifdef P710_RUST_SAVE
++#include "ObjectWriteHost.h"
++#include <optional>
++#endif
++
+ BOOLEAN	
+ Incident_Stats::Save( HWFILE hFile )
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(SIZEOF_INCIDENT_STATS_POD == 212);
++    auto action = [this, hFile](uint8_t, uint32_t, bool) -> uint32_t {
++        UINT32 written = 0;
++        return FileWrite(hFile, this, SIZEOF_INCIDENT_STATS_POD, &written);
++    };
++    return RunHostedWrite(action, ja2_save_incident_stats_write);
++#else
+ 	UINT32 uiNumBytesWritten = 0;
+ 
+ 	if ( !FileWrite( hFile, this, SIZEOF_INCIDENT_STATS_POD, &uiNumBytesWritten ) )
+@@ -108,6 +121,7 @@
+ 	}
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ BOOLEAN Incident_Stats::Load(CHAR8** ppBuffer)
+@@ -594,6 +608,28 @@
+ BOOLEAN
+ Campaign_Stats::Save( HWFILE hFile )
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(CAMPAIGNSTATS == 150 && SIZEOF_CAMPAIGN_STATS_POD == 260);
++    // FileWrite may replace the history. Construct both iterators only afterwards.
++    std::optional<std::vector<Incident_Stats>::iterator> it, end;
++    auto action = [&](uint8_t op, uint32_t, bool) -> uint32_t {
++        switch (op) {
++        case 0: return guiCurrentSaveGameVersion;
++        case 1: {
++            UINT32 written = 0;
++            return FileWrite(hFile, this, SIZEOF_CAMPAIGN_STATS_POD, &written);
++        }
++        case 2:
++            end.emplace(mIncidentVector.end());
++            it.emplace(mIncidentVector.begin());
++            return *it != *end;
++        case 3: return (**it).Save(hFile);
++        case 4: return ++(*it) != *end;
++        default: return 0;
++        }
++    };
++    return RunHostedWrite(action, ja2_save_campaign_stats_write);
++#else
+ 	if(guiCurrentSaveGameVersion >= CAMPAIGNSTATS)
+ 	{
+ 		UINT32 uiNumBytesWritten = 0;
+@@ -610,6 +646,7 @@
+ 	}
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ BOOLEAN Campaign_Stats::Load(CHAR8** ppBuffer)
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -382,6 +382,7 @@
+   foreach(source IN ITEMS "${P710_ENGINE_ROOT}/Laptop/history.cpp" "${P710_ENGINE_ROOT}/Laptop/finances.cpp"
+       "${P710_ENGINE_ROOT}/Laptop/files.cpp" "${P710_ENGINE_ROOT}/Laptop/BobbyRMailOrder.cpp"
+       "${P710_ENGINE_ROOT}/Laptop/mercs.cpp" "${P710_ENGINE_ROOT}/Laptop/email.cpp"
++      "${P710_ENGINE_ROOT}/Laptop/CampaignStats.cpp"
+       "${P710_ENGINE_ROOT}/Laptop/BriefingRoom_Data.cpp" "${P710_ENGINE_ROOT}/Laptop/Encyclopedia_new.cpp"
+       "${P710_ENGINE_ROOT}/Laptop/PostalService.cpp")
+     set_property(SOURCE "${source}" APPEND PROPERTY COMPILE_DEFINITIONS
+@@ -1034,6 +1035,16 @@
+   add_test(NAME save.general_span_dispatch COMMAND p710_native_general_save_tests --general-span-dispatch)
+   add_test(NAME save.general_dispatch COMMAND p710_native_general_save_tests --general-dispatch)
+ endif()
++
++add_executable(p710_native_stats_write_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_stats_write_tests.cpp")
++target_link_libraries(p710_native_stats_write_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++target_link_options(p710_native_stats_write_tests PRIVATE "LINKER:--wrap=_Z9FileWritejPKvjPj" "LINKER:--wrap=_Z9FileClosej")
++if(P710_RUST_SAVE)
++  target_compile_definitions(p710_native_stats_write_tests PRIVATE P710_RUST_SAVE)
++endif()
++add_test(NAME save.stats_write_matrix COMMAND p710_native_stats_write_tests)
+ 
+ add_executable(p710_native_campaign_tables_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_campaign_tables_tests.cpp")
+diff --git a/tests/native-core/native_stats_write_tests.cpp b/tests/native-core/native_stats_write_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_stats_write_tests.cpp
+@@ -0,0 +1,95 @@
++#include "CampaignStats.h"
++#include "SaveLoadGame.h"
++#include "GameVersion.h"
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++
++namespace {
++struct Failure {unsigned step;};
++struct Scenario {UINT32 version, count; unsigned before, after;};
++unsigned cases, step, fault, code, mode;
++bool throwing, modern;
++Campaign_Stats* campaign;
++Incident_Stats* current;
++std::vector<Incident_Stats> incoming;
++unsigned char header[260], record[212];
++static_assert(SIZEOF_CAMPAIGN_STATS_POD==260 && SIZEOF_INCIDENT_STATS_POD==212);
++void check(bool ok) {
++    if (!ok) { std::fprintf(stderr,"stats case %u step %u\n",cases,step); std::abort(); }
++}
++void fill(Incident_Stats& entry, unsigned seed) {
++    std::memset(static_cast<void*>(&entry),seed,212);
++    entry.usID=0x12340000u+seed;
++    entry.endOfPOD=77;
++}
++void run(Scenario s,unsigned at=0,unsigned rc=1,unsigned length=0,bool raises=false) {
++    ++cases; step=0; fault=at; code=rc; mode=length; throwing=raises;
++    Campaign_Stats owner;
++    Incident_Stats ongoing;
++    campaign=&owner; current=&ongoing;
++    guiCurrentSaveGameVersion=s.version; modern=s.version>=150;
++    std::memset(static_cast<void*>(&owner),cases,260);
++    owner.usNumIncidents=s.count; owner.endOfPOD=31;
++    std::memcpy(header,&owner,260);
++    fill(ongoing,91); std::memcpy(record,&ongoing,212);
++    auto& history=owner.mIncidentVector;
++    history.resize(s.before);
++    for (auto& entry:history) fill(entry,7);
++    incoming.clear(); incoming.resize(s.after);
++    for (unsigned i=0;i<s.after;i++) fill(incoming[i],i+15);
++    try {
++        const bool ok=owner.Save(29) && ongoing.Save(29);
++        check(!raises && ok==(rc!=0));
++    } catch (Failure e) { check(raises && e.step==at); }
++    check(step==((raises || !rc) ? at : modern ? 2+s.after : 1));
++    check(!std::memcmp(&owner,header,260) && owner.endOfPOD==31);
++    check(!std::memcmp(&ongoing,record,212) && ongoing.endOfPOD==77);
++    check(history.size()==(modern ? s.after : s.before));
++    for (unsigned i=0;i<history.size();i++) {
++        Incident_Stats expected;
++        fill(expected,modern ? i+15 : 7);
++        if (modern && i && step>=i+1) expected.usTime=0xabc00000u+i;
++        check(!std::memcmp(&history[i],&expected,212) && history[i].endOfPOD==77);
++    }
++    campaign=nullptr; current=nullptr;
++}
++}
++extern "C" void __wrap__Z9FileClosej(HWFILE) {check(false);}
++extern "C" BOOLEAN __wrap__Z9FileWritejPKvjPj(HWFILE f,const void* ptr,UINT32 n,UINT32* out) {
++    check(f==29 && ptr && out && !*out && campaign);
++    auto& history=campaign->mIncidentVector;
++    ++step;
++    if (modern && step==1) {
++        check(ptr==campaign && n==260 && !std::memcmp(ptr,header,n));
++        // No iterator exists yet. Once traversal starts, only fields may change.
++        history.swap(incoming);
++        guiCurrentSaveGameVersion=149;
++    } else if (modern && step<=history.size()+1) {
++        const unsigned i=step-2;
++        Incident_Stats expected; fill(expected,i+15);
++        if (i) expected.usTime=0xabc00000u+i;
++        check(ptr==&history[i] && n==212 && !std::memcmp(ptr,&expected,n));
++        if (i+1<history.size()) history[i+1].usTime=0xabc00000u+i+1;
++    } else check(ptr==current && n==212 && !std::memcmp(ptr,record,n));
++    const UINT32 lengths[]={n,0,n-1,n+1,0xffffffffu};
++    *out=step==fault ? lengths[mode] : n;
++    const unsigned result=step==fault ? code : 1;
++    if (throwing && step==fault) throw Failure{step};
++    return result;
++}
++int main() {
++    constexpr Scenario scenarios[]={{0,3,3,0},{149,0xffffffffu,2,1},{150,99,3,0},
++        {150,0,0,3},{187,1,4,1},{0xffffffffu,0xffffffffu,1,5},{151,3,3,3}};
++    constexpr unsigned codes[]={0,1,2,255};
++    for (auto s:scenarios)
++        for (unsigned at=1;at<=(s.version<150 ? 1 : s.after+2);at++)
++            for (auto rc:codes)
++                for (unsigned len=0;len<5;len++)
++                    for (int raises=0;raises<2;raises++) {
++                        run(s,at,rc,len,raises!=0);
++                        run(s);
++                    }
++    run({150,0,0,1025});
++    std::printf("PASS: %u stats writes, live history and current incident\n",cases);
++}

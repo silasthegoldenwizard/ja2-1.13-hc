@@ -1,0 +1,565 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -982,8 +982,71 @@
+ 	return LoadSaveLBE(input, *this);
+ }
+ 
++#if defined(P710_RUST_SAVE) && !defined(_WIN32) && !defined(JA2UB) && !defined(JA2EDITOR) && !defined(INVFIX_Moa)
++#include "ObjectWriteHost.h"
++namespace {
++// Scalar events only. Child Load calls synchronously create independent frames.
++enum MapField : UINT8 {
++    MnMajor, MnMinor, MnCountRead, MnCount, MnLow, MnHigh, MnLimit, MnResize, MnChild, MnPublish,
++    MnPod, MnId, MnLastId, MnSetId, MnCounter, MnCycle,
++    MnLegacy, MnSlot, MnSlots, MnConvert, MnV6, MnV7,
++    MnSaveVersion, MnCurrentMajor, MnCurrentMinor, MnData, MnPreIts, MnRepair, MnHeat, MnClassic, MnThreshold,
++    MnDepth, MnBegin, MnItem, MnMaxItems, MnNumber, MnAction, MnBlowUp, MnBomb, MnActive, MnAppend, MnNode,
++    MnRandom, MnCreate, MnReplace, MnClear, MnAttach
++};
++static_assert(sizeof(int) == 4 && sizeof(float) == 4 && sizeof(size_t) <= 8 && NONE == 0);
++static_assert(SIZEOF_OBJECTTYPE_POD == 5); // minimum widths: object 9, inventory slot 17
++static_assert(NIV_SAVEGAME_DATATYPE_CHANGE == 102 && MINOR_MAP_VERSION == 31 &&
++              MINOR_MAP_REPAIR_SYSTEM == 30 && MINOR_MAP_OVERHEATING == 28);
++struct MapFields {
++    p710::MapReadCursor input;
++    float major;
++    UINT8 minor;
++    int count = 0;
++    UINT32 field(UINT8 op) {
++        UINT32 bits;
++        switch (op) {
++            case MnMajor: memcpy(&bits, &major, sizeof(bits)); return bits;
++            case MnMinor: return minor;
++            case MnCountRead: return input.read(&count, sizeof(count));
++            case MnCount: return count;
++            case MnLow: return static_cast<UINT32>(input.remaining);
++            case MnHigh: return static_cast<UINT64>(input.remaining) >> 32;
++            default: return 0;
++        }
++    }
++    template<class T> bool child(T& value) { return input.load(value, major, minor); }
++};
++}
++#endif
++
+ BOOLEAN	LBENODE::Load( INT8** hBuffer, float dMajorMapVersion, UINT8 ubMinorMapVersion, std::size_t availableBytes )
+ {
++#if defined(P710_RUST_SAVE) && !defined(_WIN32) && !defined(JA2UB) && !defined(JA2EDITOR) && !defined(INVFIX_Moa)
++    if (!hBuffer || !*hBuffer) return FALSE;
++    MapFields fields{{*hBuffer, availableBytes}, dMajorMapVersion, ubMinorMapVersion};
++    struct Frame { MapLBERollback rollback; LBENODE loaded; };
++    std::optional<Frame> frame;
++    auto host = [&](UINT8 op, UINT32 value, bool) -> UINT32 {
++        switch (op) {
++            case MnBegin: frame.emplace(); return 1;
++            case MnPod: return fields.input.read(&frame->loaded, SIZEOF_LBENODE_POD);
++            case MnLimit: return MAX_ITEMS_IN_LBE;
++            case MnId: return frame->loaded.uniqueID;
++            case MnLastId: return gLastLBEUniqueID;
++            case MnSetId: gLastLBEUniqueID = value; break;
++            case MnResize: frame->loaded.inv.resize(value); break;
++            case MnChild: return fields.child(frame->loaded.inv[value]);
++            case MnPublish: *this = frame->loaded; break;
++            default: return fields.field(op);
++        }
++        return 1;
++    };
++    if (!RunHostedWrite(host, ja2_save_map_nested_lbe)) return FALSE;
++    *hBuffer = fields.input.cursor;
++    frame->rollback.committed = true;
++    return TRUE;
++#else
+ 	if (!hBuffer || !*hBuffer || dMajorMapVersion < 6.0 || ubMinorMapVersion <= 26) return FALSE;
+ 	p710::MapReadCursor input(*hBuffer, availableBytes);
+ 	MapLBERollback rollback;
+@@ -1001,6 +1064,7 @@
+ 	*hBuffer = input.cursor;
+ 	rollback.committed = true;
+ 	return TRUE;
++#endif
+ }
+ 
+ #ifdef P710_RUST_SAVE
+@@ -1884,6 +1948,59 @@
+ 
+ BOOLEAN SOLDIERCREATE_STRUCT::Load(INT8 **hBuffer, FLOAT dMajorMapVersion, UINT8 ubMinorMapVersion, std::size_t availableBytes)
+ {
++#if defined(P710_RUST_SAVE) && !defined(_WIN32) && !defined(JA2UB) && !defined(JA2EDITOR) && !defined(INVFIX_Moa)
++    if (!hBuffer || !*hBuffer) return FALSE;
++    MapFields fields{{*hBuffer, availableBytes}, dMajorMapVersion, ubMinorMapVersion};
++    MapLBERollback rollback;
++    std::optional<SOLDIERCREATE_STRUCT> loaded;
++    struct Legacy {
++        OLD_SOLDIERCREATE_STRUCT_101 placement;
++        std::array<UINT8, p710::soldiercreate101::wireSize> wire{};
++    };
++    std::optional<Legacy> old;
++    auto host = [&](UINT8 op, UINT32 value, bool) -> UINT32 {
++        switch (op) {
++            case MnLegacy:
++                old.emplace();
++                return fields.input.read(old->wire.data(), old->wire.size()) &&
++                    p710::soldiercreate101::decode(old->wire, old->placement,
++                        p710::soldiercreate101::Context::staticMapPlacement);
++            case MnSlots: return OldInventory::NUM_INV_SLOTS;
++            case MnSlot: {
++                OLD_OBJECTTYPE_101 item;
++                memcpy(&item, old->wire.data() + 32 + value * sizeof(item), sizeof(item));
++                return ValidOldObject101(item);
++            }
++            case MnConvert: old->placement.CopyOldInventoryToNew(); break;
++            case MnV6: {
++                loaded.emplace();
++                std::array<UINT8, p710::mapSoldierCreate::v6Size> wire{};
++                if (!fields.input.read(wire.data(), wire.size())) return 0;
++                _OLD_SOLDIERCREATE_STRUCT placement;
++                if (!p710::mapSoldierCreate::decode(wire, placement)) return 0;
++                *loaded = placement;
++                break;
++            }
++            case MnV7: {
++                loaded.emplace();
++                std::array<UINT8, p710::mapSoldierCreate::v7Size> wire{};
++                return fields.input.read(wire.data(), wire.size()) &&
++                    p710::mapSoldierCreate::decode(wire, *loaded);
++            }
++            case MnChild: return fields.child(loaded->Inv);
++            case MnPublish:
++                if (old) *this = old->placement;
++                else *this = *loaded;
++                break;
++            default: return fields.field(op);
++        }
++        return 1;
++    };
++    if (!RunHostedWrite(host, ja2_save_map_nested_placement)) return FALSE;
++    *hBuffer = fields.input.cursor;
++    rollback.committed = true;
++    return TRUE;
++#else
+ 	if (!hBuffer || !*hBuffer) return FALSE;
+ 	MapLBERollback rollback;
+ 	if(dMajorMapVersion >= 6.0 && ubMinorMapVersion > 26)
+@@ -1947,6 +2064,7 @@
+ 	}
+ 	rollback.committed = true;
+ 	return(TRUE);
++#endif
+ }
+ 
+ BOOLEAN SOLDIERCREATE_STRUCT::Load(HWFILE hFile, int versionToLoad, bool loadChecksum)
+@@ -5598,6 +5716,41 @@
+ 
+ BOOLEAN StackedObjectData::Load( INT8** hBuffer, float dMajorMapVersion, UINT8 ubMinorMapVersion, std::size_t availableBytes )
+ {
++#if defined(P710_RUST_SAVE) && !defined(_WIN32) && !defined(JA2UB) && !defined(JA2EDITOR) && !defined(INVFIX_Moa)
++    if (!hBuffer || !*hBuffer) return FALSE;
++    MapFields fields{{*hBuffer, availableBytes}, dMajorMapVersion, ubMinorMapVersion};
++    MapLBERollback rollback;
++    StackedObjectData loaded;
++    auto next = loaded.attachments.begin();
++    auto previous = [&](size_t bytes) {
++        ObjectData_PRE_ITS data{};
++        if (!fields.input.read(&data, bytes)) return false;
++        loaded.data = data;
++        return true;
++    };
++    auto host = [&](UINT8 op, UINT32 value, bool) -> UINT32 {
++        switch (op) {
++            case MnSaveVersion: return guiCurrentSaveGameVersion;
++            case MnCurrentMajor: memcpy(&value, &gdMajorMapVersion, sizeof(value)); return value;
++            case MnCurrentMinor: return gubMinorMapVersion;
++            case MnData: return fields.input.read(&loaded.data, sizeof(ObjectData));
++            case MnPreIts: return previous(sizeof(ObjectData_PRE_ITS));
++            case MnRepair: return previous(sizeof(ObjectData_PRE_ITS) - sizeof(ObjectData_PRE_ITS::sObjectFlag));
++            case MnHeat: return previous(32);
++            case MnClassic: return previous(SIZEOF_OBJECTDATA_POD_PRE_ITS + 1);
++            case MnThreshold: loaded.data.sRepairThreshold = 100; break;
++            case MnResize: loaded.attachments.resize(value); next = loaded.attachments.begin(); break;
++            case MnChild: return fields.child(*next++);
++            case MnPublish: *this = loaded; break;
++            default: return fields.field(op);
++        }
++        return 1;
++    };
++    if (!RunHostedWrite(host, ja2_save_map_nested_stack)) return FALSE;
++    *hBuffer = fields.input.cursor;
++    rollback.committed = true;
++    return TRUE;
++#else
+ 	if (!hBuffer || !*hBuffer) return FALSE;
+ 	p710::MapReadCursor input(*hBuffer, availableBytes);
+ 	MapLBERollback rollback;
+@@ -5669,6 +5822,7 @@
+ 	*hBuffer = input.cursor;
+ 	rollback.committed = true;
+ 	return TRUE;
++#endif
+ }
+ 
+ 
+@@ -5755,6 +5909,59 @@
+ 
+ BOOLEAN OBJECTTYPE::Load( INT8** hBuffer, float dMajorMapVersion, UINT8 ubMinorMapVersion, std::size_t availableBytes )
+ {
++#if defined(P710_RUST_SAVE) && !defined(_WIN32) && !defined(JA2UB) && !defined(JA2EDITOR) && !defined(INVFIX_Moa)
++    if (!hBuffer || !*hBuffer) return FALSE;
++    MapFields fields{{*hBuffer, availableBytes}, dMajorMapVersion, ubMinorMapVersion};
++    MapObjectDepth depth;
++    struct Frame {
++        MapLBERollback rollback;
++        OBJECTTYPE loaded;
++        decltype(loaded.objectStack.begin()) current;
++    };
++    std::optional<Frame> frame;
++    auto host = [&](UINT8 op, UINT32 value, bool) -> UINT32 {
++        switch (op) {
++            case MnDepth: return MapObjectDepth::depth;
++            case MnBegin: frame.emplace(); return 1;
++            case MnPod: return fields.input.read(&frame->loaded, SIZEOF_OBJECTTYPE_POD);
++            case MnItem: return frame->loaded.usItem;
++            case MnMaxItems: return MAXITEMS;
++            case MnNumber: return frame->loaded.ubNumberOfObjects;
++            case MnLimit: return MAX_OBJECTS_PER_SLOT;
++            case MnResize:
++                frame->loaded.objectStack.resize(value);
++                frame->current = frame->loaded.objectStack.begin();
++                break;
++            case MnChild:
++                if (value) ++frame->current;
++                return fields.child(*frame->current);
++            case MnAction: return frame->loaded.usItem == ACTION_ITEM;
++            case MnBlowUp: return frame->current->data.misc.bActionValue == ACTION_ITEM_BLOW_UP;
++            case MnBomb: return frame->current->data.misc.usBombItem;
++            case MnActive: return frame->loaded.IsActiveLBE(value) == true;
++            case MnAppend: LBEArray.push_back(LBENODE()); break;
++            case MnNode: return fields.child(LBEArray.back());
++            case MnRandom: return Item[frame->loaded.usItem].randomitem > 0;
++            case MnCreate: return CreateItem(frame->loaded.usItem, frame->loaded[0]->data.gun.bGunStatus, &gTempObject);
++            case MnReplace: frame->loaded = gTempObject; break;
++            case MnClear: frame->loaded.usItem = 0; frame->loaded.ubNumberOfObjects = 0; break;
++            case MnLegacy: {
++                OLD_OBJECTTYPE_101 item;
++                if (!fields.input.read(&item, sizeof(item)) || !ValidOldObject101(item)) return 0;
++                frame->loaded = item;
++                break;
++            }
++            case MnAttach: AttachDefaultAttachments(&frame->loaded); break;
++            case MnPublish: PublishLoadedItem(*this, frame->loaded); break;
++            default: return fields.field(op);
++        }
++        return 1;
++    };
++    if (!RunHostedWrite(host, ja2_save_map_nested_object)) return FALSE;
++    *hBuffer = fields.input.cursor;
++    frame->rollback.committed = true;
++    return TRUE;
++#else
+ 	if (!hBuffer || !*hBuffer) return FALSE;
+ 	MapObjectDepth depth;
+ 	if (MapObjectDepth::depth > 64) return FALSE;
+@@ -5834,6 +6041,7 @@
+ 	*hBuffer = input.cursor;
+ 	rollback.committed = true;
+ 	return TRUE;
++#endif
+ }
+ 
+ BOOLEAN OBJECTTYPE::Save( HWFILE hFile, bool fSavingMap )
+@@ -5914,6 +6122,32 @@
+ 
+ BOOLEAN Inventory::Load(INT8** hBuffer, float dMajorMapVersion, UINT8 ubMinorMapVersion, std::size_t availableBytes)
+ {
++#if defined(P710_RUST_SAVE) && !defined(_WIN32) && !defined(JA2UB) && !defined(JA2EDITOR) && !defined(INVFIX_Moa)
++    if (!hBuffer || !*hBuffer) return FALSE;
++    MapFields fields{{*hBuffer, availableBytes}, dMajorMapVersion, ubMinorMapVersion};
++    MapLBERollback rollback;
++    Inventory loaded(0);
++    auto host = [&](UINT8 op, UINT32 value, bool) -> UINT32 {
++        switch (op) {
++            case MnLimit: return NUM_INV_SLOTS;
++            case MnResize:
++                loaded.inv.resize(value);
++                loaded.bNewItemCount.resize(value);
++                loaded.bNewItemCycleCount.resize(value);
++                break;
++            case MnChild: return fields.child(loaded.inv[value]);
++            case MnCounter: return fields.input.read(&loaded.bNewItemCount[value], sizeof(int));
++            case MnCycle: return fields.input.read(&loaded.bNewItemCycleCount[value], sizeof(int));
++            case MnPublish: *this = loaded; break;
++            default: return fields.field(op);
++        }
++        return 1;
++    };
++    if (!RunHostedWrite(host, ja2_save_map_nested_inventory)) return FALSE;
++    *hBuffer = fields.input.cursor;
++    rollback.committed = true;
++    return TRUE;
++#else
+ 	if (!hBuffer || !*hBuffer) return FALSE;
+ 	p710::MapReadCursor input(*hBuffer, availableBytes);
+ 	MapLBERollback rollback;
+@@ -5943,6 +6177,7 @@
+ 	*hBuffer = input.cursor;
+ 	rollback.committed = true;
+ 	return TRUE;
++#endif
+ }
+ 
+ BOOLEAN Inventory::Save( HWFILE hFile, bool fSavingMap )
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1753,6 +1753,18 @@
+   target_compile_definitions(p710_native_world_map_load_tests PRIVATE WORLD_MAP_LOAD_RUST_TEST)
+ endif()
+ add_test(NAME save.world_map_load_matrix COMMAND p710_native_world_map_load_tests)
++
++add_executable(p710_native_map_nested_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_map_nested_tests.cpp")
++target_link_libraries(p710_native_map_nested_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++foreach(symbol IN ITEMS
++    _Z24AttachDefaultAttachmentsP10OBJECTTYPEh
++    _Z10CreateItemtsP10OBJECTTYPE
++    _Z9NewRandomj)
++  target_link_options(p710_native_map_nested_tests PRIVATE "LINKER:--wrap=${symbol}")
++endforeach()
++add_test(NAME save.map_nested_matrix COMMAND p710_native_map_nested_tests)
+ 
+ add_executable(p710_native_npc_temp_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_npc_temp_tests.cpp")
+diff --git a/tests/native-core/native_map_nested_tests.cpp b/tests/native-core/native_map_nested_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_map_nested_tests.cpp
+@@ -0,0 +1,228 @@
++#include "native_soldiercreate101.h"
++#include "native_map_soldiercreate.h"
++#include "Soldier Init List.h"
++#include "Map Information.h"
++#include "SaveLoadGame.h"
++#include "Items.h"
++#include "Action Items.h"
++#include "GameSettings.h"
++#include <climits>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <random>
++#include <vector>
++
++extern int gLastLBEUniqueID;
++extern std::mt19937 gRandomNumberGenerator;
++namespace {
++using Bytes = std::vector<INT8>;
++#define CHECK(x) do { if (!(x)) { std::fprintf(stderr,"nested map line %d: %s\n",__LINE__,#x); std::abort(); } } while (0)
++int failItem, draws, created;
++void put(Bytes& bytes, size_t offset, UINT32 value, unsigned width=4) {
++    for (unsigned i=0;i<width;++i) bytes.at(offset+i)=static_cast<INT8>(value>>(8*i));
++}
++template<class T> void append(Bytes& b, const T& value, size_t n=sizeof(T)) {
++    const auto* p=reinterpret_cast<const INT8*>(&value);
++    b.insert(b.end(),p,p+n);
++}
++template<class T> size_t prefix(const T& t) {
++    return reinterpret_cast<const char*>(&t.endOfPOD)-reinterpret_cast<const char*>(&t);
++}
++template<class T> bool load(T& t, Bytes& bytes, float major=7, UINT8 minor=31, size_t extra=0) {
++    auto copy=bytes;
++    auto* p=bytes.data();
++    const auto nodes=LBEArray.size();
++    const int id=gLastLBEUniqueID;
++    bool ok=t.Load(&p,major,minor,bytes.size()+extra);
++    CHECK(p==bytes.data()+(ok?bytes.size():0) && bytes==copy);
++    if (!ok) CHECK(nodes==LBEArray.size() && id==gLastLBEUniqueID);
++    return ok;
++}
++void object(Bytes& b,int id,int attachments=0,bool active=false) {
++    auto at=b.size();
++    b.resize(at+61);
++    put(b,at,id,2); b[at+2]=1; put(b,at+5,1);
++    put(b,at+9,75,2); put(b,at+39,100,2);
++    if (active) {b[at+11]=-1;put(b,at+13,100);}
++    put(b,at+57,attachments);
++}
++Bytes node(int id,int size) {
++    LBENODE n;
++    Bytes b(prefix(n),0);
++    const auto offset=reinterpret_cast<const char*>(&n.uniqueID)-reinterpret_cast<const char*>(&n);
++    put(b,offset,id);
++    append(b,size);
++    return b;
++}
++void versions() {
++    for (float v:{6.f,6.99f,7.f,7.99f,8.f}) for (int m:{27,28,29,30,31,255}) {
++        ObjectData_PRE_ITS old{};
++        size_t width=v>=8 && m>=31?sizeof(ObjectData):
++            v>=7 && m>=31?sizeof(old):v>=7 && m==30?sizeof(old)-sizeof(old.sObjectFlag):
++            v>=7 && m>=28?32:prefix(old)+1;
++        Bytes b(width+4);put(b,0,66,2);
++        StackedObjectData s;
++        s.data.objectStatus=37;
++        s.attachments.resize(1);
++        auto shortInput=b;shortInput.pop_back();
++        CHECK(!load(s,shortInput,v,m) && s.data.objectStatus==37 && s.attachments.size()==1);
++        CHECK(load(s,b,v,m) && s.data.objectStatus==66 && s.attachments.empty());
++        if (v>=7 && (m==28 || m==29)) CHECK(s.data.sRepairThreshold==100);
++    }
++    guiCurrentSaveGameVersion=101;
++    gdMajorMapVersion=7;gubMinorMapVersion=31;
++    Bytes stack(52);
++    StackedObjectData s;
++    CHECK(!load(s,stack,7,30) && !load(s,stack,8,31) && load(s,stack));
++    guiCurrentSaveGameVersion=187;
++    OLD_OBJECTTYPE_101 legacy{};
++    Bytes old;append(old,legacy);
++    OBJECTTYPE item;
++    CHECK(load(item,old,5,31) && load(item,old,8,26));
++    Bytes placement(p710::soldiercreate101::wireSize);
++    placement[1]=57;
++    SOLDIERCREATE_STRUCT dst;
++    for (unsigned i=0;i<OldInventory::NUM_INV_SLOTS;++i) {
++        auto bad=placement;
++        put(bad,32+i*sizeof(legacy),MAXITEMS,2);
++        dst.ubProfile=8;
++        CHECK(!load(dst,bad,6,26) && dst.ubProfile==8);
++        // The wire decoder accepts this ID; the per-slot bomb check must reject it.
++        bad=placement;
++        const auto at=32+i*sizeof(legacy);
++        put(bad,at,ACTION_ITEM,2);bad[at+2]=1;
++        put(bad,at+6,MAXITEMS,2);bad[at+10]=ACTION_ITEM_BLOW_UP;
++        CHECK(!load(dst,bad,6,26) && dst.ubProfile==8);
++        CHECK(load(dst,placement,6,26) && dst.ubProfile==57);
++    }
++    for(float major:{6.f,6.99f,7.f,8.f}) {
++        Bytes wire(major<7?243:267);
++        wire[1]=33;
++        CHECK(load(dst,wire,major,27) && dst.ubProfile==33 && dst.Inv.size()==0);
++    }
++}
++void depthAndCounts() {
++    OBJECTTYPE target;
++    Bytes deep;
++    for (int i=0;i<65;++i) object(deep,8,i<64);
++    target.usItem=79;
++    CHECK(!load(target,deep) && target.usItem==79);
++    deep.resize(64*61); put(deep,deep.size()-4,0);
++    CHECK(load(target,deep));
++    auto* current=&target;
++    for(int i=0;i<64;++i) {
++        CHECK(current->usItem==8 && current->objectStack.size()==1);
++        auto& a=(*current)[0]->attachments;
++        CHECK(a.size()==unsigned(i<63));
++        if(i<63)current=&a.front();
++    }
++    Inventory inv(1);inv[0].usItem=79;
++    for(int n:{-1,INT_MAX,int(NUM_INV_SLOTS)+1}) {
++        Bytes b;append(b,n);
++        CHECK(!load(inv,b) && inv.size()==1 && inv[0].usItem==79);
++    }
++    Bytes slots;append(slots,1);object(slots,8);append(slots,3);append(slots,4);
++    CHECK(load(inv,slots,7,31,(size_t(1)<<32)-slots.size()+4));
++    CHECK(inv[0].usItem==8 && inv.bNewItemCount[0]==3 && inv.bNewItemCycleCount[0]==4);
++    LBENODE dst;dst.uniqueID=99;
++    for(int id:{-1,INT_MAX}) {
++        auto b=node(id,0);CHECK(!load(dst,b) && dst.uniqueID==99);
++    }
++    auto b=node(15,0);
++    CHECK(!load(dst,b,5,31) && !load(dst,b,6,26));
++    gLastLBEUniqueID=16;
++    CHECK(load(dst,b,6,27) && dst.uniqueID==15 && gLastLBEUniqueID==16);
++    b=node(INT_MAX-1,0);
++    CHECK(load(dst,b) && gLastLBEUniqueID==INT_MAX);
++    gLastLBEUniqueID=16;
++}
++void consumer() {
++    BASIC_SOLDIERCREATE_STRUCT basic{};basic.fDetailedPlacement=1;
++    Bytes b;append(b,basic);
++    auto at=b.size();
++    b.resize(at+263);b[at+1]=57;
++    append(b,2);
++    object(b,7,0,true);
++    auto lbe=node(100,1);b.insert(b.end(),lbe.begin(),lbe.end());
++    object(b,8,1);object(b,9);
++    append(b,11);append(b,12);
++    object(b,10);append(b,13);append(b,14);
++    Item[7].usItemClass=IC_LBEGEAR;
++    LBEArray.emplace_back();LBEArray.back().uniqueID=15;
++    const auto count=LBEArray.size();
++    gLastLBEUniqueID=16;
++    gMapInformation.ubNumIndividuals=1;
++    for(int fail:{9,8,7,10,0}) {
++        failItem=fail;
++        auto* p=b.data();
++        auto* previous=gSoldierInitHead;
++        try {
++            CHECK(!LoadSoldiersFromMap(&p,7,31,b.size()-1) && !fail);
++        } catch(int e) {CHECK(fail && e==fail);}
++        CHECK(p==b.data() && gSoldierInitHead==previous && gMapInformation.ubNumIndividuals==1);
++        CHECK(LBEArray.size()==count && LBEArray.back().uniqueID==15 && gLastLBEUniqueID==16);
++        failItem=0;
++        CHECK(LoadSoldiersFromMap(&p,7,31,b.size()) && p==b.data()+b.size());
++        CHECK(gSoldierInitHead && gSoldierInitHead->pDetailedPlacement);
++        auto& result=*gSoldierInitHead->pDetailedPlacement;
++        CHECK(result.ubProfile==57 && result.Inv.size()==2 && result.Inv[1].usItem==10);
++        CHECK(result.Inv.bNewItemCount[0]==11 && result.Inv.bNewItemCycleCount[1]==14);
++        CHECK(LBEArray.size()==count+1 && LBEArray.back().uniqueID==100 && gLastLBEUniqueID==101);
++        auto& child=LBEArray.back().inv.at(0);
++        CHECK(child.usItem==8 && child[0]->attachments.size()==1 && child[0]->attachments.front().usItem==9);
++        LBEArray.pop_back();gLastLBEUniqueID=16;
++    }
++    KillSoldierInitList();
++    LBEArray.pop_back();
++}
++void randomItems() {
++    gGameExternalOptions.fNewRandom=TRUE;
++    gMAXITEMS_READ=100;
++    Item[12].randomitem=1;
++    gRandomItemClass[1].item[0]=13;gRandomItemClass[1].item[1]=14;
++    Item[13].usItemClass=IC_MISC;Item[14].usItemClass=IC_MISC;
++    Bytes b;object(b,12);
++    OBJECTTYPE target;
++    auto rng=gRandomNumberGenerator;
++    for(int i=1;i<=16;++i) {
++        int expected=13+std::uniform_int_distribution<int>(0,1)(rng);
++        CHECK(load(target,b) && target.usItem==expected && target.ubNumberOfObjects==1);
++        CHECK(created==i && draws==i && rng==gRandomNumberGenerator);
++    }
++    // Rejection after creation rolls back publication, but does not undo a draw.
++    Bytes inv;append(inv,1);object(inv,12);append(inv,3);
++    Inventory previous(1);previous[0].usItem=91;
++    std::uniform_int_distribution<int> pick(0,1);
++    pick(rng);
++    CHECK(!load(previous,inv) && previous[0].usItem==91 && rng==gRandomNumberGenerator);
++    append(inv,4);
++    int expected=13+pick(rng);
++    CHECK(load(previous,inv) && previous[0].usItem==expected && rng==gRandomNumberGenerator);
++    gRandomItemClass[1].item[0]=gRandomItemClass[1].item[1]=0;
++    CHECK(load(target,b) && !target.usItem && !target.ubNumberOfObjects);
++    CHECK(created==19 && draws==18 && rng==gRandomNumberGenerator);
++}
++}
++extern "C" {
++void __real__Z24AttachDefaultAttachmentsP10OBJECTTYPEh(OBJECTTYPE*,BOOLEAN);
++void __wrap__Z24AttachDefaultAttachmentsP10OBJECTTYPEh(OBJECTTYPE* obj,BOOLEAN all) {
++    if (failItem && obj->usItem==failItem) throw failItem;
++    __real__Z24AttachDefaultAttachmentsP10OBJECTTYPEh(obj,all);
++}
++BOOLEAN __real__Z10CreateItemtsP10OBJECTTYPE(UINT16,INT16,OBJECTTYPE*);
++BOOLEAN __wrap__Z10CreateItemtsP10OBJECTTYPE(UINT16 id,INT16 status,OBJECTTYPE* out) {
++    if(id==12){CHECK(status==75);++created;}
++    return __real__Z10CreateItemtsP10OBJECTTYPE(id,status,out);
++}
++UINT32 __real__Z9NewRandomj(UINT32);
++UINT32 __wrap__Z9NewRandomj(UINT32 limit) {
++    CHECK(limit==2);++draws;
++    return __real__Z9NewRandomj(limit);
++}
++}
++int main() {
++    guiCurrentSaveGameVersion=187;
++    versions();depthAndCounts();consumer();randomItems();
++    std::puts("PASS: nested map readers, rollback, depth and retries");
++}

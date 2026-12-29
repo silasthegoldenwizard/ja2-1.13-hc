@@ -1,0 +1,376 @@
+diff --git a/Tactical/Handle Items.cpp b/Tactical/Handle Items.cpp
+--- a/Tactical/Handle Items.cpp
++++ b/Tactical/Handle Items.cpp
+@@ -3613,8 +3613,108 @@
+ }
+ 
+ 
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++#include "ObjectWriteHost.h"
++void LoopLevelNodeForShowThroughFlag(LEVELNODE*, INT32, UINT8);
++void HandleItemObscuredFlag(INT32, UINT8);
++namespace {
++enum PoolVisibilityAction : UINT8 {
++    PVLookup = 0,
++    PVCurrent = 1,
++    PVNext = 2,
++    PVRewind = 3,
++    PVWorld = 4,
++    PVItem = 5,
++    PVOwnership = 6,
++    PVTriggerId = 7,
++    PVThreshold = 8,
++    PVSetWorld = 9,
++    PVSetPool = 10,
++    PVClearHeight = 11,
++    PVClearChance = 12,
++    PVClearDontRender = 13,
++    PVNotify = 14,
++    PVNode = 15,
++    PVNodeFlags = 16,
++    PVItemMask = 17,
++    PVShowThrough = 18,
++    PVGlow = 19,
++    PVDynamic = 20,
++    PVNextNode = 21,
++    PVLevel = 22,
++    PVGround = 23,
++    PVRoof = 24,
++    PVMark = 25,
++    PVObscured = 26,
++    PVWantsLocator = 27,
++    PVLocator = 28,
++    PVTurnOn = 29,
++    PVResultValue = 30,
++};
++static_assert(HIDDEN_ITEM == -4 && BURIED == -3 && HIDDEN_IN_OBJECT == -2 && INVISIBLE == -1 && VISIBLE == 1);
++
++// Each synchronous call borrows its own cursor. Nested calls start at the saved head.
++struct PoolVisibilityHost {
++    ITEM_POOL* head;
++    LEVELNODE* node = nullptr;
++    INT32 grid = 0;
++    UINT8 level = 0;
++    INT8 threshold = 0;
++    BOOLEAN locator = FALSE;
++    ITEM_POOL* pool = head;
++    BOOLEAN result = FALSE;
++
++    UINT32 operator()(UINT8 action, UINT32 value, bool) {
++        switch (action) {
++            case PVLookup: {
++                BOOLEAN found = GetItemPool(grid, &head, level);
++                pool = head;
++                return found;
++            }
++            case PVCurrent: return pool != nullptr;
++            case PVNext: pool = pool->pNext; break;
++            case PVRewind: pool = head; break;
++            case PVWorld: return static_cast<UINT32>(gWorldItems[pool->iItemIndex].bVisible);
++            case PVItem: return gWorldItems[pool->iItemIndex].object.usItem;
++            case PVOwnership: return OWNERSHIP;
++            case PVTriggerId: return ACTION_ITEM;
++            case PVThreshold: return static_cast<UINT32>(threshold);
++            case PVSetWorld: gWorldItems[pool->iItemIndex].bVisible = static_cast<INT8>(value); break;
++            case PVSetPool: pool->bVisible = static_cast<INT8>(value); break;
++            case PVClearHeight: gWorldItems[pool->iItemIndex].bRenderZHeightAboveLevel = 0; break;
++            case PVClearChance: gWorldItems[pool->iItemIndex].ubNonExistChance = 0; break;
++            case PVClearDontRender: gWorldItems[pool->iItemIndex].usFlags &= ~WORLD_ITEM_DONTRENDER; break;
++            case PVNotify: NotifySoldiersToLookforItems(); break;
++            case PVNode: return node != nullptr;
++            case PVNodeFlags: return node->uiFlags;
++            case PVItemMask: return LEVELNODE_ITEM;
++            case PVShowThrough: node->uiFlags |= LEVELNODE_SHOW_THROUGH; break;
++            case PVGlow: return gGameSettings.fOptions[TOPTION_GLOW_ITEMS];
++            case PVDynamic: node->uiFlags |= LEVELNODE_DYNAMIC; break;
++            case PVNextNode: node = node->pNext; break;
++            case PVLevel: return level;
++            case PVGround: node = gpWorldLevelData[grid].pStructHead; break;
++            case PVRoof: node = gpWorldLevelData[grid].pOnRoofHead; break;
++            case PVMark: LoopLevelNodeForShowThroughFlag(node, grid, level); break;
++            case PVObscured: HandleItemObscuredFlag(head->sGridNo, head->ubLevel); break;
++            case PVWantsLocator: return locator;
++            case PVLocator: SetItemPoolLocator(head); break;
++            case PVTurnOn: return SetItemPoolVisibilityOn(head, static_cast<INT8>(value), locator);
++            case PVResultValue: result = static_cast<BOOLEAN>(value); break;
++        }
++        return 0;
++    }
++};
++}
++#endif
++
+ BOOLEAN LookForHiddenItems( INT32 sGridNo, INT8 ubLevel, BOOLEAN fSetLocator, INT8 bZLevel )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    PoolVisibilityHost host{nullptr, nullptr, sGridNo, static_cast<UINT8>(ubLevel), 0, fSetLocator};
++    RunHostedWrite(host, ja2_save_pool_visibility_look);
++    return host.result;
++#else
+ 	ITEM_POOL *pItemPool = NULL;
+ 	ITEM_POOL *pHeadItemPool = NULL;
+ 	BOOLEAN		fFound = FALSE;
+@@ -3644,6 +3744,7 @@
+ 	}
+ 
+ 	return( fFound );
++#endif
+ }
+ 
+ // Flugente 2016-04-09: this function seems dubious. The only difference from GetLargestZLevelOfItemPool is that this guarantees 0 if there is a structure.
+@@ -3728,6 +3829,10 @@
+ 
+ void RevealAllUnburiedItems( INT32 sGridNo, UINT8 ubLevel )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    PoolVisibilityHost host{nullptr, nullptr, sGridNo, ubLevel};
++    RunHostedWrite(host, ja2_save_pool_visibility_reveal);
++#else
+ 	ITEM_POOL		*pItemPool;
+ 
+ 	// Check for and existing pool on the object layer
+@@ -3747,10 +3852,15 @@
+ 	}
+ 		
+ 	NotifySoldiersToLookforItems();
++#endif
+ }
+ 
+ void LoopLevelNodeForShowThroughFlag( LEVELNODE *pNode, INT32 sGridNo, UINT8 ubLevel )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    PoolVisibilityHost host{nullptr, pNode, sGridNo, ubLevel};
++    RunHostedWrite(host, ja2_save_pool_visibility_loop);
++#else
+ 	while ( pNode != NULL )
+ 	{
+ 		if ( pNode->uiFlags & LEVELNODE_ITEM )
+@@ -3776,10 +3886,15 @@
+ 		}
+ 		pNode = pNode->pNext;
+ 	}
++#endif
+ }
+ 
+ void HandleItemObscuredFlag( INT32 sGridNo, UINT8 ubLevel )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    PoolVisibilityHost host{nullptr, nullptr, sGridNo, ubLevel};
++    RunHostedWrite(host, ja2_save_pool_visibility_obscured);
++#else
+ 	LEVELNODE *pNode;
+ 
+ 	if ( ubLevel == 0 )
+@@ -3792,11 +3907,17 @@
+ 		pNode = gpWorldLevelData[ sGridNo ].pOnRoofHead;
+ 		LoopLevelNodeForShowThroughFlag( pNode, sGridNo, ubLevel );
+ 	}
++#endif
+ }
+ 
+ 
+ BOOLEAN SetItemPoolVisibilityOn( ITEM_POOL *pItemPool, INT8 bAllGreaterThan, BOOLEAN fSetLocator )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    PoolVisibilityHost host{pItemPool, nullptr, 0, 0, bAllGreaterThan, fSetLocator};
++    RunHostedWrite(host, ja2_save_pool_visibility_on);
++    return host.result;
++#else
+ 	ITEM_POOL		*pItemPoolTemp;
+ 	BOOLEAN			fAtLeastModified = FALSE, fDeleted = FALSE;
+ 	INT8				bVisibleValue;
+@@ -3906,11 +4027,16 @@
+ 	}
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ 
+ void SetItemPoolVisibilityHidden( ITEM_POOL *pItemPool )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    PoolVisibilityHost host{pItemPool};
++    RunHostedWrite(host, ja2_save_pool_visibility_hidden);
++#else
+ 	ITEM_POOL		*pItemPoolTemp;
+ 
+ 	pItemPoolTemp = pItemPool;
+@@ -3922,12 +4048,17 @@
+ 
+ 		pItemPoolTemp						= pItemPoolTemp->pNext;
+ 	}
++#endif
+ }
+ 
+ // This determines the overall initial visibility of the pool...
+ // IF ANY are set to VISIBLE, MODIFY
+ void AdjustItemPoolVisibility( ITEM_POOL *pItemPool )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    PoolVisibilityHost host{pItemPool};
++    RunHostedWrite(host, ja2_save_pool_visibility_adjust);
++#else
+ 	ITEM_POOL		*pItemPoolTemp;
+ 	BOOLEAN			fAtLeastModified = FALSE;
+ 
+@@ -3967,6 +4098,7 @@
+ 
+ 	// Handle obscured flag...
+ 	HandleItemObscuredFlag( pItemPool->sGridNo, pItemPool->ubLevel );
++#endif
+ }
+ 
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1593,6 +1593,12 @@
+   target_link_options(p710_native_map_revealed_tests PRIVATE "LINKER:--wrap=${symbol}")
+ endforeach()
+ add_test(NAME save.map_revealed_matrix COMMAND p710_native_map_revealed_tests)
++add_executable(p710_native_pool_visibility_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_pool_visibility_tests.cpp")
++target_link_libraries(p710_native_pool_visibility_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++add_test(NAME save.pool_visibility_matrix COMMAND p710_native_pool_visibility_tests)
++
+ add_executable(p710_native_pool_access_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_pool_access_tests.cpp")
+ target_link_libraries(p710_native_pool_access_tests PRIVATE
+diff --git a/tests/native-core/native_pool_visibility_tests.cpp b/tests/native-core/native_pool_visibility_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_pool_visibility_tests.cpp
+@@ -0,0 +1,131 @@
++#include "GameSettings.h"
++#include "Items.h"
++#include "Overhead.h"
++#include "World Items.h"
++#include "Handle Items.h"
++#include "worlddef.h"
++#include <cstdio>
++#include <cstdlib>
++
++void LoopLevelNodeForShowThroughFlag(LEVELNODE*, INT32, UINT8);
++void HandleItemObscuredFlag(INT32, UINT8);
++extern UINT32 guiNumFlashItemSlots;
++extern ITEM_POOL_LOCATOR FlashItemSlots[];
++#define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "pool visibility line %d\n", __LINE__); std::abort(); } } while (0)
++
++int main() {
++    static SOLDIERTYPE soldier{};
++    guiNumMercSlots = 2;
++    MercSlots[0] = nullptr;
++    MercSlots[1] = &soldier;
++    MAP_ELEMENT tile{};
++    gpWorldLevelData = &tile;
++    gWorldItems.resize(3);
++    guiNumWorldItems = 3;
++    LEVELNODE ground{}, roof{}, skip{}, tail{};
++    tile.pStructHead = &ground;
++    tile.pOnRoofHead = &roof;
++    ITEM_POOL p[3]{};
++    p[0].pNext = p+1;
++    p[1].pNext = p+2;
++    auto& a = gWorldItems[2];
++    auto& b = gWorldItems[1];
++    auto& c = gWorldItems[0];
++    unsigned cases = 0;
++    for (UINT8 level : {0, 1, 2, 255}) for (int glow : {0, 1})
++    for (int id : {100, 101, int(OWNERSHIP), int(ACTION_ITEM)})
++    for (int v : {-128, -4, -3, -2, -1, 0, 1, 127})
++    for (int t : {-128, -4, -3, -2, -1, 0, 1, 127}) {
++        LEVELNODE& first = level ? roof : ground;
++        LEVELNODE& other = level ? ground : roof;
++        gGameSettings.fOptions[TOPTION_GLOW_ITEMS] = glow;
++        const UINT32 flags = LEVELNODE_ITEM | LEVELNODE_SHOW_THROUGH | (glow ? LEVELNODE_DYNAMIC : 0);
++        const bool locator = id != 101;
++        auto seed = [&] {
++            guiNumFlashItemSlots = 0;
++            FlashItemSlots[0] = {};
++            p[0].uiTimerID = 99;
++            p[0].bFlashColor = 7;
++            first.uiFlags = other.uiFlags = tail.uiFlags = LEVELNODE_ITEM;
++            first.pItemPool = p;
++            other.pItemPool = nullptr;
++            first.pNext = &skip;
++            other.pNext = nullptr;
++            skip.uiFlags = LEVELNODE_DYNAMIC;
++            skip.pNext = &tail;
++            for (int i = 0; i < 3; ++i) {
++                p[i].iItemIndex = 2-i;
++                p[i].ubLevel = level;
++                p[i].bVisible = 5+i;
++                p[i].bRenderZHeightAboveLevel = 11;
++                auto& w = gWorldItems[i];
++                w.usFlags = WORLD_ITEM_DONTRENDER | WORLD_ITEM_REACHABLE;
++                w.bRenderZHeightAboveLevel = 9;
++                w.ubNonExistChance = 42;
++            }
++            a.object.usItem = id; a.bVisible = v;
++            b.object.usItem = OWNERSHIP; b.bVisible = HIDDEN_ITEM;
++            c.object.usItem = ACTION_ITEM; c.bVisible = BURIED;
++        };
++        auto marked = [&](bool yes) {
++            CHECK(first.uiFlags == (yes ? flags : LEVELNODE_ITEM) && tail.uiFlags == first.uiFlags);
++            CHECK(skip.uiFlags == LEVELNODE_DYNAMIC && other.uiFlags == LEVELNODE_ITEM);
++        };
++        auto located = [&](bool yes) {
++            CHECK(guiNumFlashItemSlots == unsigned(yes));
++            CHECK(p[0].bFlashColor == (yes ? 59 : 7) && p[0].uiTimerID == (yes ? 0 : 99));
++            if (yes) CHECK(FlashItemSlots[0].pItemPool == p && FlashItemSlots[0].fAllocated &&
++                           FlashItemSlots[0].ubFlags == ITEM_LOCATOR_LOCKED && !FlashItemSlots[0].Callback);
++        };
++        seed();
++        bool normal = id != OWNERSHIP && id != ACTION_ITEM;
++        bool changed = normal && v != VISIBLE && v >= t;
++        CHECK(SetItemPoolVisibilityOn(p, t, locator) == changed);
++        CHECK(a.bVisible == (changed ? VISIBLE : v) && b.bVisible == HIDDEN_ITEM && c.bVisible == BURIED);
++        for (int i = 0; i < 3; ++i) CHECK(p[i].bVisible == (changed ? VISIBLE : 5+i));
++        marked(changed); located(changed && locator);
++        CHECK(!SetItemPoolVisibilityOn(p, t, TRUE));
++        located(changed && locator);
++        seed();
++        bool found = v == HIDDEN_ITEM && id != OWNERSHIP;
++        CHECK(LookForHiddenItems(0, static_cast<INT8>(level), locator, t) == found);
++        CHECK(a.bVisible == (found ? (normal ? VISIBLE : INVISIBLE) : v));
++        CHECK(b.bVisible == HIDDEN_ITEM && c.bVisible == BURIED);
++        marked(found && normal); located(found && normal && locator);
++        seed();
++        AdjustItemPoolVisibility(p);
++        for (auto& item : p) CHECK(item.bVisible == (v == VISIBLE ? VISIBLE : INVISIBLE));
++        CHECK(a.bVisible == v && b.bVisible == HIDDEN_ITEM && c.bVisible == BURIED);
++        marked(true); located(false);
++        seed();
++        soldier.flags.uiStatusFlags = 0;
++        RevealAllUnburiedItems(0, level);
++        CHECK(soldier.flags.uiStatusFlags == SOLDIER_LOOKFOR_ITEMS);
++        for (int i = 0; i < 3; ++i) {
++            auto& w = gWorldItems[i];
++            bool buried = i == 0 || (i == 2 && v == BURIED);
++            CHECK(w.bVisible == (buried ? BURIED : VISIBLE));
++            CHECK(w.bRenderZHeightAboveLevel == (buried ? 9 : 0) && w.ubNonExistChance == (buried ? 42 : 0));
++            CHECK(w.usFlags == (WORLD_ITEM_REACHABLE | (buried ? WORLD_ITEM_DONTRENDER : 0)));
++            CHECK(p[i].bVisible == 5+i && p[i].bRenderZHeightAboveLevel == 11);
++        }
++        SetItemPoolVisibilityHidden(p);
++        for (auto& item : p) CHECK(item.bVisible == HIDDEN_IN_OBJECT &&
++                                    gWorldItems[item.iItemIndex].bVisible == HIDDEN_IN_OBJECT);
++        marked(false); located(false);
++        HandleItemObscuredFlag(0, level);
++        marked(true);
++        ++cases;
++    }
++    soldier.flags.uiStatusFlags = 0;
++    tile.pStructHead = nullptr;
++    RevealAllUnburiedItems(0, 0);
++    CHECK(soldier.flags.uiStatusFlags == SOLDIER_LOOKFOR_ITEMS);
++    CHECK(!LookForHiddenItems(0, 0, TRUE, 0) && !SetItemPoolVisibilityOn(nullptr, -4, TRUE));
++    SetItemPoolVisibilityHidden(nullptr);
++    LoopLevelNodeForShowThroughFlag(nullptr, 0, 0);
++    guiNumMercSlots = 0;
++    MercSlots[1] = nullptr;
++    gpWorldLevelData = nullptr;
++    std::printf("PASS: pool visibility sequences: %u\n", cases);
++}

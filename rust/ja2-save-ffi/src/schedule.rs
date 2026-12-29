@@ -57,11 +57,6 @@ pub extern "C" fn ja2_save_schedule_publication_confirm(
 }
 
 #[no_mangle]
-pub extern "C" fn ja2_save_schedule_count(count: u32) -> u8 {
-    schedule::count(count)
-}
-
-#[no_mangle]
 pub extern "C" fn ja2_save_schedule_order(input: Ja2ScheduleTimes) -> Ja2ScheduleOrder {
     Ja2ScheduleOrder {
         best: schedule::order(input.times),
@@ -130,7 +125,6 @@ mod tests {
     #[test]
     fn flags_and_slot_results() {
         assert_eq!(ja2_save_schedule_load(255, 2), 511);
-        assert_eq!(ja2_save_schedule_count(u32::MAX), 32);
 
         let actions = Ja2ScheduleActions {
             actions: [2, 7, 2, 9],

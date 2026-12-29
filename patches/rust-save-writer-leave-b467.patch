@@ -1,0 +1,283 @@
+diff --git a/Strategic/Map Screen Interface.cpp b/Strategic/Map Screen Interface.cpp
+--- a/Strategic/Map Screen Interface.cpp
++++ b/Strategic/Map Screen Interface.cpp
+@@ -63,7 +63,7 @@
+ #include "MapLBERollback.h"
+ #include "PendingDelivery.h"
+ #ifdef P710_RUST_SAVE
+-#include "ja2_save.h"
++#include "ObjectWriteHost.h"
+ #endif
+ 
+ //forward declarations of common classes to eliminate includes
+@@ -7032,6 +7032,32 @@
+ 
+ BOOLEAN SaveLeaveItemList( HWFILE hFile )
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(NUM_LEAVE_LIST_SLOTS == 260 && sizeof(BOOLEAN) == 1 && sizeof(UINT32) == 4);
++    MERC_LEAVE_ITEM* current = nullptr;
++    UINT32 written = 0;
++    auto action = [&](uint8_t op, uint32_t value, bool) -> uint32_t {
++        switch (op) {
++        case 0: return gpLeaveListHead[value] != nullptr;
++        case 1: {
++            BOOLEAN present = static_cast<BOOLEAN>(value);
++            FileWrite(hFile, &present, sizeof(present), &written);
++            return written;
++        }
++        case 2: current = gpLeaveListHead[value]; return 0;
++        case 3:
++            if (current) current = current->pNext;
++            return current != nullptr;
++        case 4: FileWrite(hFile, &value, sizeof(value), &written); return written;
++        case 5: return current ? current->Save(hFile) : FALSE;
++        case 6:
++            FileWrite(hFile, &guiLeaveListOwnerProfileId[value], sizeof(UINT32), &written);
++            return written;
++        }
++        return 0;
++    };
++    return RunHostedWrite(action, ja2_save_leave_write);
++#else
+ 	INT32 iCounter = 0;
+ 	MERC_LEAVE_ITEM *pCurrentItem;
+ 	UINT32 uiCount=0;
+@@ -7107,6 +7133,7 @@
+ 	}
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ 
+diff --git a/Strategic/Merc Contract.cpp b/Strategic/Merc Contract.cpp
+--- a/Strategic/Merc Contract.cpp
++++ b/Strategic/Merc Contract.cpp
+@@ -35,6 +35,9 @@
+ #include "GameSettings.h"
+ #include "connect.h"
+ #include "BufferMan.h"
++#ifdef P710_RUST_SAVE
++#include "ObjectWriteHost.h"
++#endif
+ #ifdef P710_RUST_LAPTOP
+ #include "ja2_laptop.h"
+ #endif
+@@ -102,6 +105,24 @@
+ 
+ BOOLEAN SaveContractRenewalDataToSaveGameFile( HWFILE hFile )
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(sizeof(CONTRACT_NEWAL_LIST_NODE) == 4 && sizeof(ubNumContractRenewals) == 1);
++    static_assert(sizeof(giMAXIMUM_NUMBER_OF_PLAYER_SLOTS) == 2);
++    UINT32 written = 0;
++    auto action = [&](uint8_t op, uint32_t value, bool) -> uint32_t {
++        switch (op) {
++        case 0: return giMAXIMUM_NUMBER_OF_PLAYER_SLOTS;
++        case 1:
++            FileWrite(hFile, &ContractRenewalList[value], sizeof(CONTRACT_NEWAL_LIST_NODE), &written);
++            return written;
++        case 2:
++            FileWrite(hFile, &ubNumContractRenewals, sizeof(ubNumContractRenewals), &written);
++            return written;
++        }
++        return 0;
++    };
++    return RunHostedWrite(action, ja2_save_renewal_write);
++#else
+ 	UINT32	uiNumBytesWritten;
+ 
+ 	for (int idx=0; idx < giMAXIMUM_NUMBER_OF_PLAYER_SLOTS; idx++) {
+@@ -125,6 +146,7 @@
+ 
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -394,6 +394,7 @@
+                           "${P710_ENGINE_ROOT}/Strategic/Quests.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Creature Spreading.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Strategic AI.cpp"
++                          "${P710_ENGINE_ROOT}/Strategic/Merc Contract.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Strategic Mines LUA.cpp"
+                           "${P710_ENGINE_ROOT}/TacticalAI/NPC.cpp"
+                           "${P710_ENGINE_ROOT}/TileEngine/SmokeEffects.cpp"
+@@ -1026,6 +1027,16 @@
+   add_test(NAME save.general_span_dispatch COMMAND p710_native_general_save_tests --general-span-dispatch)
+   add_test(NAME save.general_dispatch COMMAND p710_native_general_save_tests --general-dispatch)
+ endif()
++
++add_executable(p710_native_leave_write_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_leave_write_tests.cpp")
++target_link_libraries(p710_native_leave_write_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++target_link_options(p710_native_leave_write_tests PRIVATE "LINKER:--wrap=_Z9FileWritejPKvjPj" "LINKER:--wrap=_ZN15MERC_LEAVE_ITEM4SaveEj")
++if(P710_RUST_SAVE)
++  target_compile_definitions(p710_native_leave_write_tests PRIVATE P710_RUST_SAVE)
++endif()
++add_test(NAME save.leave_write_matrix COMMAND p710_native_leave_write_tests)
+ 
+ add_executable(p710_native_strategic_ai_write_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_strategic_ai_write_tests.cpp")
+diff --git a/tests/native-core/native_leave_write_tests.cpp b/tests/native-core/native_leave_write_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_leave_write_tests.cpp
+@@ -0,0 +1,151 @@
++#include "BufferMan.h"
++#include "Map Screen Interface.h"
++#include "Merc Contract.h"
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <vector>
++
++extern std::vector<CONTRACT_NEWAL_LIST_NODE> ContractRenewalList;
++extern UINT8 ubNumContractRenewals;
++extern MERC_LEAVE_ITEM* gpLeaveListHead[260];
++extern UINT32 guiLeaveListOwnerProfileId[260];
++extern "C" BOOLEAN __real__ZN15MERC_LEAVE_ITEM4SaveEj(MERC_LEAVE_ITEM*,HWFILE);
++namespace {
++struct Piece {unsigned kind,index,value;};
++struct Failure {unsigned at;};
++std::vector<Piece> expected;
++unsigned cases,step,scenario,fault,mode,status,nested;
++MERC_LEAVE_ITEM* nodes;
++bool inside;
++void check(bool ok) {
++    if (!ok) {
++        std::fprintf(stderr,"leave case %u step %u scenario %u fault %u mode %u\n",cases,step,scenario,fault,mode);
++        std::abort();
++    }
++}
++void run(unsigned kind,unsigned at=0,unsigned rc=1,unsigned how=0) {
++    ++cases; step=nested=0; scenario=kind; fault=at; status=rc; mode=how; inside=false;
++    expected.clear();
++    if (kind<5) {
++        const unsigned initial[]={0,260,1,6,65535}, final[]={0,260,4,2,65535};
++        giMAXIMUM_NUMBER_OF_PLAYER_SLOTS=initial[kind];
++        ubNumContractRenewals=255;
++        ContractRenewalList.resize(initial[kind]);
++        for (unsigned i=0;i<initial[kind];++i)
++            ContractRenewalList[i]={UINT8(i),{UINT8(i>>8),0x81,0xfe}};
++        for (unsigned i=0;i<final[kind];++i) expected.push_back({0,i,0});
++        expected.push_back({1,0,kind==2?93u:255u});
++    } else {
++        for (unsigned i=0;i<265;++i) nodes[i].pNext=nullptr;
++        for (unsigned i=0;i<260;++i) {
++            guiLeaveListOwnerProfileId[i]=0xffff0000u+i;
++            bool present=kind==6 || (kind>=7 && (i==0 || i==129 || i==259));
++            gpLeaveListHead[i]=present?nodes+i:nullptr;
++            if (kind==8 && i==259) gpLeaveListHead[i]=nullptr;
++            expected.push_back({2,i,present});
++            if (!present) continue;
++            bool chain=kind>=7 && i==0;
++            if (chain && kind==7) nodes[i].pNext=nodes+260;
++            expected.push_back({3,i,chain?2u:1u});
++            expected.push_back({4,i,chain && kind==8?261u:i});
++            if (chain) expected.push_back({4,i,kind==8?263u:260u});
++        }
++        for (unsigned i=0;i<260;++i) expected.push_back({5,i,0});
++    }
++    try {
++        auto result=kind<5?SaveContractRenewalDataToSaveGameFile(29):SaveLeaveItemList(29);
++        check(mode!=4 && mode!=7 && result==(mode==0 || mode==6));
++    } catch (Failure e) {check((mode==4 || mode==7) && e.at==fault);}
++    check(step==((mode && mode!=6)?at:expected.size()));
++}
++}
++extern "C" BOOLEAN __wrap__ZN15MERC_LEAVE_ITEM4SaveEj(MERC_LEAVE_ITEM* item,HWFILE f) {
++    check(f==29 && !inside && ++step<=expected.size());
++    const auto e=expected[step-1];
++    check(e.kind==4 && item==nodes+e.value);
++    if (scenario==8 && step==3) item->pNext=nodes+263;
++    inside=true; nested=0;
++    const auto result=__real__ZN15MERC_LEAVE_ITEM4SaveEj(item,f);
++    inside=false;
++    check(nested && bool(result)==!(step==fault && mode==5));
++    unsigned rc=step==fault && mode==1?0:step==fault && mode==0?status:result;
++    if (step==fault && mode==4) throw Failure{step};
++    return rc;
++}
++extern "C" BOOLEAN __wrap__Z9FileWritejPKvjPj(HWFILE f,const void* ptr,UINT32 n,UINT32* out) {
++    check(f==29 && ptr && out);
++    *out=n;
++    if (inside) {
++        ++nested;
++        unsigned rc=1;
++        if (step==fault && nested==1) {
++            if (mode==5) rc=0;
++            if (mode==6) *out=0;
++            if (mode==7) throw Failure{step};
++        }
++        return rc;
++    }
++    check(++step<=expected.size());
++    const auto e=expected[step-1];
++    switch (e.kind) {
++    case 0: check(n==4 && ptr==&ContractRenewalList[e.index]); break;
++    case 1: check(n==1 && ptr==&ubNumContractRenewals && ubNumContractRenewals==e.value); break;
++    case 2: check(n==1 && *static_cast<const UINT8*>(ptr)==e.value); break;
++    case 3: check(n==4 && *static_cast<const UINT32*>(ptr)==e.value); break;
++    case 5:
++        check(n==4 && ptr==&guiLeaveListOwnerProfileId[e.index]);
++        if (scenario==8 && e.index==259) check(guiLeaveListOwnerProfileId[259]==42);
++        break;
++    default: check(false);
++    }
++    if (step==fault) {
++        if (mode==1) --*out;
++        if (mode==2) ++*out;
++        if (mode==3) *out=0;
++    }
++    const auto rc=step==fault?status:1u;
++    if (scenario==2 && step==1) {
++        ContractRenewalList.resize(4,{77,{3,2,1}});
++        giMAXIMUM_NUMBER_OF_PLAYER_SLOTS=4; ubNumContractRenewals=93;
++    }
++    if (scenario==3 && step==2) giMAXIMUM_NUMBER_OF_PLAYER_SLOTS=2;
++    if (scenario==8) {
++        if (step==1) {
++            gpLeaveListHead[0]=nodes+1; nodes[1].pNext=nodes+2;
++            gpLeaveListHead[259]=nodes+259;
++        }
++        if (step==2) {
++            gpLeaveListHead[0]=nodes+261; nodes[261].pNext=nodes+262;
++            nodes[263].pNext=nodes+264;
++        }
++        if (e.kind==5 && e.index==0) guiLeaveListOwnerProfileId[259]=42;
++    }
++    if (step==fault && mode==4) throw Failure{step};
++    return rc;
++}
++int main() {
++    static_assert(sizeof(CONTRACT_NEWAL_LIST_NODE)==4 && sizeof(giMAXIMUM_NUMBER_OF_PLAYER_SLOTS)==2);
++    static MERC_LEAVE_ITEM storage[265]{};
++    nodes=storage;
++    for (unsigned kind=0;kind<=8;++kind) run(kind);
++    for (unsigned kind:{2,7}) {
++        const unsigned targets[]={1,2,3,4,5,133,134,135,264,265,266,267,268,527};
++        for (unsigned at:targets) {
++            if (kind==2 && at>5) continue;
++            run(kind);
++            check(at<=expected.size());
++            if (expected[at-1].kind==4) {
++                for (unsigned how:{0,1,4,5,6,7}) {
++                    run(kind,at,255,how); run(kind);
++                }
++            } else {
++                for (unsigned rc:{0,1,2,255})
++                    for (unsigned how=0;how<=4;++how) {
++                        run(kind,at,rc,how); run(kind);
++                    }
++            }
++        }
++    }
++    std::printf("PASS: %u renewal and leave writes, live links and owners\n",cases);
++}

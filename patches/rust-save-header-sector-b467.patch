@@ -1,0 +1,375 @@
+diff --git a/Ja2/SaveEntry.inc b/Ja2/SaveEntry.inc
+--- a/Ja2/SaveEntry.inc
++++ b/Ja2/SaveEntry.inc
+@@ -1,5 +1,6 @@
+     Ja2HeaderStatePlan headerStatePlan{};
+     Ja2DescriptionPlan descriptionPlan{};
++    Ja2HeaderSectorPlan headerSectorPlan{};
+     {
+         static_assert(INT_MIN == INT32_MIN && INT_MAX == INT32_MAX && UINT8_MAX == 255);
+         static_assert(NUM_SAVE_GAMES == 255 && EARLIST_SPECIAL_SAVE == 247 && SAVE__END_TURN_NUM == 248);
+@@ -31,6 +32,12 @@
+                 for (unsigned attempt = 0; attempt < 2 && !ready; ++attempt) {
+                     descriptionPlan = ja2_save_description_plan(ubSaveGameID);
+                     ready = ja2_save_description_plan_confirm(ubSaveGameID, descriptionPlan) == 1;
++                }
++                if (!ready) return FALSE;
++                ready = false;
++                for (unsigned attempt = 0; attempt < 2 && !ready; ++attempt) {
++                    headerSectorPlan = ja2_save_header_sector_plan();
++                    ready = ja2_save_header_sector_plan_confirm(headerSectorPlan) == 1;
+                 }
+                 if (!ready) return FALSE;
+                 alreadySaving = true;
+diff --git a/Ja2/SaveHeaderSector.inc b/Ja2/SaveHeaderSector.inc
+new file mode 100644
+--- /dev/null
++++ b/Ja2/SaveHeaderSector.inc
+@@ -0,0 +1,50 @@
++    {
++        SoldierID current, last;
++        SOLDIERTYPE* soldier = nullptr;
++        unsigned edge = 0;
++        while (const unsigned action = headerSectorPlan.next[edge]) {
++            edge = action;
++            switch (action) {
++            case 1: if (!gfWorldLoaded) edge = 20; break;
++            case 2:
++                SaveGameHeader.sSectorX = gWorldSectorX;
++                SaveGameHeader.sSectorY = gWorldSectorY;
++                SaveGameHeader.bSectorZ = gbWorldSectorZ;
++                break;
++            case 3: if (iCurrentTacticalSquad == NO_CURRENT_SQUAD) edge = 21; break;
++            case 4: if (!Squad[iCurrentTacticalSquad][0]) edge = 21; break;
++            case 5: if (Squad[iCurrentTacticalSquad][0]->bAssignment == IN_TRANSIT) edge = 22; break;
++            case 6:
++                SaveGameHeader.sSectorX = Squad[iCurrentTacticalSquad][0]->sSectorX;
++                SaveGameHeader.sSectorY = Squad[iCurrentTacticalSquad][0]->sSectorY;
++                SaveGameHeader.bSectorZ = Squad[iCurrentTacticalSquad][0]->bSectorZ;
++                break;
++            case 7:
++            case 15:
++                current = gTacticalStatus.Team[gbPlayerNum].bFirstID;
++                last = gTacticalStatus.Team[gbPlayerNum].bLastID;
++                break;
++            case 8: if (!(current <= last)) edge = 23; break;
++            case 9:
++                soldier = current;
++                if (!soldier) edge = 24;
++                break;
++            case 10: if (!soldier->bActive) edge = 24; break;
++            case 11: if (soldier->bAssignment == IN_TRANSIT) edge = 24; break;
++            case 12: if (soldier->flags.fBetweenSectors) edge = 24; break;
++            case 13:
++                SaveGameHeader.sSectorX = soldier->sSectorX;
++                SaveGameHeader.sSectorY = soldier->sSectorY;
++                SaveGameHeader.bSectorZ = soldier->bSectorZ;
++                break;
++            case 14:
++            case 19: ++current; break;
++            case 16: if (!(current <= last)) edge = 25; break;
++            case 17:
++                soldier = current;
++                if (!soldier) edge = 26;
++                break;
++            case 18: if (!soldier->bActive) edge = 26; break;
++            }
++        }
++    }
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -5974,7 +5974,11 @@
+ 
+ 
+ 	//Get the sector value to save.
++#ifdef P710_RUST_SAVE
++#include "SaveHeaderSector.inc"
++#else
+ 	GetBestPossibleSectorXYZValues( &SaveGameHeader.sSectorX, &SaveGameHeader.sSectorY, &SaveGameHeader.bSectorZ );
++#endif
+ 
+ /*
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1358,6 +1358,8 @@
+   "LINKER:--wrap=_Z9NewRandomj"
+   "LINKER:--wrap=_Z43SaveCurrentSectorsInformationToTempItemFilev"
+   "LINKER:--wrap=_ZN3ja26native10FormatWideEPwmPKwz"
++  "LINKER:--wrap=_Z40NewWayOfSavingEnemyAndCivliansToTempFilessahh"
++  "LINKER:--wrap=_Z9FileWritejPKvjPj"
+   "LINKER:--wrap=_Z21SetCurrentWorldSectorssa"
+   "LINKER:--wrap=_Z46LoadCurrentSectorsInformationFromTempItemsFilev"
+   "LINKER:--wrap=_Z41InitExitGameDialogBecauseFileHackDetectedv"
+@@ -1422,6 +1424,7 @@
+   "LINKER:--wrap=_Z38LoadUnderGroundSectorInfoFromSavedGamePPc" "LINKER:--wrap=_Z33UpdateFortificationPossibleAmountv"
+   "LINKER:--wrap=_Z30LoadSquadInfoFromSavedGameFilePPc" "LINKER:--wrap=_Z44LoadStrategicMovementGroupsFromSavedGameFilePPc"
+   "LINKER:--wrap=_Z33LoadMapTempFilesFromSavedGameFilePPc")
++add_test(NAME save.header_sector COMMAND p710_native_save_input_tests --header-sector)
+ add_test(NAME save.description COMMAND p710_native_save_input_tests --description)
+ add_test(NAME save.header_state COMMAND p710_native_save_input_tests --header-state)
+ add_test(NAME save.save_entry COMMAND p710_native_save_input_tests --save-entry)
+@@ -1461,6 +1464,7 @@
+   add_test(NAME save.chain_dispatch COMMAND p710_native_save_input_tests --chain-dispatch)
+   add_test(NAME save.gate_effects COMMAND p710_native_save_input_tests --gate-effects)
+   add_test(NAME save.prefix_effects COMMAND p710_native_save_input_tests --prefix-effects)
++  add_test(NAME save.header_sector_effects COMMAND p710_native_save_input_tests --header-sector-effects)
+   add_test(NAME save.description_effects COMMAND p710_native_save_input_tests --description-effects)
+   add_test(NAME save.header_state_effects COMMAND p710_native_save_input_tests --header-state-effects)
+   add_test(NAME save.save_entry_effects COMMAND p710_native_save_input_tests --save-entry-effects)
+@@ -1487,6 +1491,7 @@
+     "LINKER:--wrap=ja2_save_refuel_sites_confirm"
+     "LINKER:--wrap=ja2_save_resume_plan_confirm"
+     "LINKER:--wrap=ja2_save_inventory_load_confirm"
++    "LINKER:--wrap=ja2_save_header_sector_plan" "LINKER:--wrap=ja2_save_header_sector_plan_confirm"
+     "LINKER:--wrap=ja2_save_description_plan" "LINKER:--wrap=ja2_save_description_plan_confirm"
+     "LINKER:--wrap=ja2_save_header_state_plan" "LINKER:--wrap=ja2_save_header_state_plan_confirm"
+     "LINKER:--wrap=ja2_save_entry_plan" "LINKER:--wrap=ja2_save_entry_plan_confirm"
+diff --git a/tests/native-core/native_save_input_tests.cpp b/tests/native-core/native_save_input_tests.cpp
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -3,6 +3,9 @@
+ #include "Cheats.h"
+ #include "local.h"
+ #include "Overhead.h"
++#include "Soldier Control.h"
++#include "Squads.h"
++#include "Assignments.h"
+ #include "GameVersion.h"
+ #include "SaveLoadScreen.h"
+ #include "Loading Screen.h"
+@@ -1618,14 +1621,22 @@
+     return {&p.context, &operations};
+ }
+ static bool descriptionActive;
++static bool sectorActive;
++static void sectorStep(unsigned);
+ static void stopAfterDescription();
+ extern "C" BOOLEAN __real__Z10FileExistsPKc(const char*);
+ extern "C" BOOLEAN __wrap__Z10FileExistsPKc(const char* name) {
++    if (sectorActive) { sectorStep(18); return FALSE; }
+     if (descriptionActive) stopAfterDescription();
+     if (soldierMail && p.active && reports >= 5) return FALSE;
+     return __real__Z10FileExistsPKc(name);
+ }
+ extern "C" HWFILE __wrap__Z8FileOpenPcjhS_(STR name, UINT32 options, BOOLEAN del, STR profile) {
++    if (sectorActive) {
++        if (options != (FILE_ACCESS_WRITE | FILE_CREATE_ALWAYS) || del) std::abort();
++        sectorStep(19);
++        return 731;
++    }
+     if (soldierMail && p.active && reports >= 5) {
+         const char* paths[] = {"TEMP\\finances.dat", "TEMP\\History.dat", "TEMP\\files.dat"};
+         check(opens < 3 && opens == closes && reports == opens + 5 && !std::strcmp(name, paths[opens]) &&
+@@ -2971,6 +2982,14 @@
+     bool empty, blankQuick;
+     CHAR16 text[12], header[SIZE_OF_SAVE_GAME_DESC];
+ } description;
++enum class SectorCase { World, TransitLeader, InactiveLeader, MovingLeader, NullLeader,
++                        Stationary, FirstActive, MovingOnly, Empty, Reversed, Last, Sentinel };
++struct {
++    SectorCase scenario;
++    unsigned fault, plans, checks;
++    INT16 x, y;
++    INT8 z;
++} sectorProbe;
+ struct SaveProbe {
+     bool active, paused;
+     int id;
+@@ -2988,6 +3007,21 @@
+ }
+ }
+ #ifdef P710_RUST_SAVE
++extern "C" decltype(ja2_save_header_sector_plan) __real_ja2_save_header_sector_plan;
++extern "C" Ja2HeaderSectorPlan __wrap_ja2_save_header_sector_plan() {
++    entryCheck(!alreadySaving && !saving.step && description.plans && description.plans == description.checks &&
++               sectorProbe.plans == sectorProbe.checks && saving.id != 247 && saving.id <= 255);
++    auto plan = __real_ja2_save_header_sector_plan();
++    ++sectorProbe.plans;
++    if (sectorProbe.fault == 2 || (sectorProbe.fault == 1 && sectorProbe.plans == 1)) plan.next[26] ^= 1;
++    return plan;
++}
++extern "C" decltype(ja2_save_header_sector_plan_confirm) __real_ja2_save_header_sector_plan_confirm;
++extern "C" uint8_t __wrap_ja2_save_header_sector_plan_confirm(Ja2HeaderSectorPlan plan) {
++    entryCheck(!alreadySaving && !saving.step && sectorProbe.plans == ++sectorProbe.checks);
++    const auto status = __real_ja2_save_header_sector_plan_confirm(plan);
++    return sectorProbe.fault == 4 || (sectorProbe.fault == 3 && sectorProbe.checks == 1) ? 2 : status;
++}
+ extern "C" decltype(ja2_save_description_plan) __real_ja2_save_description_plan;
+ extern "C" Ja2DescriptionPlan __wrap_ja2_save_description_plan(int32_t id) {
+     entryCheck(!alreadySaving && !saving.step && id == saving.id && id != 247 && id <= 255 &&
+@@ -3159,6 +3193,7 @@
+ extern "C" BOOLEAN __wrap__Z43SaveCurrentSectorsInformationToTempItemFilev() {
+     if (!saving.active) return __real__Z43SaveCurrentSectorsInformationToTempItemFilev();
+     entryStep(17);
++    if (sectorActive) return TRUE;
+     if (descriptionActive) {
+         static CHAR16 quick[] = L"Q%1", blank[] = L"", missing[] = L"NA";
+         pMessageStrings[MSG_QUICKSAVE_NAME] = description.blankQuick ? blank : quick;
+@@ -3186,11 +3221,100 @@
+     entryStep(18);
+     throw EntryStop{};
+ }
+-static int saveEntryMatrix(bool effects, bool header = false, bool descriptions = false) {
++static void sectorStep(unsigned step) { entryStep(step); }
++static void setLateSector() {
++    // Install the selection inputs only in the second validation callback.
++    const auto scenario = sectorProbe.scenario;
++    gfWorldLoaded = scenario == SectorCase::World;
++    gWorldSectorX = sectorProbe.x = -23;
++    gWorldSectorY = sectorProbe.y = 42;
++    gbWorldSectorZ = sectorProbe.z = -4;
++    iCurrentTacticalSquad = NO_CURRENT_SQUAD;
++    gbPlayerNum = 0;
++    auto& team = gTacticalStatus.Team[gbPlayerNum];
++    team.bFirstID = 1;
++    team.bLastID = 4;
++    for (int i = 1; i <= 4; ++i) {
++        auto& m = Menptr[i];
++        MercPtrs[i] = &m;
++        m.bActive = i != 2;
++        m.bAssignment = 0;
++        m.flags.fBetweenSectors = FALSE;
++        m.sSectorX = 100 + i;
++        m.sSectorY = 200 + i;
++        m.bSectorZ = -i;
++    }
++    auto select = [](int i) {
++        sectorProbe.x = 100 + i;
++        sectorProbe.y = 200 + i;
++        sectorProbe.z = -i;
++    };
++    MercPtrs[1] = nullptr;
++    if (scenario <= SectorCase::NullLeader) {
++        iCurrentTacticalSquad = NUMBER_OF_SQUADS - 1;
++        Squad[iCurrentTacticalSquad][0] = scenario == SectorCase::NullLeader ? nullptr : &Menptr[2];
++        Menptr[2].flags.fBetweenSectors = TRUE;
++        Menptr[2].bActive = scenario == SectorCase::MovingLeader;
++        if (scenario == SectorCase::TransitLeader) Menptr[2].bAssignment = IN_TRANSIT;
++    }
++    switch (scenario) {
++    case SectorCase::World: break;
++    case SectorCase::TransitLeader: sectorProbe.x = sectorProbe.y = sectorProbe.z = 0; break;
++    case SectorCase::InactiveLeader:
++    case SectorCase::MovingLeader: select(2); break;
++    case SectorCase::NullLeader: select(3); break;
++    case SectorCase::Stationary:
++        Menptr[3].flags.fBetweenSectors = TRUE;
++        select(4);
++        break;
++    case SectorCase::FirstActive:
++        Menptr[3].bAssignment = IN_TRANSIT;
++        Menptr[4].flags.fBetweenSectors = TRUE;
++        select(3);
++        break;
++    case SectorCase::MovingOnly:
++        Menptr[3].flags.fBetweenSectors = TRUE;
++        MercPtrs[4] = nullptr;
++        select(3);
++        break;
++    case SectorCase::Empty: MercPtrs[3] = MercPtrs[4] = nullptr; break;
++    case SectorCase::Reversed: team.bFirstID = 4; team.bLastID = 3; break;
++    case SectorCase::Last:
++        team.bFirstID = team.bLastID = TOTAL_SOLDIERS - 1;
++        MercPtrs[TOTAL_SOLDIERS - 1] = &Menptr[4];
++        select(4);
++        break;
++    case SectorCase::Sentinel: team.bFirstID = team.bLastID = TOTAL_SOLDIERS; break;
++    }
++}
++extern "C" BOOLEAN __real__Z40NewWayOfSavingEnemyAndCivliansToTempFilessahh(INT16, INT16, INT8, BOOLEAN, BOOLEAN);
++extern "C" BOOLEAN __wrap__Z40NewWayOfSavingEnemyAndCivliansToTempFilessahh(INT16 x, INT16 y, INT8 z, BOOLEAN enemy, BOOLEAN validate) {
++    if (!sectorActive) return __real__Z40NewWayOfSavingEnemyAndCivliansToTempFilessahh(x,y,z,enemy,validate);
++    entryCheck(validate && x == 9 && y == 10 && z == 2);
++    entryStep(enemy ? 20 : 21);
++    if (!enemy) setLateSector();
++    return FALSE;
++}
++extern "C" BOOLEAN __real__Z9FileWritejPKvjPj(HWFILE, const void*, UINT32, UINT32*);
++extern "C" BOOLEAN __wrap__Z9FileWritejPKvjPj(HWFILE file, const void* src, UINT32 size, UINT32* written) {
++    if (!sectorActive) return __real__Z9FileWritejPKvjPj(file, src, size, written);
++    entryCheck(file == 731 && size == sizeof(SAVED_GAME_HEADER) && written);
++    const auto& h = *static_cast<const SAVED_GAME_HEADER*>(src);
++    entryCheck(h.sSectorX == sectorProbe.x && h.sSectorY == sectorProbe.y && h.bSectorZ == sectorProbe.z &&
++               !h.fWorldLoaded && !h.ubLoadScreenID && h.uiRandom == 357);
++    entryStep(22);
++    throw EntryStop{};
++}
++static int saveEntryMatrix(bool effects, bool header = false, bool descriptions = false, bool sectors = false) {
+     static STR16 messages[MSG_SAVE_END_TURN_SAVE_SAVING_TEXT + 1]{}, texts[SLG_SAVING_GAME_MESSAGE + 1]{};
+     static CHAR16 timed[] = L"Auto", turn[] = L"Turn", normal[] = L"Normal", desc[] = L"Fixture";
+     static CHAR16 ext[] = L"sav", save[] = L"Slot";
+     descriptionActive = descriptions;
++    sectorActive = sectors;
++    if (sectors) {
++        messages[MSG_QUICKSAVE_NAME] = save;
++        gGameExternalOptions.fEnableInventoryPoolQ = FALSE;
++    }
+     messages[MSG_SAVEEXTENSION] = ext;
+     messages[MSG_SAVE_NAME] = save;
+     messages[MSG_SAVE_AUTOSAVE_SAVING_TEXT] = timed;
+@@ -3205,6 +3329,7 @@
+         saving = {true, paused, id, after, 0, stop, fault, 0, 0, text};
+         headerProbe.plans = headerProbe.checks = 0;
+         description.plans = description.checks = description.formats = 0;
++        sectorProbe.plans = sectorProbe.checks = 0;
+         if (descriptions) {
+             std::wmemset(description.text, L'!', 12);
+             description.text[1] = L'A';
+@@ -3229,7 +3354,8 @@
+         catch (EntryStop&) { stopped = true; }
+         const bool slot = id != 247 && id <= 255 && fault != 2 && fault != 4;
+         const bool ready = slot && headerProbe.fault != 2 && headerProbe.fault != 4;
+-        const bool accept = ready && description.fault != 2 && description.fault != 4;
++        const bool described = ready && description.fault != 2 && description.fault != 4;
++        const bool accept = described && sectorProbe.fault != 2 && sectorProbe.fault != 4;
+         const bool complete = accept && stop >= 11;
+         entryCheck(stopped == accept && alreadySaving == accept && saving.step == (accept ? stop : 0u));
+         entryCheck(gubSaveGameLoc == (complete ? id : 88) &&
+@@ -3240,6 +3366,7 @@
+         entryCheck(saving.plans == saving.checks && saving.plans == (fault ? 2u : 1u));
+         entryCheck(headerProbe.plans == headerProbe.checks && headerProbe.plans == (!slot ? 0u : headerProbe.fault ? 2u : 1u));
+         entryCheck(description.plans == description.checks && description.plans == (!ready ? 0u : description.fault ? 2u : 1u));
++        entryCheck(sectorProbe.plans == sectorProbe.checks && sectorProbe.plans == (!described ? 0u : sectorProbe.fault ? 2u : 1u));
+ #endif
+         if (descriptions) {
+             const auto cap = description.capacity;
+@@ -3254,7 +3381,24 @@
+         }
+     };
+     auto follow = [&] { run(0, normal, GAME_SCREEN, MAP_SCREEN, true, 11, 0); };
+-    if (descriptions) {
++    if (sectors) {
++        auto attempt = [&](SectorCase scenario, unsigned stop, unsigned fault) {
++            sectorProbe.scenario = scenario;
++            sectorProbe.fault = fault;
++            run(8, normal, GAME_SCREEN, MAP_SCREEN, false, stop, 0);
++            sectorProbe.fault = 0;
++            sectorProbe.scenario = SectorCase::World;
++            run(0, normal, MAP_SCREEN, GAME_SCREEN, true, 22, 0);
++        };
++        if (effects) {
++            for (unsigned fault = 1; fault <= 4; ++fault) attempt(SectorCase::FirstActive, 22, fault);
++            std::puts("PASS: header sector retries before alreadySaving and clean followup");
++        } else {
++            for (unsigned i = 0; i <= unsigned(SectorCase::Sentinel); ++i) attempt(SectorCase(i), 22, 0);
++            for (unsigned stop = 18; stop <= 21; ++stop) attempt(SectorCase::Empty, stop, 0);
++            std::puts("PASS: late world, squad, both team passes and clean followup");
++        }
++    } else if (descriptions) {
+         auto attempt = [&](int id, unsigned stop, unsigned fault) {
+             description.fault = fault;
+             run(id, normal, GAME_SCREEN, MAP_SCREEN, false, stop, 0);
+@@ -3555,6 +3699,10 @@
+ void chainCallerStart(unsigned fault, bool current);
+ unsigned chainCallerCount();
+ int main(int argc, char** argv) {
++    if (argc == 2 && !std::strcmp(argv[1], "--header-sector")) return saveEntryMatrix(false, false, false, true);
++#ifdef P710_RUST_SAVE
++    if (argc == 2 && !std::strcmp(argv[1], "--header-sector-effects")) return saveEntryMatrix(true, false, false, true);
++#endif
+     if (argc == 2 && !std::strcmp(argv[1], "--description")) return saveEntryMatrix(false, false, true);
+ #ifdef P710_RUST_SAVE
+     if (argc == 2 && !std::strcmp(argv[1], "--description-effects")) return saveEntryMatrix(true, false, true);

@@ -28,7 +28,7 @@ default. See [SLF](../rust/compare.sh) and [STCI](../rust/ja2-stci-ffi/README.md
 
 ## Build boundary
 
-**Alpha.6:** Use the attached `p710-player-source-and-relink-v0.1.0-alpha.6.tar.zst`
+**Alpha.7:** Use the attached `p710-player-source-and-relink-v0.1.0-alpha.7.tar.zst`
 and verify it against `SHA256SUMS` from the same release. The archive includes
 the engine sources. Follow `BUILD-AND-RELINK.md` inside the archive, not the
 repository reconstruction steps below.
@@ -45,7 +45,7 @@ wc -l < rust/PATCHES.sha256
 grep '^EXPECTED_FILE_COUNT =' rust/prepare-current-engine.py
 ```
 
-The December 27 snapshot has 402 patches and 2,061 output files. This is
+The December 29 snapshot has 500 patches and 2,137 output files. This is
 not a count of migrated functions. Both languages still run in the game.
 
 If you have the reference, follow the German [build guide](../rust/README.md)
@@ -53,20 +53,19 @@ and [comparison guide](../rust/PARITAET.md).
 
 ## What the tests established
 
-**Development snapshot, patch 402:** 1,844 Cargo tests, two separate fixture
-tests and 340 Python checks passed. The milestone ran 675 C++ tests,
-804 Rust-enabled tests and 276 sanitizer tests. The release build reached
-the menu. On both the A9 and mailbox routes, the observed state after a
-cold load agreed between directions. These are development results, not
-measurements of the packaged release.
+**Development snapshot, patch 500:** 1,988 Cargo tests, two separate fixture
+tests and 354 Python checks passed. The milestone ran 754 C++ tests,
+906 Rust-enabled tests, eight format tests and 378 sanitizer tests. The
+release build reached the menu. The A9 and mailbox tests loaded saves in
+both directions between the C++ and Rust-enabled builds.
 
-**Alpha.6 package:** 1,844 Cargo tests, the separate STCI and SLF fixture
-checks and four format tests passed. Relinking produced a byte-identical
-game executable. All 301 optimized SAVE tests ran. Five failed: Clang 23
-at `-O3` combined allocation and zeroing into `calloc`, bypassing test
-hooks that intercept only `malloc`. Relinking two test programs with a
-separate diagnostic adapter gave 301 passes without changing the game or
-the test expectations. The adapter is not part of the package.
+**Alpha.7 package:** 1,988 Cargo tests, both fixture checks and 17 inventory
+tests passed. Relinking produced a byte-identical game executable.
+
+All 403 optimized SAVE tests passed with Clang 23.1.9 at `-O3`.
+Four tests now intercept both `malloc` and `calloc` so that compiler
+optimizations do not bypass their allocation checks. These hooks are
+linked only into the test programs, not the game.
 
 The [save comparisons](STATUS.md#what-we-tested) check
 observed state, not byte-for-byte save compatibility or performance.

@@ -1,0 +1,311 @@
+diff --git a/Strategic/Game Events.cpp b/Strategic/Game Events.cpp
+--- a/Strategic/Game Events.cpp
++++ b/Strategic/Game Events.cpp
+@@ -10,6 +10,9 @@
+ 	#include "MiniEvents.h"
+ 	#include "Text.h"
+ #include "BufferMan.h"
++#ifdef P710_RUST_SAVE
++#include "SaveBlockRead.h"
++#endif
+ #ifdef P710_RUST_EVENTS
+ #include "ja2_event.h"
+ #include <cstddef>
+@@ -1016,6 +1019,40 @@
+ 	};
+ 	std::unique_ptr<STRATEGICEVENT, decltype(freeLoadedEvents)> loadedHead(nullptr, freeLoadedEvents);
+ 	STRATEGICEVENT* loadedTail = nullptr;
++#ifdef P710_RUST_SAVE
++    unsigned char record[sizeof(STRATEGICEVENT)];
++    auto action = [&](uint8_t op, uint32_t) -> uint32_t {
++        switch (op) {
++        case 2: gfBufferLoadFailed = true; return 0;
++        case 3: return LoadBufferContainsElements(*ppBuffer, uiNumGameEvents,
++                    sizeof(STRATEGICEVENT), 0, "strategic event queue");
++        case 4: return uiNumGameEvents;
++        case 5:
++            DeleteAllStrategicEvents();
++            gpEventList = loadedHead.release();
++            return 1;
++        case 6: return LoadDataFromBuffer(&uiNumGameEvents, *ppBuffer, sizeof(UINT32), "uiNumGameEvents");
++        case 7: return LoadDataFromBuffer(&record, *ppBuffer, sizeof(record), "sGameEvent");
++        case 8: {
++            auto* node = static_cast<STRATEGICEVENT*>(MemAlloc(sizeof(STRATEGICEVENT)));
++            if (!node) return 0;
++#ifdef P710_RUST_EVENTS
++            DecodeEventRecord(*node, record);
++#else
++            memcpy(node, record, sizeof(record));
++#endif
++            node->next = nullptr;
++            if (loadedTail) loadedTail->next = node;
++            else loadedHead.reset(node);
++            loadedTail = node;
++            return 1;
++        }
++        case 9: InitMiniEvents(); return 1;
++        default: return 0;
++        }
++    };
++    return save_block::Run(action, ja2_save_strategic_events_read);
++#else
+ 
+ 
+ 	//Read the number of strategic events
+@@ -1071,6 +1108,7 @@
+ 	InitMiniEvents();
+ 
+ 	return(TRUE);
++#endif
+ }
+ 
+ 
+diff --git a/Strategic/MilitiaIndividual.cpp b/Strategic/MilitiaIndividual.cpp
+--- a/Strategic/MilitiaIndividual.cpp
++++ b/Strategic/MilitiaIndividual.cpp
+@@ -36,6 +36,7 @@
+ 
+ #ifdef P710_RUST_SAVE
+ #include "ObjectWriteHost.h"
++#include "SaveBlockRead.h"
+ #include <optional>
+ #endif
+ BOOLEAN
+@@ -144,6 +145,62 @@
+ 
+ BOOLEAN MILITIA::Load(CHAR8** ppBuffer)
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(INDIVIDUAL_MILITIA == 166 && INDIVIDUAL_MILITIA_EXP_FLOAT == 177);
++    static_assert(MO_MAX == 3 && MAX_MILITIA_LEVELS == 3 && TOTALBODYTYPES == 29 &&
++                  NUMSKINS == 4 && NUMHEADS == 5 && sizeof(healthratio) == sizeof(UINT32));
++    UINT16 tmp = 0;
++    UINT32 size = 0;
++    MILITIA_BATTLEREPORT data;
++    auto action = [&](uint8_t op, uint32_t numBytesRead) -> uint32_t {
++        switch (op) {
++        case 0: return guiCurrentSaveGameVersion;
++        case 1: return gfBufferLoadFailed;
++        case 2: gfBufferLoadFailed = TRUE; return 0;
++        case 3: return LoadBufferContainsElements(*ppBuffer, size,
++                    sizeof(MILITIA_BATTLEREPORT), 0, "Militia battle reports");
++        case 4: return size;
++        case 6: return ReadFieldByFieldFromBuffer(ppBuffer, &size, sizeof(size), sizeof(UINT32), numBytesRead);
++        case 7: return LoadDataFromBuffer(&data, *ppBuffer, sizeof(data), "Militia Battle Report");
++        case 8: history.push_back(data); return 1;
++        case 10: return ReadFieldByFieldFromBuffer(ppBuffer, &id, sizeof(id), sizeof(UINT32), numBytesRead);
++        case 11: return ReadFieldByFieldFromBuffer(ppBuffer, &flagmask, sizeof(flagmask), sizeof(UINT32), numBytesRead);
++        case 12: return ReadFieldByFieldFromBuffer(ppBuffer, &origin, sizeof(origin), sizeof(UINT8), numBytesRead);
++        case 13: return ReadFieldByFieldFromBuffer(ppBuffer, &originsector, sizeof(originsector), sizeof(UINT8), numBytesRead);
++        case 14: return ReadFieldByFieldFromBuffer(ppBuffer, &sector, sizeof(sector), sizeof(UINT8), numBytesRead);
++        case 15: return ReadFieldByFieldFromBuffer(ppBuffer, &age, sizeof(age), sizeof(UINT8), numBytesRead);
++        case 16: return ReadFieldByFieldFromBuffer(ppBuffer, &militiarank, sizeof(militiarank), sizeof(UINT8), numBytesRead);
++        case 17: return ReadFieldByFieldFromBuffer(ppBuffer, &bodytype, sizeof(bodytype), sizeof(UINT8), numBytesRead);
++        case 18: return ReadFieldByFieldFromBuffer(ppBuffer, &skin, sizeof(skin), sizeof(UINT8), numBytesRead);
++        case 19: return ReadFieldByFieldFromBuffer(ppBuffer, &hair, sizeof(hair), sizeof(UINT8), numBytesRead);
++        case 20: return ReadFieldByFieldFromBuffer(ppBuffer, &forename, sizeof(forename), sizeof(UINT16), numBytesRead);
++        case 21: return ReadFieldByFieldFromBuffer(ppBuffer, &surname, sizeof(surname), sizeof(UINT16), numBytesRead);
++        case 22: return ReadFieldByFieldFromBuffer(ppBuffer, &callsign, sizeof(callsign), sizeof(UINT16), numBytesRead);
++        case 23: return ReadFieldByFieldFromBuffer(ppBuffer, &healthratio, sizeof(healthratio), sizeof(FLOAT), numBytesRead);
++        case 24: return ReadFieldByFieldFromBuffer(ppBuffer, &kills, sizeof(kills), sizeof(UINT16), numBytesRead);
++        case 25: return ReadFieldByFieldFromBuffer(ppBuffer, &assists, sizeof(assists), sizeof(UINT16), numBytesRead);
++        case 26: return ReadFieldByFieldFromBuffer(ppBuffer, &promotionpoints, sizeof(promotionpoints), sizeof(FLOAT), numBytesRead);
++        case 27: {
++            const auto bytes = ReadFieldByFieldFromBuffer(ppBuffer, &tmp, sizeof(tmp), sizeof(UINT16), numBytesRead);
++            promotionpoints = tmp;
++            return bytes;
++        }
++        case 28: return ReadFieldByFieldFromBuffer(ppBuffer, &tmp, sizeof(tmp), sizeof(UINT16), numBytesRead);
++        case 29: {
++            UINT32 bits;
++            memcpy(&bits, &healthratio, sizeof(bits));
++            return bits;
++        }
++        case 30: return origin;
++        case 31: return militiarank;
++        case 32: return bodytype;
++        case 33: return skin;
++        case 34: return hair;
++        default: return 0;
++        }
++    };
++    return save_block::Run(action, ja2_save_militia_record_read);
++#else
+ 	if ( guiCurrentSaveGameVersion >= INDIVIDUAL_MILITIA )
+ 	{
+ 		UINT32 numBytesRead = 0;
+@@ -204,6 +261,7 @@
+ 	}
+ 
+ 	return(TRUE);
++#endif
+ }
+ 
+ static CHAR16	gMilitiaNameText[100];
+@@ -330,6 +388,43 @@
+ 
+ BOOLEAN LoadIndividualMilitiaData(CHAR8** ppBuffer)
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(INDIVIDUAL_MILITIA_RANKFIX == 175);
++    UINT32 size = 0;
++    std::vector<MILITIA> loaded;
++    bool building = false;
++    auto action = [&](uint8_t op, uint32_t count) -> uint32_t {
++        switch (op) {
++        case 0: return guiCurrentSaveGameVersion;
++        case 1: return gfBufferLoadFailed;
++        case 2: gfBufferLoadFailed = TRUE; return 0;
++        case 3: return LoadBufferContainsElements(*ppBuffer, size,
++                    SIZEOF_MILITIA_POD + sizeof(UINT32), 0, "Individual militia");
++        case 4:
++            ReadFieldByFieldFromBuffer(ppBuffer, &size, sizeof(size), sizeof(UINT32), 0);
++            return size;
++        case 5:
++            gIndividualMilitiaVector.swap(loaded);
++            gMIWarningTime = 0;
++            return 1;
++        case 6: building = true; loaded.reserve(count); return 1;
++        case 7: return loaded.back().Load(ppBuffer);
++        case 8: loaded.emplace_back(); return 1;
++        case 9: return loaded.back().id;
++        case 10:
++            loaded.back().militiarank = SoldierClassToMilitiaRank(loaded.back().militiarank);
++            return 1;
++        default: return 0;
++        }
++    };
++    try {
++        return save_block::Run(action, ja2_save_individual_militia_read);
++    } catch (const std::bad_alloc&) {
++        if (!building) throw;
++        gfBufferLoadFailed = TRUE;
++        return FALSE;
++    }
++#else
+ 	UINT32 size = 0;
+ 	ReadFieldByFieldFromBuffer(ppBuffer, &size, sizeof(size), sizeof(UINT32), 0);
+ 	if (gfBufferLoadFailed || (size && guiCurrentSaveGameVersion < INDIVIDUAL_MILITIA) ||
+@@ -361,6 +456,7 @@
+ 	gIndividualMilitiaVector.swap(loaded);
+ 	gMIWarningTime = 0;
+ 	return TRUE;
++#endif
+ }
+ 
+ UINT32 TotalNumberIndividualMilitia( )
+diff --git a/Strategic/Rebel Command.cpp b/Strategic/Rebel Command.cpp
+--- a/Strategic/Rebel Command.cpp
++++ b/Strategic/Rebel Command.cpp
+@@ -62,6 +62,8 @@
+ #include "Rebel Command.h"
+ #ifdef P710_RUST_SAVE
+ #include "ObjectWriteHost.h"
++#include "SaveBlockRead.h"
++#include <optional>
+ #endif
+ 
+ #include "ASD.h"
+@@ -4213,6 +4215,32 @@
+ 
+ static bool RefreshMissions(SaveInfo& data, decltype(missionMap)& active)
+ {
++#ifdef P710_RUST_SAVE
++    std::vector<std::pair<UINT32, UINT32>> events;
++    size_t index = 0;
++    auto action = [&](uint8_t op, uint32_t value) -> uint32_t {
++        switch (op) {
++        case 0: return guiCurrentSaveGameVersion;
++        case 6: events = GetAllStrategicEventsOfType(EVENT_REBELCOMMAND); return 1;
++        case 7: {
++            if (index == events.size()) return UINT32_MAX;
++            MissionFirstEvent first;
++            MissionSecondEvent second;
++            DeserialiseMissionFirstEvent(events[index].second, first);
++            DeserialiseMissionSecondEvent(events[index].second, second);
++            return first.missionId | (second.missionId << 8) | (first.isFirstEvent ? 65536u : 0u);
++        }
++        case 8:
++            active.emplace(static_cast<RebelCommandAgentMissions>(value), events[index].second);
++            ++index;
++            return 1;
++        case 10: return data.availableMissions[value];
++        case 11: data.availableMissions[0] = data.availableMissions[1] = RCAM_NONE; return 1;
++        default: return 0;
++        }
++    };
++    return save_block::Run(action, ja2_save_refresh_missions_read);
++#else
+ 	if (data.availableMissions[0] == data.availableMissions[1]) {
+ 		data.availableMissions[0] = data.availableMissions[1] = RCAM_NONE;
+ 	}
+@@ -4227,10 +4255,50 @@
+ 		active.emplace(static_cast<RebelCommandAgentMissions>(id), event.second);
+ 	}
+ 	return true;
++#endif
+ }
+ 
+ BOOLEAN Load(CHAR8** ppBuffer)
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(REBELCOMMAND == 183);
++    std::optional<SaveInfo> data;
++    std::optional<PendingInfo> next;
++    std::optional<decltype(missionMap)> active;
++    bool building = false;
++    auto action = [&](uint8_t op, uint32_t) -> uint32_t {
++        switch (op) {
++        case 0: return guiCurrentSaveGameVersion;
++        case 2: gfBufferLoadFailed = TRUE; return 0;
++        case 3: return FitsSave187(&*data, sizeof(SaveInfo), CurrentSaveBounds());
++        case 5:
++            static_assert(noexcept(missionMap.swap(*active)));
++            missionMap.swap(*active);
++            next->Publish();
++            std::memcpy(&rebelCommandSaveInfo, &*data, sizeof(SaveInfo));
++            return 1;
++        case 6:
++            building = true;
++            next.emplace().Build();
++            active.emplace();
++            return 1;
++        case 7: return LoadDataFromBuffer(&data.emplace(), *ppBuffer, sizeof(SaveInfo), "Rebel Command SaveInfo");
++        case 10: Init(); return 1;
++        case 11: missionMap.clear(); return 1;
++        case 12: return active ? RefreshMissions(*data, *active) : RefreshMissions(rebelCommandSaveInfo, missionMap);
++        default: return 0;
++        }
++    };
++    try {
++        return save_block::Run(action, ja2_save_rebel_read);
++    } catch (const std::bad_alloc&) {
++        if (!building) throw;
++        active.reset();
++        next.reset();
++        gfBufferLoadFailed = TRUE;
++        return FALSE;
++    }
++#else
+ 	if (guiCurrentSaveGameVersion < REBELCOMMAND) {
+ 		Init();
+ 		missionMap.clear();
+@@ -4260,6 +4328,7 @@
+ 		gfBufferLoadFailed = TRUE;
+ 		return FALSE;
+ 	}
++#endif
+ }
+ 
+ BOOLEAN Save(HWFILE file)
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -395,6 +395,7 @@
+                           "${P710_ENGINE_ROOT}/Strategic/Strategic Movement.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/LuaInitNPCs.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Map Screen Interface Map.cpp"
++                          "${P710_ENGINE_ROOT}/Strategic/Game Events.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Rebel Command.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/ASD.cpp" "${P710_ENGINE_ROOT}/Strategic/MilitiaIndividual.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/MilitiaSquads.cpp"

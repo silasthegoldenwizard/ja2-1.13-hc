@@ -1,0 +1,195 @@
+diff --git a/Ja2/SaveEntry.inc b/Ja2/SaveEntry.inc
+--- a/Ja2/SaveEntry.inc
++++ b/Ja2/SaveEntry.inc
+@@ -60,7 +60,8 @@
+                 if (GamePaused()) edge = 25;
+                 break;
+             case 6:
+-                PauseBeforeSaveGame();
++                // Terminal slot 1 carries the screen excluded by the confirmed plan.
++                if (guiCurrentScreen != plan.next[1]) PauseGame();
+                 fWePausedIt = TRUE;
+                 break;
+             case 7:
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -12628,6 +12628,7 @@
+ }
+ 
+ 
++#ifndef P710_RUST_SAVE
+ void PauseBeforeSaveGame( void )
+ {
+ 	//if we are not in the save load screen
+@@ -12647,6 +12648,7 @@
+ 		UnPauseGame();
+ 	}
+ }
++#endif
+ 
+ 
+ void ValidateStrategicGroups()
+diff --git a/Ja2/SaveReturn.inc b/Ja2/SaveReturn.inc
+--- a/Ja2/SaveReturn.inc
++++ b/Ja2/SaveReturn.inc
+@@ -4,8 +4,9 @@
+             edge = saveReturnPlan.next[edge];
+             switch (edge) {
+             case 1: gTacticalStatus.uiFlags &= ~LOADING_SAVED_GAME; break;
+-            case 2:
+-            case 13: UnPauseAfterSaveGame(); break;
++            // Read the screen here, after the success flag change or failure pause check.
++            case 2: if (guiCurrentScreen != saveReturnPlan.next[10]) UnPauseGame(); break;
++            case 13: if (guiCurrentScreen != saveReturnPlan.next[22]) UnPauseGame(); break;
+ #ifdef JA2BETAVERSION
+             case 3:
+             case 15: InitShutDownMapTempFileTest(FALSE, "SaveMapTempFile", ubSaveGameID); break;
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1425,6 +1425,7 @@
+   "LINKER:--wrap=_Z38LoadUnderGroundSectorInfoFromSavedGamePPc" "LINKER:--wrap=_Z33UpdateFortificationPossibleAmountv"
+   "LINKER:--wrap=_Z30LoadSquadInfoFromSavedGameFilePPc" "LINKER:--wrap=_Z44LoadStrategicMovementGroupsFromSavedGameFilePPc"
+   "LINKER:--wrap=_Z33LoadMapTempFilesFromSavedGameFilePPc")
++add_test(NAME save.save_pause COMMAND p710_native_save_input_tests --save-pause)
+ add_test(NAME save.save_return COMMAND p710_native_save_input_tests --save-return)
+ add_test(NAME save.header_sector COMMAND p710_native_save_input_tests --header-sector)
+ add_test(NAME save.description COMMAND p710_native_save_input_tests --description)
+@@ -1466,6 +1467,7 @@
+   add_test(NAME save.chain_dispatch COMMAND p710_native_save_input_tests --chain-dispatch)
+   add_test(NAME save.gate_effects COMMAND p710_native_save_input_tests --gate-effects)
+   add_test(NAME save.prefix_effects COMMAND p710_native_save_input_tests --prefix-effects)
++  add_test(NAME save.save_pause_effects COMMAND p710_native_save_input_tests --save-pause-effects)
+   add_test(NAME save.save_return_effects COMMAND p710_native_save_input_tests --save-return-effects)
+   add_test(NAME save.header_sector_effects COMMAND p710_native_save_input_tests --header-sector-effects)
+   add_test(NAME save.description_effects COMMAND p710_native_save_input_tests --description-effects)
+diff --git a/tests/native-core/native_save_input_tests.cpp b/tests/native-core/native_save_input_tests.cpp
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -3002,6 +3002,12 @@
+ struct {
+     unsigned fault, plans, checks;
+ } saveReturnProbe;
++struct {
++    bool active;
++    BOOLEAN paused;
++    UINT32 afterQuery, afterClose;
++    unsigned corrupt;
++} pauseProbe;
+ struct SaveProbe {
+     bool active, paused;
+     int id;
+@@ -3026,6 +3032,7 @@
+     auto plan = __real_ja2_save_return_plan();
+     ++saveReturnProbe.plans;
+     if (saveReturnProbe.fault == 2 || (saveReturnProbe.fault == 1 && saveReturnProbe.plans == 1)) plan.next[23] ^= 1;
++    if (pauseProbe.corrupt == 10 || pauseProbe.corrupt == 22) plan.next[pauseProbe.corrupt] ^= 1;
+     return plan;
+ }
+ extern "C" decltype(ja2_save_return_plan_confirm) __real_ja2_save_return_plan_confirm;
+@@ -3085,6 +3092,7 @@
+     auto plan = __real_ja2_save_entry_plan(id);
+     ++saving.plans;
+     if (saving.fault == 2 || (saving.fault == 1 && saving.plans == 1)) plan.next[43] ^= 1;
++    if (pauseProbe.corrupt == 1) plan.next[1] ^= 1;
+     return plan;
+ }
+ extern "C" decltype(ja2_save_entry_plan_confirm) __real_ja2_save_entry_plan_confirm;
+@@ -3342,6 +3350,7 @@
+     }
+     entryStep(step);
+     if (step == 19) {
++        if (pauseProbe.active) guiCurrentScreen = pauseProbe.afterClose;
+         static CHAR16 late[] = L"After close";
+         zSaveLoadText[SLG_SAVE_GAME_ERROR] = late;
+     }
+@@ -3365,7 +3374,8 @@
+                !std::wcscmp(format, L"After close"));
+     saveReturnStep(21);
+ }
+-static int saveEntryMatrix(bool effects, bool header = false, bool descriptions = false, bool sectors = false, bool returns = false) {
++static int saveEntryMatrix(bool effects, bool header = false, bool descriptions = false, bool sectors = false,
++                           bool returns = false, bool pauseScreens = false) {
+     static STR16 messages[MSG_SAVE_END_TURN_SAVE_SAVING_TEXT + 1]{}, texts[SLG_SAVING_GAME_MESSAGE + 1]{};
+     static CHAR16 timed[] = L"Auto", turn[] = L"Turn", normal[] = L"Normal", desc[] = L"Fixture";
+     static CHAR16 ext[] = L"sav", save[] = L"Slot";
+@@ -3418,11 +3428,11 @@
+             else entryCheck(!SaveGame(id, desc));
+         }
+         catch (EntryStop&) { stopped = true; }
+-        const bool slot = id != 247 && id <= 255 && fault != 2 && fault != 4;
++        const bool slot = id != 247 && id <= 255 && fault != 2 && fault != 4 && pauseProbe.corrupt != 1;
+         const bool ready = slot && headerProbe.fault != 2 && headerProbe.fault != 4;
+         const bool described = ready && description.fault != 2 && description.fault != 4;
+         const bool located = described && sectorProbe.fault != 2 && sectorProbe.fault != 4;
+-        const bool accept = located && saveReturnProbe.fault != 2 && saveReturnProbe.fault != 4;
++        const bool accept = located && saveReturnProbe.fault != 2 && saveReturnProbe.fault != 4 && !pauseProbe.corrupt;
+         const bool complete = accept && stop >= 11;
+         const bool returned = returns && accept && stop == 23;
+         entryCheck(stopped == (accept && !returned) && alreadySaving == stopped &&
+@@ -3433,11 +3443,12 @@
+                    fMapPanelDirty == (complete && after == MAP_SCREEN) && fTeamPanelDirty == fMapPanelDirty &&
+                    fCharacterInfoPanelDirty == fMapPanelDirty && gfRedrawSaveLoadScreen == (complete && after == SAVE_LOAD_SCREEN));
+ #ifdef P710_RUST_SAVE
+-        entryCheck(saving.plans == saving.checks && saving.plans == (fault ? 2u : 1u));
++        entryCheck(saving.plans == saving.checks && saving.plans == (fault || pauseProbe.corrupt == 1 ? 2u : 1u));
+         entryCheck(headerProbe.plans == headerProbe.checks && headerProbe.plans == (!slot ? 0u : headerProbe.fault ? 2u : 1u));
+         entryCheck(description.plans == description.checks && description.plans == (!ready ? 0u : description.fault ? 2u : 1u));
+         entryCheck(sectorProbe.plans == sectorProbe.checks && sectorProbe.plans == (!described ? 0u : sectorProbe.fault ? 2u : 1u));
+-        entryCheck(saveReturnProbe.plans == saveReturnProbe.checks && saveReturnProbe.plans == (!located ? 0u : saveReturnProbe.fault ? 2u : 1u));
++        entryCheck(saveReturnProbe.plans == saveReturnProbe.checks &&
++                   saveReturnProbe.plans == (!located ? 0u : saveReturnProbe.fault || pauseProbe.corrupt ? 2u : 1u));
+ #endif
+         if (descriptions) {
+             const auto cap = description.capacity;
+@@ -3452,7 +3463,27 @@
+         }
+     };
+     auto follow = [&] { run(0, normal, GAME_SCREEN, MAP_SCREEN, true, 11, 0); };
+-    if (returns) {
++    if (pauseScreens) {
++        auto attempt = [&](BOOLEAN paused, UINT32 query, UINT32 close, unsigned stop, unsigned corrupt) {
++            pauseProbe = {true, paused, query, close, corrupt};
++            run(8, normal, query == SAVE_LOAD_SCREEN ? GAME_SCREEN : SAVE_LOAD_SCREEN,
++                close == SAVE_LOAD_SCREEN ? MAP_SCREEN : SAVE_LOAD_SCREEN, paused != 0, stop, 0);
++            pauseProbe = {};
++            run(0, normal, MAP_SCREEN, GAME_SCREEN, false, 23, 0);
++        };
++        if (effects) {
++            for (unsigned index : {1,10,22}) attempt(FALSE, SAVE_LOAD_SCREEN, GAME_SCREEN, 23, index);
++            std::puts("PASS: confirmed pause exclusions reject corruption before effects");
++        } else {
++            const UINT32 screens[] = {0, GAME_SCREEN, MAP_SCREEN, 16, SAVE_LOAD_SCREEN, 18, 273, UINT32_MAX};
++            for (unsigned paused : {0,1,2,255}) for (auto query : screens) for (auto close : screens)
++                attempt(paused, query, close, 23, 0);
++            attempt(FALSE, GAME_SCREEN, SAVE_LOAD_SCREEN, 1, 0);
++            attempt(FALSE, GAME_SCREEN, SAVE_LOAD_SCREEN, 2, 0);
++            attempt(FALSE, SAVE_LOAD_SCREEN, GAME_SCREEN, 20, 0);
++            std::puts("PASS: late pause screens, noncanonical flags, exceptions and clean followup");
++        }
++    } else if (returns) {
+         auto attempt = [&](bool paused, UINT32 target, unsigned stop, unsigned fault) {
+             saveReturnProbe.fault = fault;
+             run(8, normal, GAME_SCREEN, target, paused, stop, 0);
+@@ -3556,7 +3587,9 @@
+ extern "C" BOOLEAN __wrap__Z10GamePausedv() {
+     if (saving.active) {
+         entryStep(1);
++        if (pauseProbe.active) guiCurrentScreen = pauseProbe.afterQuery;
+         if (saving.paused || guiCurrentScreen == SAVE_LOAD_SCREEN) saving.step = 2;
++        if (pauseProbe.active) return pauseProbe.paused;
+         return saving.paused;
+     }
+     if (!resumed.active) return __real__Z10GamePausedv();
+@@ -3790,6 +3823,10 @@
+ void chainCallerStart(unsigned fault, bool current);
+ unsigned chainCallerCount();
+ int main(int argc, char** argv) {
++    if (argc == 2 && !std::strcmp(argv[1], "--save-pause")) return saveEntryMatrix(false, false, false, false, true, true);
++#ifdef P710_RUST_SAVE
++    if (argc == 2 && !std::strcmp(argv[1], "--save-pause-effects")) return saveEntryMatrix(true, false, false, false, true, true);
++#endif
+     if (argc == 2 && !std::strcmp(argv[1], "--save-return")) return saveEntryMatrix(false, false, false, false, true);
+ #ifdef P710_RUST_SAVE
+     if (argc == 2 && !std::strcmp(argv[1], "--save-return-effects")) return saveEntryMatrix(true, false, false, false, true);

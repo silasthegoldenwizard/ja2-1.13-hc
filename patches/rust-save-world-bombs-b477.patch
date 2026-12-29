@@ -1,0 +1,430 @@
+diff --git a/Tactical/World Items.cpp b/Tactical/World Items.cpp
+--- a/Tactical/World Items.cpp
++++ b/Tactical/World Items.cpp
+@@ -467,8 +467,90 @@
+ 	this->object = src.object;
+ }
+ 
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++#include <new>
++INT32 GetFreeWorldBombIndex(void);
++void RemoveBombFromWorld(INT32);
++namespace {
++static_assert(TRIPWIRE_NETWORK_OWNER_PLAYER == 2 && MAPELEMENT_PLAYER_MINE_PRESENT == 8);
++enum BombAction : UINT8 {
++    BombCapacity = 0,
++    BombLive = 1,
++    BombSetCapacity = 2,
++    BombReallocate = 3,
++    BombZeroTail = 4,
++    BombPublish = 5,
++    BombOutput = 6,
++    BombFreeIndex = 7,
++    BombMark = 8,
++    BombStoreItem = 9,
++    BombArgument = 10,
++    BombClear = 11,
++    BombItem = 12,
++    BombRemove = 13,
++    BombGrid = 14,
++    BombLevel = 15,
++    BombWantedLevel = 16,
++    BombExists = 17,
++    BombAttachment = 18,
++    BombTripwire = 19,
++    BombKnown = 20,
++    BombNetwork = 21,
++    BombTileFlags = 22,
++};
++
++struct WorldBombHost {
++    INT32 argument = 0;
++    INT8 level = 0;
++    BOOLEAN known = FALSE;
++    UINT32 result = 0;
++    WORLDBOMB* replacement = nullptr;
++
++    UINT32 operator()(UINT8 action, UINT32 value, bool) {
++        switch (action) {
++            case BombCapacity: return guiNumWorldBombs;
++            case BombLive: return gWorldBombs[value].fExists;
++            case BombSetCapacity: guiNumWorldBombs = value; break;
++            case BombReallocate:
++                replacement = static_cast<WORLDBOMB*>(MemRealloc(gWorldBombs, sizeof(WORLDBOMB) * value));
++                return replacement != nullptr;
++            case BombZeroTail:
++                memset(replacement + value, 0, sizeof(WORLDBOMB) * (guiNumWorldBombs - value));
++                break;
++            case BombPublish: gWorldBombs = replacement; break;
++            case BombOutput: result = value; break;
++            case BombFreeIndex: return GetFreeWorldBombIndex();
++            case BombMark: gWorldBombs[value].fExists = TRUE; break;
++            case BombStoreItem: gWorldBombs[value].iItemIndex = argument; break;
++            case BombArgument: return static_cast<UINT32>(argument);
++            case BombClear: gWorldBombs[static_cast<INT32>(value)].fExists = FALSE; break;
++            case BombItem: return static_cast<UINT32>(gWorldBombs[value].iItemIndex);
++            case BombRemove: RemoveBombFromWorld(static_cast<INT32>(value)); break;
++            case BombGrid: return static_cast<UINT32>(gWorldItems[value].sGridNo);
++            case BombLevel: return gWorldItems[value].ubLevel;
++            case BombWantedLevel: return static_cast<UINT32>(level);
++            case BombExists: return gWorldItems[value].object.exists();
++            case BombAttachment:
++                return HasAttachmentOfClass(&gWorldItems[value].object, AC_REMOTEDET | AC_DETONATOR);
++            case BombTripwire: return ItemIsTripwire(gWorldItems[value].object.usItem);
++            case BombKnown: return known;
++            case BombNetwork: return gWorldItems[value].object[0]->data.ubWireNetworkFlag;
++            case BombTileFlags: return gpWorldLevelData[static_cast<INT32>(value)].uiFlags;
++            default: Assert(false); return 0;
++        }
++        return 1;
++    }
++};
++}
++#endif
++
+ INT32 GetFreeWorldBombIndex( void )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++    WorldBombHost host{};
++    RunHostedWrite(host, ja2_save_world_bombs_free);
++    return static_cast<INT32>(host.result);
++#else
+ 	UINT32 uiCount;
+ 	WORLDBOMB *newWorldBombs;
+ 	UINT32	uiOldNumWorldBombs;
+@@ -495,11 +577,17 @@
+ 
+ 	// Return uiCount.....
+ 	return( uiCount );
++#endif
+ }
+ 
+ 
+ UINT32 GetNumUsedWorldBombs( void )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++    WorldBombHost host{};
++    RunHostedWrite(host, ja2_save_world_bombs_used);
++    return host.result;
++#else
+ 	UINT32 uiCount, uiNumItems;
+ 	uiNumItems = 0;
+ 
+@@ -517,12 +605,19 @@
+ 	}
+ 
+ 	return( uiNumItems );
++#endif
+ }
+ 
+ 
+ 
+ INT32 AddBombToWorld( INT32 iItemIndex )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++    WorldBombHost host{iItemIndex};
++    // No defined legacy Add result after a failed allocation. Never index UINT32_MAX.
++    if (!RunHostedWrite(host, ja2_save_world_bombs_add)) throw std::bad_alloc();
++    return static_cast<INT32>(host.result);
++#else
+ 	UINT32	iBombIndex;
+ 
+ 	iBombIndex = GetFreeWorldBombIndex( );
+@@ -532,16 +627,26 @@
+ 	gWorldBombs[ iBombIndex ].iItemIndex								= iItemIndex;
+ 
+ 	return ( iBombIndex );
++#endif
+ }
+ 
+ void RemoveBombFromWorld( INT32 iBombIndex )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++    WorldBombHost host{iBombIndex};
++    RunHostedWrite(host, ja2_save_world_bombs_remove);
++#else
+ 	//Remove the world bomb from the table.
+ 	gWorldBombs[ iBombIndex ].fExists										= FALSE;
++#endif
+ }
+ 
+ void RemoveBombFromWorldByItemIndex( INT32 iItemIndex )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++    WorldBombHost host{iItemIndex};
++    RunHostedWrite(host, ja2_save_world_bombs_remove_item);
++#else
+ 	// Find the world bomb which corresponds with a particular world item, then
+ 	// remove the world bomb from the table.
+ 	UINT32	uiBombIndex;
+@@ -554,10 +659,16 @@
+ 			return;
+ 		}
+ 	}
++#endif
+ }
+ 
+ INT32 FindWorldItemForBombInGridNo( INT32 sGridNo, INT8 bLevel )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++    WorldBombHost host{sGridNo, bLevel};
++    RunHostedWrite(host, ja2_save_world_bombs_find);
++    return static_cast<INT32>(host.result);
++#else
+ 	UINT32					uiBombIndex;
+ 
+ 	for (uiBombIndex = 0; uiBombIndex < guiNumWorldBombs; uiBombIndex++)
+@@ -568,10 +679,16 @@
+ 		}
+ 	}
+ 	return( -1 );
++#endif
+ }
+ 
+ INT32 FindWorldItemForBuriedBombInGridNo( INT32 sGridNo, INT8 bLevel )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++    WorldBombHost host{sGridNo, bLevel};
++    RunHostedWrite(host, ja2_save_world_bombs_buried);
++    return static_cast<INT32>(host.result);
++#else
+         UINT32                                  uiBombIndex;
+         OBJECTTYPE* pObj = NULL;
+ 
+@@ -589,11 +706,17 @@
+                 }
+         }
+         return( -1 );		
++#endif
+ }
+ 
+ // Flugente: is there a planted tripwire at this gridno? fKnown = TRUE: only return true if we know of that one already
+ INT32 FindWorldItemForTripwireInGridNo( INT32 sGridNo, INT8 bLevel, BOOLEAN fKnown )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++    WorldBombHost host{sGridNo, bLevel, fKnown};
++    RunHostedWrite(host, ja2_save_world_bombs_tripwire);
++    return static_cast<INT32>(host.result);
++#else
+ 	UINT32			uiBombIndex;
+ 	OBJECTTYPE*		pObj = NULL;
+ 
+@@ -619,6 +742,7 @@
+ 		}
+ 	}
+ 	return( -1 );
++#endif
+ }
+ 
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1591,6 +1591,18 @@
+   target_link_options(p710_native_map_revealed_tests PRIVATE "LINKER:--wrap=${symbol}")
+ endforeach()
+ add_test(NAME save.map_revealed_matrix COMMAND p710_native_map_revealed_tests)
++add_executable(p710_native_world_bombs_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_world_bombs_tests.cpp")
++target_link_libraries(p710_native_world_bombs_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++foreach(symbol IN ITEMS
++    realloc
++    _Z20HasAttachmentOfClassP10OBJECTTYPEj
++    _Z14ItemIsTripwiret)
++  target_link_options(p710_native_world_bombs_tests PRIVATE "LINKER:--wrap=${symbol}")
++endforeach()
++add_test(NAME save.world_bombs_matrix COMMAND p710_native_world_bombs_tests)
++
+ add_executable(p710_native_world_store_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_world_store_tests.cpp")
+ target_link_libraries(p710_native_world_store_tests PRIVATE
+diff --git a/tests/native-core/native_world_bombs_tests.cpp b/tests/native-core/native_world_bombs_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_world_bombs_tests.cpp
+@@ -0,0 +1,184 @@
++#include "GameSettings.h"
++#include "Items.h"
++#include "Overhead.h"
++#include "World Items.h"
++#include "worlddef.h"
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <exception>
++#include <string>
++
++INT32 GetFreeWorldBombIndex();
++UINT32 GetNumUsedWorldBombs();
++void RemoveBombFromWorld(INT32);
++void RemoveBombFromWorldByItemIndex(INT32);
++
++namespace {
++unsigned cases, throws, allocations, oldSize;
++bool watching, reject;
++unsigned stop;
++std::string trace;
++struct Interrupted {};
++const auto fault = std::make_exception_ptr(Interrupted{});
++#define REQUIRE(x) do { if (!(x)) { std::fprintf(stderr, "bomb case %u line %d: %s\n", cases, __LINE__, trace.c_str()); std::abort(); } } while (0)
++void step(char c) {
++    trace += c;
++    if (trace.size() == stop) std::rethrow_exception(fault);
++}
++void reset() {
++    std::free(gWorldBombs);
++    gWorldBombs = nullptr;
++    guiNumWorldBombs = 0;
++    trace.clear();
++    stop = 0;
++}
++void grow(unsigned n, bool fail) {
++    ++cases;
++    oldSize = n;
++    reject = fail;
++    auto* before = gWorldBombs;
++    const unsigned calls = allocations;
++    watching = true;
++    const auto result = GetFreeWorldBombIndex();
++    watching = false;
++    REQUIRE(allocations == calls + 1 && guiNumWorldBombs == n + 10);
++    if (fail) {
++        REQUIRE(result == -1 && gWorldBombs == before);
++        // Only the old allocation is valid. Do not iterate the inflated count
++        // or call the original Add with a failed allocation.
++        if (n) REQUIRE(gWorldBombs[n-1].iItemIndex == 9);
++        reset();
++        return;
++    }
++    REQUIRE(result == INT32(n) && gWorldBombs);
++    auto* bytes = reinterpret_cast<unsigned char*>(gWorldBombs + n);
++    for (size_t j = 0; j < 10 * sizeof(WORLDBOMB); ++j) REQUIRE(bytes[j] == 0);
++}
++}
++
++extern "C" {
++void* __real_realloc(void*, size_t);
++void* __wrap_realloc(void* ptr, size_t bytes) {
++    if (!watching) return __real_realloc(ptr, bytes);
++    ++allocations;
++    REQUIRE(ptr == gWorldBombs && guiNumWorldBombs == oldSize + 10);
++    REQUIRE(bytes == sizeof(WORLDBOMB) * (oldSize + 10));
++    if (reject) return nullptr;
++    auto* result = static_cast<WORLDBOMB*>(__real_realloc(ptr, bytes));
++    REQUIRE(result);
++    std::memset(result + oldSize, 0xa5, sizeof(WORLDBOMB) * 10);
++    return result;
++}
++BOOLEAN __wrap__Z20HasAttachmentOfClassP10OBJECTTYPEj(OBJECTTYPE* obj, UINT32 mask) {
++    REQUIRE(mask == (AC_REMOTEDET | AC_DETONATOR));
++    REQUIRE(obj == &gWorldItems[1].object || obj == &gWorldItems[2].object);
++    step(obj == &gWorldItems[1].object ? 'a' : 'b');
++    return obj == &gWorldItems[1].object ? 255 : 0;
++}
++BOOLEAN __wrap__Z14ItemIsTripwiret(UINT16 id) {
++    REQUIRE(id >= 100 && id <= 102);
++    step(char('0' + id - 100));
++    return id == 100 ? 0 : 128;
++}
++}
++
++int main() {
++    reset();
++    REQUIRE(GetNumUsedWorldBombs() == 0 && FindWorldItemForBombInGridNo(0, 0) == -1);
++    REQUIRE(FindWorldItemForBuriedBombInGridNo(0, 0) == -1 && FindWorldItemForTripwireInGridNo(0, 0) == -1);
++    RemoveBombFromWorldByItemIndex(-1);
++    grow(0, true);
++    grow(0, false);
++    for (int i = 0; i < 10; ++i) REQUIRE(AddBombToWorld(i) == i);
++    grow(10, true);
++    grow(0, false);
++    for (int i = 0; i < 10; ++i) REQUIRE(AddBombToWorld(i) == i);
++    grow(10, false);
++    for (int i = 0; i < 10; ++i) REQUIRE(gWorldBombs[i].fExists && gWorldBombs[i].iItemIndex == i);
++    REQUIRE(GetNumUsedWorldBombs() == 10);
++    gWorldBombs[3].iMPWorldItemIndex = -79;
++    gWorldBombs[3].ubMPTeamIndex = 254;
++    gWorldBombs[3].bIsFromRemotePlayer = true;
++    RemoveBombFromWorld(3);
++    REQUIRE(!gWorldBombs[3].fExists && gWorldBombs[3].iItemIndex == 3);
++    REQUIRE(AddBombToWorld(-2147483647-1) == 3 && gWorldBombs[3].iItemIndex == -2147483647-1);
++    REQUIRE(gWorldBombs[3].iMPWorldItemIndex == -79 && gWorldBombs[3].ubMPTeamIndex == 254 && gWorldBombs[3].bIsFromRemotePlayer);
++    for (unsigned mask = 0; mask < 1024; ++mask) {
++        ++cases;
++        int first = 10, hit = -1;
++        unsigned count = 0;
++        for (int i = 0; i < 10; ++i) {
++            bool live = mask & (1u << i);
++            gWorldBombs[i].fExists = live ? 255 : 0;
++            gWorldBombs[i].iItemIndex = i % 2 ? -27 : 36;
++            count += live;
++            if (!live && first == 10) first = i;
++            if (live && i % 2 && hit < 0) hit = i;
++        }
++        REQUIRE(GetNumUsedWorldBombs() == count && GetFreeWorldBombIndex() == first);
++        RemoveBombFromWorldByItemIndex(-27);
++        REQUIRE(GetNumUsedWorldBombs() == count - (hit >= 0));
++        for (int i = 0; i < 10; ++i)
++            REQUIRE(gWorldBombs[i].fExists == ((mask & (1u << i)) && i != hit ? 255 : 0));
++    }
++    reset();
++    guiWorldCols = guiWorldRows = 10;
++    std::vector<MAP_ELEMENT> world(100);
++    gpWorldLevelData = world.data();
++    OBJECTTYPE object;
++    object.usItem = 100;
++    object.ubNumberOfObjects = 1;
++    auto index = AddItemToWorld(7, &object, 1, WORLD_ITEM_ARMED_BOMB, 0, 1, NOBODY);
++    REQUIRE(index >= 0 && GetNumUsedWorldBombs() == 1 && FindWorldItemForBombInGridNo(7, 1) == index);
++    RemoveItemFromWorld(index);
++    REQUIRE(GetNumUsedWorldBombs() == 0 && !gWorldItems[index].fExists);
++    reset();
++    for (int i = 0; i < 3; ++i) {
++        auto& item = gWorldItems[i];
++        item.sGridNo = 7;
++        item.ubLevel = 1;
++        item.object.usItem = 100 + i;
++        item.object.ubNumberOfObjects = 1;
++        item.object[0]->data.ubWireNetworkFlag = 0;
++        REQUIRE(AddBombToWorld(i) == i);
++    }
++    gWorldItems[0].object.ubNumberOfObjects = 0;
++    gWorldItems[2].object[0]->data.ubWireNetworkFlag = TRIPWIRE_NETWORK_OWNER_PLAYER;
++    REQUIRE(FindWorldItemForBombInGridNo(7, 1) == 0);
++    REQUIRE(FindWorldItemForBuriedBombInGridNo(7, 1) == 2 && trace == "ab");
++    trace.clear();
++    for (int i = 0; i < 3; ++i) gWorldItems[i].ubLevel = 255;
++    REQUIRE(FindWorldItemForBombInGridNo(7, -1) == -1);
++    REQUIRE(FindWorldItemForTripwireInGridNo(7, -1, 0) == -1 && trace.empty());
++    for (int i = 0; i < 3; ++i) gWorldItems[i].ubLevel = 1;
++    REQUIRE(FindWorldItemForBuriedBombInGridNo(-1, 1) == -1 && trace.empty());
++    for (unsigned network = 0; network < 256; ++network) {
++        for (unsigned known : {0u, 1u, 255u}) for (unsigned flags : {0u, 8u, 0x11u}) {
++            ++cases;
++            trace.clear();
++            world[7].uiFlags = flags;
++            gWorldItems[1].object[0]->data.ubWireNetworkFlag = network;
++            bool first = !known || (network & TRIPWIRE_NETWORK_OWNER_PLAYER) || (flags & MAPELEMENT_PLAYER_MINE_PRESENT);
++            REQUIRE(FindWorldItemForTripwireInGridNo(7, 1, known) == (first ? 1 : 2));
++            REQUIRE(trace == (first ? "01" : "012"));
++        }
++    }
++    world[7].uiFlags = 0;
++    gWorldItems[1].object[0]->data.ubWireNetworkFlag = 0;
++    for (int wire : {0, 1}) {
++        const std::string full = wire ? "012" : "ab";
++        auto search = [wire]() { return wire ? FindWorldItemForTripwireInGridNo(7,1) : FindWorldItemForBuriedBombInGridNo(7,1); };
++        for (stop = 1; stop <= full.size(); ++stop) {
++            ++cases;
++            trace.clear();
++            try { search(); REQUIRE(false); }
++            catch (const Interrupted&) { REQUIRE(std::current_exception() == fault); ++throws; }
++            REQUIRE(trace == full.substr(0,stop) && GetNumUsedWorldBombs() == 3);
++            REQUIRE(search() == 2 && trace == full.substr(0,stop) + full);
++        }
++    }
++    reset();
++    gpWorldLevelData = nullptr;
++    std::printf("PASS: world bombs sequences: %u, throws: %u\n", cases, throws);
++}

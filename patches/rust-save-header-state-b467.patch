@@ -1,0 +1,311 @@
+diff --git a/Ja2/SaveEntry.inc b/Ja2/SaveEntry.inc
+--- a/Ja2/SaveEntry.inc
++++ b/Ja2/SaveEntry.inc
+@@ -1,3 +1,4 @@
++    Ja2HeaderStatePlan headerStatePlan{};
+     {
+         static_assert(INT_MIN == INT32_MIN && INT_MAX == INT32_MAX && UINT8_MAX == 255);
+         static_assert(NUM_SAVE_GAMES == 255 && EARLIST_SPECIAL_SAVE == 247 && SAVE__END_TURN_NUM == 248);
+@@ -17,7 +18,17 @@
+             edge = action;
+             switch (action) {
+             case 1: return FALSE;
+-            case 2: alreadySaving = true; break;
++            case 2: {
++                // Only an accepted slot reaches this point. Retry pure calls only.
++                bool ready = false;
++                for (unsigned attempt = 0; attempt < 2 && !ready; ++attempt) {
++                    headerStatePlan = ja2_save_header_state_plan();
++                    ready = ja2_save_header_state_plan_confirm(headerStatePlan) == 1;
++                }
++                if (!ready) return FALSE;
++                alreadySaving = true;
++                break;
++            }
+             case 3:
+ #ifdef LOADSAVEGAME_LOGTIME
+                 TimingLogInitialize("TimeLog_LoadSavedGame.txt");
+diff --git a/Ja2/SaveHeaderState.inc b/Ja2/SaveHeaderState.inc
+new file mode 100644
+--- /dev/null
++++ b/Ja2/SaveHeaderState.inc
+@@ -0,0 +1,36 @@
++    {
++        unsigned edge = 0;
++        while (const unsigned action = headerStatePlan.next[edge]) {
++            edge = action;
++            switch (action) {
++            case 1: SaveGameHeader.uiDay = GetWorldDay(); break;
++            case 2: SaveGameHeader.ubHour = (UINT8)GetWorldHour(); break;
++            case 3: SaveGameHeader.ubMin = (UINT8)guiMin; break;
++            case 4: if (!is_networked) edge = 22; break;
++            case 5: SaveGameHeader.uiDay = CLIENT_NUM; break;
++            case 6: SaveGameHeader.ubHour = cMaxClients; break;
++            case 7: SaveGameHeader.ubMin = cMaxMercs; break;
++            case 8:
++                memcpy(&SaveGameHeader.sInitialGameOptions, &gGameOptions, sizeof(GAME_OPTIONS));
++                break;
++            case 9: SaveGameHeader.ubNumOfMercsOnPlayersTeam = NumberOfMercsOnPlayerTeam(); break;
++            case 10: SaveGameHeader.iCurrentBalance = LaptopSaveInfo.iCurrentBalance; break;
++            case 11: SaveGameHeader.uiCurrentScreen = guiPreviousOptionScreen; break;
++            case 12:
++                SaveGameHeader.fAlternateSector = GetSectorFlagStatus(
++                    gWorldSectorX, gWorldSectorY, gbWorldSectorZ, SF_USE_ALTERNATE_MAP);
++                break;
++            case 13: if (!gfWorldLoaded) edge = 23; break;
++            case 14: SaveGameHeader.fWorldLoaded = TRUE; break;
++            case 15:
++                SaveGameHeader.ubLoadScreenID = GetLoadScreenID(gWorldSectorX, gWorldSectorY, gbWorldSectorZ);
++                break;
++            case 16: SaveGameHeader.fWorldLoaded = FALSE; break;
++            case 17: SaveGameHeader.ubLoadScreenID = 0; break;
++            case 18: SaveGameHeader.uiRandom = Random(RAND_MAX); break;
++            case 19: SaveGameHeader.sInitialGameOptions.ubInventorySystem = gGameOptions.ubInventorySystem; break;
++            case 20: SaveGameHeader.sInitialGameOptions.ubAttachmentSystem = gGameOptions.ubAttachmentSystem; break;
++            case 21: SaveGameHeader.sInitialGameOptions.ubSquadSize = gGameOptions.ubSquadSize; break;
++            }
++        }
++    }
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -5826,6 +5826,9 @@
+ 	SaveGameHeader.uiFlags;
+ 
+ 	//The following will be used to quickly access info to display in the save/load screen
++#ifdef P710_RUST_SAVE
++#include "SaveHeaderState.inc"
++#else
+ 	SaveGameHeader.uiDay = GetWorldDay();
+ 	SaveGameHeader.ubHour = (UINT8)GetWorldHour();
+ 	SaveGameHeader.ubMin = (UINT8)guiMin;
+@@ -5867,6 +5870,7 @@
+ 	SaveGameHeader.sInitialGameOptions.ubAttachmentSystem = gGameOptions.ubAttachmentSystem;
+ 
+ 	SaveGameHeader.sInitialGameOptions.ubSquadSize = gGameOptions.ubSquadSize;
++#endif
+ 	
+ 	//
+ 	// Save the Save Game header file
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1351,6 +1351,12 @@
+   "LINKER:--wrap=_Z27RemoveMercPopupBoxFromIndexj"
+   "LINKER:--wrap=_Z14SetRenderFlagsj"
+   "LINKER:--wrap=_Z11GetWorldDayv"
++  "LINKER:--wrap=_Z12GetWorldHourv"
++  "LINKER:--wrap=_Z25NumberOfMercsOnPlayerTeamv"
++  "LINKER:--wrap=_Z19GetSectorFlagStatussshj"
++  "LINKER:--wrap=_Z15GetLoadScreenIDssa"
++  "LINKER:--wrap=_Z9NewRandomj"
++  "LINKER:--wrap=_Z43SaveCurrentSectorsInformationToTempItemFilev"
+   "LINKER:--wrap=_Z21SetCurrentWorldSectorssa"
+   "LINKER:--wrap=_Z46LoadCurrentSectorsInformationFromTempItemsFilev"
+   "LINKER:--wrap=_Z41InitExitGameDialogBecauseFileHackDetectedv"
+@@ -1415,6 +1421,7 @@
+   "LINKER:--wrap=_Z38LoadUnderGroundSectorInfoFromSavedGamePPc" "LINKER:--wrap=_Z33UpdateFortificationPossibleAmountv"
+   "LINKER:--wrap=_Z30LoadSquadInfoFromSavedGameFilePPc" "LINKER:--wrap=_Z44LoadStrategicMovementGroupsFromSavedGameFilePPc"
+   "LINKER:--wrap=_Z33LoadMapTempFilesFromSavedGameFilePPc")
++add_test(NAME save.header_state COMMAND p710_native_save_input_tests --header-state)
+ add_test(NAME save.save_entry COMMAND p710_native_save_input_tests --save-entry)
+ add_test(NAME save.load_return COMMAND p710_native_save_input_tests --load-return)
+ add_test(NAME save.section_final COMMAND p710_native_save_input_tests --section-final)
+@@ -1452,6 +1459,7 @@
+   add_test(NAME save.chain_dispatch COMMAND p710_native_save_input_tests --chain-dispatch)
+   add_test(NAME save.gate_effects COMMAND p710_native_save_input_tests --gate-effects)
+   add_test(NAME save.prefix_effects COMMAND p710_native_save_input_tests --prefix-effects)
++  add_test(NAME save.header_state_effects COMMAND p710_native_save_input_tests --header-state-effects)
+   add_test(NAME save.save_entry_effects COMMAND p710_native_save_input_tests --save-entry-effects)
+   add_test(NAME save.load_return_effects COMMAND p710_native_save_input_tests --load-return-effects)
+   add_test(NAME save.section_final_effects COMMAND p710_native_save_input_tests --section-final-effects)
+@@ -1476,6 +1484,7 @@
+     "LINKER:--wrap=ja2_save_refuel_sites_confirm"
+     "LINKER:--wrap=ja2_save_resume_plan_confirm"
+     "LINKER:--wrap=ja2_save_inventory_load_confirm"
++    "LINKER:--wrap=ja2_save_header_state_plan" "LINKER:--wrap=ja2_save_header_state_plan_confirm"
+     "LINKER:--wrap=ja2_save_entry_plan" "LINKER:--wrap=ja2_save_entry_plan_confirm"
+     "LINKER:--wrap=ja2_save_load_return_plan" "LINKER:--wrap=ja2_save_load_return_plan_confirm"
+     "LINKER:--wrap=ja2_save_section_final_plan" "LINKER:--wrap=ja2_save_section_final_plan_confirm"
+diff --git a/tests/native-core/native_save_input_tests.cpp b/tests/native-core/native_save_input_tests.cpp
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -2950,9 +2950,17 @@
+ ResumeEffects resumed;
+ }
+ extern UINT32 guiCurrentScreen;
++extern INT16 gWorldSectorX, gWorldSectorY;
++extern BOOLEAN gfWorldLoaded;
++extern int CLIENT_NUM;
++extern UINT8 cMaxClients, cMaxMercs;
+ extern BOOLEAN fMapPanelDirty, fTeamPanelDirty, fCharacterInfoPanelDirty, gfRedrawSaveLoadScreen;
+ namespace {
+ struct EntryStop {};
++struct HeaderProbe {
++    bool network, loaded;
++    unsigned fault, plans, checks;
++} headerProbe;
+ struct SaveProbe {
+     bool active, paused;
+     int id;
+@@ -2970,6 +2978,21 @@
+ }
+ }
+ #ifdef P710_RUST_SAVE
++extern "C" decltype(ja2_save_header_state_plan) __real_ja2_save_header_state_plan;
++extern "C" Ja2HeaderStatePlan __wrap_ja2_save_header_state_plan() {
++    entryCheck(!alreadySaving && !saving.step && saving.plans && saving.checks == saving.plans &&
++               headerProbe.plans == headerProbe.checks && saving.id != 247 && saving.id <= 255);
++    auto plan = __real_ja2_save_header_state_plan();
++    ++headerProbe.plans;
++    if (headerProbe.fault == 2 || (headerProbe.fault == 1 && headerProbe.plans == 1)) plan.next[23] ^= 1;
++    return plan;
++}
++extern "C" decltype(ja2_save_header_state_plan_confirm) __real_ja2_save_header_state_plan_confirm;
++extern "C" uint8_t __wrap_ja2_save_header_state_plan_confirm(Ja2HeaderStatePlan plan) {
++    entryCheck(!alreadySaving && !saving.step && headerProbe.plans == ++headerProbe.checks);
++    const auto status = __real_ja2_save_header_state_plan_confirm(plan);
++    return headerProbe.fault == 4 || (headerProbe.fault == 3 && headerProbe.checks == 1) ? 2 : status;
++}
+ extern "C" decltype(ja2_save_entry_plan) __real_ja2_save_entry_plan;
+ extern "C" Ja2SaveEntryPlan __wrap_ja2_save_entry_plan(int32_t id) {
+     entryCheck(!alreadySaving && !saving.step && saving.id == id && saving.plans == saving.checks);
+@@ -3051,9 +3074,69 @@
+ extern "C" UINT32 __wrap__Z11GetWorldDayv() {
+     if (!saving.active) return __real__Z11GetWorldDayv();
+     entryStep(11);
+-    throw EntryStop{}; // Never enter the writer.
+-}
+-static int saveEntryMatrix(bool effects) {
++    return 17;
++}
++extern "C" UINT32 __real__Z12GetWorldHourv();
++extern "C" UINT32 __wrap__Z12GetWorldHourv() {
++    if (!saving.active) return __real__Z12GetWorldHourv();
++    entryStep(12);
++    guiMin = 37;
++    CLIENT_NUM = 2;
++    cMaxClients = 4;
++    cMaxMercs = 6;
++    gGameOptions.ubDifficultyLevel = 1;
++    return 13;
++}
++extern "C" UINT16 __real__Z25NumberOfMercsOnPlayerTeamv();
++extern "C" UINT16 __wrap__Z25NumberOfMercsOnPlayerTeamv() {
++    if (!saving.active) return __real__Z25NumberOfMercsOnPlayerTeamv();
++    entryStep(13);
++    LaptopSaveInfo.iCurrentBalance = 512;
++    guiPreviousOptionScreen = MAP_SCREEN;
++    gWorldSectorX = 7;
++    gWorldSectorY = 8;
++    gbWorldSectorZ = 1;
++    return 3;
++}
++extern "C" BOOLEAN __real__Z19GetSectorFlagStatussshj(INT16, INT16, UINT8, UINT32);
++extern "C" BOOLEAN __wrap__Z19GetSectorFlagStatussshj(INT16 x, INT16 y, UINT8 z, UINT32 mask) {
++    if (!saving.active) return __real__Z19GetSectorFlagStatussshj(x,y,z,mask);
++    entryCheck(x == 7 && y == 8 && z == 1 && mask == 0x40);
++    entryStep(14);
++    gfWorldLoaded = headerProbe.loaded;
++    gWorldSectorX = 9;
++    gWorldSectorY = 10;
++    gbWorldSectorZ = 2;
++    return TRUE;
++}
++extern "C" UINT8 __real__Z15GetLoadScreenIDssa(INT16, INT16, INT8);
++extern "C" UINT8 __wrap__Z15GetLoadScreenIDssa(INT16 x, INT16 y, INT8 z) {
++    if (!saving.active) return __real__Z15GetLoadScreenIDssa(x,y,z);
++    entryCheck(headerProbe.loaded && x == 9 && y == 10 && z == 2);
++    entryStep(15);
++    return 7;
++}
++extern "C" UINT32 __real__Z9NewRandomj(UINT32);
++extern "C" UINT32 __wrap__Z9NewRandomj(UINT32 range) {
++    if (!saving.active) return __real__Z9NewRandomj(range);
++    entryCheck(range == RAND_MAX && is_networked == headerProbe.network);
++    if (!headerProbe.loaded) {
++        entryCheck(saving.step == 14);
++        saving.step = 15;
++    }
++    entryStep(16);
++    gGameOptions.ubInventorySystem = 1;
++    gGameOptions.ubAttachmentSystem = 1;
++    gGameOptions.ubSquadSize = 6;
++    return 357;
++}
++extern "C" BOOLEAN __real__Z43SaveCurrentSectorsInformationToTempItemFilev();
++extern "C" BOOLEAN __wrap__Z43SaveCurrentSectorsInformationToTempItemFilev() {
++    if (!saving.active) return __real__Z43SaveCurrentSectorsInformationToTempItemFilev();
++    entryStep(17);
++    throw EntryStop{}; // Never write a sector or slot file.
++}
++static int saveEntryMatrix(bool effects, bool header = false) {
+     static STR16 messages[MSG_SAVE_END_TURN_SAVE_SAVING_TEXT + 1]{}, texts[SLG_SAVING_GAME_MESSAGE + 1]{};
+     static CHAR16 timed[] = L"Auto", turn[] = L"Turn", normal[] = L"Normal", desc[] = L"Fixture";
+     messages[MSG_SAVE_AUTOSAVE_SAVING_TEXT] = timed;
+@@ -3066,6 +3149,10 @@
+     iScreenHeightOffset = 23;
+     auto run = [&](int id, const wchar_t* text, UINT32 before, UINT32 after, bool paused, unsigned stop, unsigned fault) {
+         saving = {true, paused, id, after, 0, stop, fault, 0, 0, text};
++        headerProbe.plans = headerProbe.checks = 0;
++        is_networked = headerProbe.network;
++        gfWorldLoaded = !headerProbe.loaded;
++        gGameExternalOptions.fNewRandom = TRUE;
+         guiCurrentScreen = before;
+         gubSaveGameLoc = 88;
+         gTacticalStatus.uiFlags = tacticalSentinel;
+@@ -3074,8 +3161,9 @@
+         bool stopped = false;
+         try { entryCheck(!SaveGame(id, desc)); }
+         catch (EntryStop&) { stopped = true; }
+-        const bool accept = id != 247 && id <= 255 && fault != 2 && fault != 4;
+-        const bool complete = accept && stop == 11;
++        const bool slot = id != 247 && id <= 255 && fault != 2 && fault != 4;
++        const bool accept = slot && headerProbe.fault != 2 && headerProbe.fault != 4;
++        const bool complete = accept && stop >= 11;
+         entryCheck(stopped == accept && alreadySaving == accept && saving.step == (accept ? stop : 0u));
+         entryCheck(gubSaveGameLoc == (complete ? id : 88) &&
+                    gTacticalStatus.uiFlags == (tacticalSentinel | (complete ? LOADING_SAVED_GAME : 0)) &&
+@@ -3083,10 +3171,30 @@
+                    fCharacterInfoPanelDirty == fMapPanelDirty && gfRedrawSaveLoadScreen == (complete && after == SAVE_LOAD_SCREEN));
+ #ifdef P710_RUST_SAVE
+         entryCheck(saving.plans == saving.checks && saving.plans == (fault ? 2u : 1u));
++        entryCheck(headerProbe.plans == headerProbe.checks && headerProbe.plans == (!slot ? 0u : headerProbe.fault ? 2u : 1u));
+ #endif
+     };
+     auto follow = [&] { run(0, normal, GAME_SCREEN, MAP_SCREEN, true, 11, 0); };
+-    if (effects) {
++    if (header) {
++        auto attempt = [&](unsigned stop, unsigned fault) {
++            headerProbe.fault = fault;
++            run(0, normal, GAME_SCREEN, MAP_SCREEN, false, stop, 0);
++            headerProbe.fault = 0;
++            run(1, L"Auto1", MAP_SCREEN, GAME_SCREEN, true, 17, 0);
++        };
++        for (bool network : {false,true}) for (bool loaded : {false,true}) {
++            headerProbe.network = network;
++            headerProbe.loaded = loaded;
++            if (effects) {
++                for (unsigned fault = 1; fault <= 4; ++fault) attempt(17, fault);
++            } else {
++                for (unsigned stop = 11; stop <= 17; ++stop)
++                    if (loaded || stop != 15) attempt(stop, 0);
++            }
++        }
++        std::puts(effects ? "PASS: header plan retries before alreadySaving and clean followup" :
++                            "PASS: header clock, network, late world, single draw and clean followup");
++    } else if (effects) {
+         for (unsigned fault = 1; fault <= 4; ++fault) {
+             run(1, L"Auto1", MAP_SCREEN, SAVE_LOAD_SCREEN, false, 11, fault);
+             follow();
+@@ -3345,6 +3453,10 @@
+ void chainCallerStart(unsigned fault, bool current);
+ unsigned chainCallerCount();
+ int main(int argc, char** argv) {
++    if (argc == 2 && !std::strcmp(argv[1], "--header-state")) return saveEntryMatrix(false, true);
++#ifdef P710_RUST_SAVE
++    if (argc == 2 && !std::strcmp(argv[1], "--header-state-effects")) return saveEntryMatrix(true, true);
++#endif
+     if (argc == 2 && !std::strcmp(argv[1], "--save-entry")) return saveEntryMatrix(false);
+ #ifdef P710_RUST_SAVE
+     if (argc == 2 && !std::strcmp(argv[1], "--save-entry-effects")) return saveEntryMatrix(true);

@@ -1,0 +1,237 @@
+diff --git a/Strategic/MilitiaSquads.cpp b/Strategic/MilitiaSquads.cpp
+--- a/Strategic/MilitiaSquads.cpp
++++ b/Strategic/MilitiaSquads.cpp
+@@ -28,6 +28,7 @@
+ #ifdef P710_RUST_SAVE
+ #include "GameVersion.h"
+ #include "ja2_save.h"
++#include "ObjectWriteHost.h"
+ #endif
+ 
+ // Debug defines
+@@ -1599,14 +1600,50 @@
+ 
+ BOOLEAN SaveMilitiaMovementInformationToSaveGameFile( HWFILE hFile )
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(MILITIA_PATROLS_MAX == 30 && sizeof(PathSt) == 32);
++    UINT32 written = 0, count = 0, slot = 0;
++    PathStPtr node = nullptr;
++    auto action = [&](uint8_t op, uint32_t value, bool) -> uint32_t {
++        switch (op) {
++        case 0: {
++            const UINT8 number = ja2_save_patrol_slots(SAVE_GAME_VERSION);
++            if (number != MILITIA_PATROLS_MAX) return 0;
++            FileWrite(hFile, &number, sizeof(number), &written);
++            return written;
++        }
++        case 1:
++            slot = value;
++            node = gMilitiaPath[slot].path;
++            return node != nullptr;
++        case 2:
++            node = node->pNext;
++            return node != nullptr;
++        case 3: {
++            written = 0;
++            count = value;
++            // Preserve the combined encoder dispatch. Only its count is used here.
++            const auto bytes = ja2_save_patrol_encode(count, gMilitiaPath[slot].sGroupid).count;
++            FileWrite(hFile, bytes.bytes, sizeof(bytes.bytes), &written);
++            return written;
++        }
++        case 4:
++            FileWrite(hFile, node, sizeof(PathSt), &written);
++            return written;
++        case 5: {
++            // The count or any node write may have changed the group.
++            const auto id = ja2_save_patrol_encode(count, gMilitiaPath[slot].sGroupid).group;
++            FileWrite(hFile, id.bytes, sizeof(id.bytes), &written);
++            return written;
++        }
++        default: return 0;
++        }
++    };
++    return RunHostedWrite(action, ja2_save_patrol_write);
++#else
+ 	UINT32		uiNumBytesWritten = 0;
+ 
+-#ifdef P710_RUST_SAVE
+-	const UINT8 number = ja2_save_patrol_slots(SAVE_GAME_VERSION);
+-	if (number != MILITIA_PATROLS_MAX) return FALSE;
+-#else
+ 	UINT8 number = MILITIA_PATROLS_MAX;
+-#endif
+ 
+ 	//Save the number of elements
+ 	FileWrite( hFile, &number, sizeof(UINT8), &uiNumBytesWritten );
+@@ -1630,12 +1667,7 @@
+ 		}
+ 
+ 		//Save the number of the nodes
+-#ifdef P710_RUST_SAVE
+-		const auto encoded = ja2_save_patrol_encode(uiNumOfNodes, gMilitiaPath[cnt].sGroupid);
+-		FileWrite(hFile, encoded.count.bytes, sizeof(encoded.count.bytes), &uiNumBytesWritten);
+-#else
+ 		FileWrite( hFile, &uiNumOfNodes, sizeof(UINT32), &uiNumBytesWritten );
+-#endif
+ 		if ( uiNumBytesWritten != sizeof(UINT32) )
+ 		{
+ 			return(FALSE);
+@@ -1658,18 +1690,15 @@
+ 		}
+ 
+ 		//Save the group id
+-#ifdef P710_RUST_SAVE
+-		FileWrite(hFile, encoded.group.bytes, sizeof(encoded.group.bytes), &uiNumBytesWritten);
+-#else
+ 		FileWrite( hFile, &gMilitiaPath[cnt].sGroupid, sizeof(INT16), &uiNumBytesWritten );
++		if ( uiNumBytesWritten != sizeof(INT16) )
++		{
++			return(FALSE);
++		}
++	}
++
++	return(TRUE);
+ #endif
+-		if ( uiNumBytesWritten != sizeof(INT16) )
+-		{
+-			return(FALSE);
+-		}
+-	}
+-
+-	return(TRUE);
+ }
+ 
+ BOOLEAN LoadMilitiaMovementInformationFromSavedGame(CHAR8** ppBuffer, UINT32 uiSavedGameVersion)
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1040,6 +1040,16 @@
+   add_test(NAME save.general_span_dispatch COMMAND p710_native_general_save_tests --general-span-dispatch)
+   add_test(NAME save.general_dispatch COMMAND p710_native_general_save_tests --general-dispatch)
+ endif()
++
++add_executable(p710_native_patrol_write_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_patrol_write_tests.cpp")
++target_link_libraries(p710_native_patrol_write_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++target_link_options(p710_native_patrol_write_tests PRIVATE "LINKER:--wrap=_Z9FileWritejPKvjPj" "LINKER:--wrap=_Z9FileClosej")
++if(P710_RUST_SAVE)
++  target_compile_definitions(p710_native_patrol_write_tests PRIVATE P710_RUST_SAVE)
++endif()
++add_test(NAME save.patrol_write_matrix COMMAND p710_native_patrol_write_tests)
+ 
+ add_executable(p710_native_mines_write_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_mines_write_tests.cpp")
+diff --git a/tests/native-core/native_patrol_write_tests.cpp b/tests/native-core/native_patrol_write_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_patrol_write_tests.cpp
+@@ -0,0 +1,106 @@
++#include "BufferMan.h"
++#include "GameVersion.h"
++#include "MemMan.h"
++#include "MilitiaSquads.h"
++#include "Strategic Pathing.h"
++#include "mapscreen.h"
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <new>
++
++namespace {
++static_assert(sizeof(PathSt) == 32 && MILITIA_PATROLS_MAX == 30);
++struct Failure { unsigned id, action; };
++struct Pool { PathSt nodes[30][4]; } storage;
++Pool* pool = &storage;
++unsigned cases, scenario, slot, stage, calls, target, status, mode;
++bool throwing;
++void check(bool ok) {
++    if (!ok) {
++        std::fprintf(stderr, "patrol case %u call %u slot %u stage %u\n", cases, calls, slot, stage);
++        std::abort();
++    }
++}
++void run(unsigned stop, unsigned rc, unsigned length, bool raises) {
++    ++cases;
++    calls = slot = stage = 0;
++    target = stop;
++    status = rc;
++    mode = length;
++    throwing = raises;
++    for (unsigned i = 0; i < 30; ++i) {
++        auto* p = pool->nodes[i];
++        for (unsigned j = 0; j < 4; ++j) {
++            std::memset(p+j, cases + i*7 + j*13, sizeof(PathSt));
++            p[j].pNext = j == 0 && scenario == 1 ? p+1 : nullptr;
++            p[j].pPrev = j ? p+j-1 : nullptr;
++        }
++        gMilitiaPath[i].path = scenario ? p : nullptr;
++        gMilitiaPath[i].sGroupid = i ? INT16(-32768 + i) : 7;
++    }
++    try {
++        BOOLEAN ok = SaveMilitiaMovementInformationToSaveGameFile(29);
++        check(!raises && ok == (mode == 0));
++        if (!mode) check(slot == 30);
++    } catch (Failure e) { check(raises && e.id == cases && e.action == stop); }
++    if (stop) check((raises || mode) ? calls == stop : calls >= stop);
++}
++}
++extern "C" void __wrap__Z9FileClosej(HWFILE) { check(false); }
++extern "C" BOOLEAN __wrap__Z9FileWritejPKvjPj(HWFILE f, const void* p, UINT32 n, UINT32* out) {
++    ++calls;
++    check(f == 29 && p && out && slot < 30);
++    const UINT32 sizes[] = {n, 0, n-1, n+1, 0xffffffffu};
++    *out = sizes[calls == target ? mode : 0];
++    BOOLEAN rc = calls == target ? status : 1;
++    auto* a = pool->nodes[slot];
++    auto& entry = gMilitiaPath[slot];
++    if (stage == 0) {
++        check(n == 1 && *static_cast<const UINT8*>(p) == 30);
++        stage = 1;
++    } else if (stage == 1) {
++        UINT32 count;
++        check(n == 4);
++        std::memcpy(&count, p, 4);
++        check(count == (scenario == 1 ? 2u : unsigned(scenario != 0)));
++        if (scenario >= 2) {
++            entry.path = a+2;
++            if (scenario == 2) entry.sGroupid = 91;
++        }
++        stage = scenario ? 2 : 4;
++    } else if (stage < 4) {
++        auto* expected = a + (scenario == 1 ? 0 : 2) + stage - 2;
++        check(n == sizeof(PathSt) && p == expected);
++        if (scenario >= 2 && stage == 2) {
++            a[2].pNext = a+3;
++            a[3].uiEta = 123456;
++            if (scenario == 3) entry.sGroupid = 92;
++        }
++        if (scenario >= 2 && stage == 3) check(expected->uiEta == 123456);
++        ++stage;
++    } else {
++        INT16 id;
++        check(n == 2);
++        std::memcpy(&id, p, 2);
++        check(id == entry.sGroupid);
++        ++slot;
++        stage = 1;
++    }
++    if (calls == target && throwing) throw Failure{cases, calls};
++    return rc;
++}
++int main() {
++    for (scenario = 0; scenario < 4; ++scenario) {
++        run(0, 1, 0, false);
++        if (scenario != 1) continue;
++        for (unsigned stop = 1; stop <= 121; ++stop)
++            for (unsigned rc : {0u, 1u, 2u, 255u})
++                for (unsigned length = 0; length < 5; ++length)
++                    for (bool raises : {false, true}) {
++                        run(stop, rc, length, raises);
++                        run(0, 1, 0, false);
++                    }
++    }
++    std::printf("PASS: %u patrol cases, live links and late IDs\n", cases);
++}

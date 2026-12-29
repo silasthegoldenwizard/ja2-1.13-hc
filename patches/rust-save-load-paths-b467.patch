@@ -1,0 +1,848 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -11534,6 +11534,67 @@
+ 
+ BOOLEAN LoadMercPathToSoldierStructBuffer(CHAR8** ppBuffer, UINT16 ubID)
+ {
++#ifdef P710_RUST_SAVE
++    UINT32 uiNumOfNodes = 0;
++    Ja2SavePathCount wire{};
++    PathStPtr pTemp = nullptr, pTempPath = nullptr;
++    UINT8 record[sizeof(PathSt)];
++    auto action = [&](uint8_t op, uint32_t i) -> uint32_t {
++        switch (op) {
++        case 0:
++            static_assert(sizeof(wire.bytes) == sizeof(uiNumOfNodes));
++            return LoadDataFromBuffer(wire.bytes, *ppBuffer, sizeof(UINT32), "Merc Path Num Nodes");
++        case 1:
++            uiNumOfNodes = ja2_save_soldier_path_count(wire);
++            if (memcmp(&uiNumOfNodes, wire.bytes, sizeof(wire.bytes)))
++                memcpy(&uiNumOfNodes, wire.bytes, sizeof(wire.bytes));
++            return uiNumOfNodes;
++        case 2:
++            pTemp = static_cast<PathStPtr>(MemAlloc(sizeof(PathSt)));
++            if (!pTemp) return 0;
++            memset(pTemp, 0, sizeof(PathSt));
++            return 1;
++        case 3: return LoadDataFromBuffer(record, *ppBuffer, sizeof(record), "Merc Path Node");
++        case 4: return gfBufferLoadFailed;
++        case 5: MemFree(pTemp); break;
++        case 6: {
++            // The record carries two obsolete pointers. Decode only the payload,
++            // preserve the native padding, then rebuild both links below.
++            static_assert(offsetof(PathSt, uiSectorId) == 0 && offsetof(PathSt, uiEta) == 4 &&
++                offsetof(PathSt, fSpeed) == 8 && sizeof(pTemp->fSpeed) == 1 &&
++                offsetof(PathSt, pNext) + sizeof(PathStPtr) == offsetof(PathSt, pPrev) &&
++                offsetof(PathSt, pPrev) + sizeof(PathStPtr) == sizeof(PathSt));
++            Ja2SaveWaypointBytes payload{};
++            memcpy(payload.bytes, record, sizeof(payload.bytes));
++            const auto node = ja2_save_soldier_waypoint(payload);
++            static_assert(offsetof(Ja2SaveWaypoint, sector) == 0 && offsetof(Ja2SaveWaypoint, eta) == 4 &&
++                offsetof(Ja2SaveWaypoint, speed) == 8);
++            if (!memcmp(&node, record, sizeof(payload.bytes)))
++            {
++                pTemp->uiSectorId = node.sector;
++                pTemp->uiEta = node.eta;
++                pTemp->fSpeed = node.speed;
++                memcpy(reinterpret_cast<UINT8*>(pTemp) + sizeof(payload.bytes), record + sizeof(payload.bytes),
++                    offsetof(PathSt, pNext) - sizeof(payload.bytes));
++            }
++            else
++                memcpy(pTemp, record, offsetof(PathSt, pNext));
++            if (i) pTempPath->pNext = pTemp;
++            pTemp->pPrev = pTempPath;
++            pTemp->pNext = nullptr;
++            pTempPath = pTemp;
++            break;
++        }
++        case 7: ClearStrategicPathList(MoveToBeginningOfPathList(pTempPath), -1); break;
++        case 8:
++            Menptr[ubID].pMercPath = MoveToBeginningOfPathList(pTempPath);
++            if (Menptr[ubID].pMercPath) Menptr[ubID].pMercPath->pPrev = nullptr;
++            break;
++        }
++        return 0;
++    };
++    return save_block::Run(action, ja2_save_merc_path_read);
++#else
+ 	UINT32	uiNumOfNodes = 0;
+ 	PathStPtr	pTempPath = NULL;
+ 	PathStPtr	pTemp = NULL;
+@@ -11541,18 +11602,8 @@
+ 	UINT32	cnt;
+ 
+ 	//Load the number of the nodes
+-#ifdef P710_RUST_SAVE
+-	Ja2SavePathCount wire{};
+-	static_assert(sizeof(wire.bytes) == sizeof(uiNumOfNodes));
+-	if ( !LoadDataFromBuffer(wire.bytes, *ppBuffer, sizeof(UINT32), "Merc Path Num Nodes") )
+-		return(FALSE);
+-	uiNumOfNodes = ja2_save_soldier_path_count(wire);
+-	if (memcmp(&uiNumOfNodes, wire.bytes, sizeof(wire.bytes)))
+-		memcpy(&uiNumOfNodes, wire.bytes, sizeof(wire.bytes));
+-#else
+ 	if ( !LoadDataFromBuffer(&uiNumOfNodes, *ppBuffer, sizeof(UINT32), "Merc Path Num Nodes") )
+ 		return(FALSE);
+-#endif
+ 
+ 	//load all the nodes
+ 	for ( cnt = 0; cnt < uiNumOfNodes; ++cnt )
+@@ -11569,12 +11620,7 @@
+ 		memset(pTemp, 0, sizeof(PathSt));
+ 
+ 		//Load the node
+-#ifdef P710_RUST_SAVE
+-		UINT8 record[sizeof(PathSt)];
+-		LoadDataFromBuffer(record, *ppBuffer, sizeof(PathSt), "Merc Path Node");
+-#else
+ 		LoadDataFromBuffer(pTemp, *ppBuffer, sizeof(PathSt), "Merc Path Node");
+-#endif
+ 		if ( gfBufferLoadFailed )
+ 		{
+ 				//could not load node
+@@ -11585,29 +11631,6 @@
+ 				ClearStrategicPathList(pTempPath, -1);
+ 				return(FALSE);
+ 		}
+-#ifdef P710_RUST_SAVE
+-		// The record carries two obsolete pointers. Decode only the payload,
+-		// preserve the native padding, then rebuild both links below.
+-		static_assert(offsetof(PathSt, uiSectorId) == 0 && offsetof(PathSt, uiEta) == 4 &&
+-			offsetof(PathSt, fSpeed) == 8 && sizeof(pTemp->fSpeed) == 1 &&
+-			offsetof(PathSt, pNext) + sizeof(PathStPtr) == offsetof(PathSt, pPrev) &&
+-			offsetof(PathSt, pPrev) + sizeof(PathStPtr) == sizeof(PathSt));
+-		Ja2SaveWaypointBytes payload{};
+-		memcpy(payload.bytes, record, sizeof(payload.bytes));
+-		const auto node = ja2_save_soldier_waypoint(payload);
+-		static_assert(offsetof(Ja2SaveWaypoint, sector) == 0 && offsetof(Ja2SaveWaypoint, eta) == 4 &&
+-			offsetof(Ja2SaveWaypoint, speed) == 8);
+-		if (!memcmp(&node, record, sizeof(payload.bytes)))
+-		{
+-			pTemp->uiSectorId = node.sector;
+-			pTemp->uiEta = node.eta;
+-			pTemp->fSpeed = node.speed;
+-			memcpy(reinterpret_cast<UINT8*>(pTemp) + sizeof(payload.bytes), record + sizeof(payload.bytes),
+-				offsetof(PathSt, pNext) - sizeof(payload.bytes));
+-		}
+-		else
+-			memcpy(pTemp, record, offsetof(PathSt, pNext));
+-#endif
+ 
+ 		//Put the node into the list 
+ 		if ( cnt == 0 )
+@@ -11634,6 +11657,7 @@
+ 		Menptr[ubID].pMercPath->pPrev = NULL;
+ 
+ 	return(TRUE);
++#endif
+ }
+ 
+ #ifdef JA2BETAVERSION
+diff --git a/Strategic/MilitiaSquads.cpp b/Strategic/MilitiaSquads.cpp
+--- a/Strategic/MilitiaSquads.cpp
++++ b/Strategic/MilitiaSquads.cpp
+@@ -28,6 +28,7 @@
+ #ifdef P710_RUST_SAVE
+ #include "GameVersion.h"
+ #include "ja2_save.h"
++#include "SaveBlockRead.h"
+ #include "ObjectWriteHost.h"
+ #endif
+ 
+@@ -1703,6 +1704,75 @@
+ 
+ BOOLEAN LoadMilitiaMovementInformationFromSavedGame(CHAR8** ppBuffer, UINT32 uiSavedGameVersion)
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(MILITIA_PATROLS_MAX == 30);
++    MILITIA_PATH staged[MILITIA_PATROLS_MAX];
++    for (auto& entry : staged) {
++        entry.path = nullptr;
++        entry.sGroupid = -1;
++    }
++    CHAR8* cursor = nullptr;
++    Ja2PatrolCount count;
++    Ja2PatrolGroup group{};
++    PathSt saved;
++    PathStPtr head = nullptr, tail = nullptr;
++    auto action = [&](uint8_t op, uint32_t i) -> uint32_t {
++        switch (op) {
++        case 0: return ja2_save_patrol_slots(uiSavedGameVersion);
++        case 1: DeleteAllMilitiaPaths(); break;
++        case 2: return ppBuffer && (cursor = *ppBuffer) != nullptr;
++        case 3: {
++            UINT8 slots = 0;
++            if (!LoadDataFromBuffer(&slots, cursor, sizeof(slots), "MilitiaMovementInfo numpaths")) return 0;
++            return slots;
++        }
++        case 4: return LoadDataFromBuffer(count.bytes, cursor, sizeof(count.bytes), "MilitiaMovementInfo node amount");
++        case 5: return ja2_save_patrol_count(count);
++        case 6: return LoadBufferContainsElements(cursor, i, sizeof(PathSt), sizeof(INT16), "MilitiaMovementInfo path nodes");
++        case 7:
++            memset(&saved, 0, sizeof(saved));
++            return LoadDataFromBuffer(&saved, cursor, sizeof(saved), "MilitiaMovementInfo nodes");
++        case 8: return ja2_save_patrol_node(saved.uiSectorId, saved.fSpeed);
++        case 9: {
++            auto node = static_cast<PathStPtr>(MemAlloc(sizeof(PathSt)));
++            if (!node) return 0;
++            *node = saved;
++            node->pPrev = tail;
++            node->pNext = nullptr;
++            if (tail) tail->pNext = node;
++            else head = node;
++            tail = node;
++            return 1;
++        }
++        case 10: {
++            Ja2PatrolId encoded;
++            if (!LoadDataFromBuffer(encoded.bytes, cursor, sizeof(encoded.bytes), "MilitiaMovementInfo groupid")) return 0;
++            group = ja2_save_patrol_group(encoded);
++            return group.valid;
++        }
++        case 11:
++            staged[i].path = head;
++            staged[i].sGroupid = group.id;
++            head = tail = nullptr;
++            break;
++        case 12: if (head) ClearStrategicPathList(head, -1); break;
++        case 13:
++            for (auto& entry : staged) {
++                if (entry.path) entry.path = ClearStrategicPathList(entry.path, -1);
++                entry.sGroupid = -1;
++            }
++            break;
++        case 14:
++            gMilitiaPath[i] = staged[i];
++            staged[i].path = nullptr;
++            staged[i].sGroupid = -1;
++            break;
++        case 15: *ppBuffer = cursor; break;
++        }
++        return 0;
++    };
++    return save_block::Run(action, ja2_save_militia_paths_read);
++#else
+ 	UINT8 numpaths = 0;
+ 	MILITIA_PATH loadedPaths[MILITIA_PATROLS_MAX];
+ 
+@@ -1725,12 +1795,7 @@
+ 	};
+ 
+ 	// if this is an older savegame, nothing to read
+-#ifdef P710_RUST_SAVE
+-	const UINT8 slots = ja2_save_patrol_slots(uiSavedGameVersion);
+-	if (!slots)
+-#else
+ 	if ( uiSavedGameVersion < MILITIA_PATH_PLOTTING )
+-#endif
+ 	{
+ 		DeleteAllMilitiaPaths();
+ 		return TRUE;
+@@ -1752,21 +1817,9 @@
+ 		INT16 groupid = 0;
+ 
+ 		//Load the number of the nodes
+-#ifdef P710_RUST_SAVE
+-		Ja2PatrolCount count;
+-		if (!LoadDataFromBuffer(count.bytes, cursor, sizeof(count.bytes), "MilitiaMovementInfo node amount"))
+-		{
+-			clearLoadedPaths();
+-			return FALSE;
+-		}
+-		uiNumOfNodes = ja2_save_patrol_count(count);
+-		if (!LoadBufferContainsElements(cursor, uiNumOfNodes, sizeof(PathSt), sizeof(INT16),
+-		                                "MilitiaMovementInfo path nodes"))
+-#else
+ 		if ( !LoadDataFromBuffer(&uiNumOfNodes, cursor, sizeof(UINT32), "MilitiaMovementInfo node amount") ||
+ 			!LoadBufferContainsElements(cursor, uiNumOfNodes, sizeof(PathSt), sizeof(INT16),
+ 				"MilitiaMovementInfo path nodes") )
+-#endif
+ 		{
+ 			clearLoadedPaths();
+ 			return FALSE;
+@@ -1778,12 +1831,8 @@
+ 			PathSt savedNode;
+ 			memset(&savedNode, 0, sizeof(savedNode));
+ 			if ( !LoadDataFromBuffer(&savedNode, cursor, sizeof(PathSt), "MilitiaMovementInfo nodes") ||
+-#ifdef P710_RUST_SAVE
+-				!ja2_save_patrol_node(savedNode.uiSectorId, savedNode.fSpeed))
+-#else
+ 				savedNode.uiSectorId >= MAP_WORLD_X * MAP_WORLD_Y ||
+ 				savedNode.fSpeed > NORMAL_MVT )
+-#endif
+ 			{
+ 				if ( pHead )
+ 					ClearStrategicPathList(pHead, -1);
+@@ -1814,16 +1863,8 @@
+ 			pTail = pNode;
+ 		}
+ 
+-#ifdef P710_RUST_SAVE
+-		Ja2PatrolId encoded;
+-		const bool read = LoadDataFromBuffer(encoded.bytes, cursor, sizeof(encoded.bytes), "MilitiaMovementInfo groupid");
+-		const auto group = read ? ja2_save_patrol_group(encoded) : Ja2PatrolGroup{};
+-		groupid = group.id;
+-		if (!group.valid)
+-#else
+ 		if ( !LoadDataFromBuffer(&groupid, cursor, sizeof(INT16), "MilitiaMovementInfo groupid") ||
+ 			groupid < -1 || groupid > 255 )
+-#endif
+ 		{
+ 			if ( pHead )
+ 				ClearStrategicPathList(pHead, -1);
+@@ -1847,6 +1888,7 @@
+ 	*ppBuffer = cursor;
+ 
+ 	return(TRUE);
++#endif
+ }
+ 
+ // delete a militia group and transfer its militia to the sector they are in
+diff --git a/Tactical/Vehicles.cpp b/Tactical/Vehicles.cpp
+--- a/Tactical/Vehicles.cpp
++++ b/Tactical/Vehicles.cpp
+@@ -2424,6 +2424,90 @@
+ 
+ BOOLEAN LoadVehicleInformationFromSavedGame(CHAR8** ppBuffer, UINT32 uiSavedGameVersion)
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(MAX_VEHICLES == 10 && MAXPASSENGERS == 10);
++    CHAR8* cursor = nullptr;
++    UINT8 count = 0;
++    VEHICLETYPE *list = nullptr, *vehicle = nullptr;
++    PathSt *tail = nullptr, *node = nullptr;
++    Ja2VehicleSeats seats{};
++    UINT32 nodes = 0;
++    auto action = [&](uint8_t op, uint32_t i) -> uint32_t {
++        switch (op) {
++        case 0: return ppBuffer && (cursor = *ppBuffer) != nullptr;
++        case 1: return LoadDataFromBuffer(&count, cursor, sizeof(count), "VehicleInformation");
++        case 2: return ja2_save_vehicle_count(count) ? count : UINT32_MAX;
++        case 3:
++            list = static_cast<VEHICLETYPE*>(MemAlloc(sizeof(VEHICLETYPE) * i));
++            if (!list) return 0;
++            memset(list, 0, sizeof(VEHICLETYPE) * i);
++            return 1;
++        case 4: return gfBufferLoadFailed;
++        case 5: {
++            BOOLEAN valid = FALSE;
++            if (!LoadDataFromBuffer(&valid, cursor, sizeof(valid), "Valid vehicle spot")) return 2;
++            return ja2_save_vehicle_slot(valid);
++        }
++        case 6:
++            vehicle = &list[i];
++            if (!LoadDataFromBuffer(vehicle, cursor, sizeof(*vehicle), "VEHICLETYPE")) return 0;
++            vehicle->fValid = TRUE;
++            vehicle->pMercPath = tail = nullptr;
++            return 1;
++        case 7: {
++            Ja2VehicleSaved saved{};
++            UINT16 high = 0;
++            for (unsigned j = 0; j < MAXPASSENGERS; ++j) {
++                const auto code = reinterpret_cast<std::uintptr_t>(vehicle->pPassengers[j]);
++                saved.codes[j] = static_cast<UINT8>(code);
++                if (code > 255) high |= 1u << j;
++            }
++            seats = ja2_save_vehicle_decode(saved, high, uiSavedGameVersion);
++            return seats.occupied;
++        }
++        case 8: vehicle->pPassengers[i] = FindSoldierByProfileID(seats.profiles[i], FALSE); break;
++        case 9: vehicle->pPassengers[i] = nullptr; break;
++        case 10:
++            nodes = 0;
++            return LoadDataFromBuffer(&nodes, cursor, sizeof(nodes), "VehicleInformation node count");
++        case 11: return nodes;
++        case 12: return LoadBufferContainsElements(cursor, i, sizeof(PathSt), 0, "VehicleInformation path nodes");
++        case 13:
++            node = static_cast<PathSt*>(MemAlloc(sizeof(PathSt)));
++            if (!node) return 0;
++            memset(node, 0, sizeof(PathSt));
++            return 1;
++        case 14: return LoadDataFromBuffer(node, cursor, sizeof(PathSt), "VehicleInformation node");
++        case 15: MemFree(node); break;
++        case 16:
++            if (!vehicle->pMercPath) vehicle->pMercPath = node;
++            if (tail) tail->pNext = node;
++            node->pPrev = tail;
++            node->pNext = nullptr;
++            tail = node;
++            break;
++        case 17:
++            if (list[i].ubVehicleType != list[i].ubProfileID) list[i].ubVehicleType = list[i].ubProfileID;
++            break;
++        case 18:
++            if (list) {
++                for (unsigned j = 0; j < count; ++j)
++                    if (list[j].pMercPath) list[j].pMercPath = ClearStrategicPathList(list[j].pMercPath, 0);
++                MemFree(list);
++            }
++            break;
++        case 19:
++            ClearOutVehicleList();
++            pVehicleList = list;
++            ubNumberOfVehicles = count;
++            list = nullptr;
++            *ppBuffer = cursor;
++            break;
++        }
++        return 0;
++    };
++    return save_block::Run(action, ja2_save_vehicles_read);
++#else
+ 	UINT32 uiTotalNodeCount = 0;
+ 	UINT8 cnt;
+ 	UINT32 uiNodeCount = 0;
+@@ -2459,13 +2543,8 @@
+ 	CHAR8* cursor = *ppBuffer;
+ 
+ 	//Load the number of elements
+-#ifdef P710_RUST_SAVE
+-	if (!LoadDataFromBuffer(&ubLoadedVehicleCount, cursor, sizeof(UINT8), "VehicleInformation") ||
+-		!ja2_save_vehicle_count(ubLoadedVehicleCount))
+-#else
+ 	if (!LoadDataFromBuffer(&ubLoadedVehicleCount, cursor, sizeof(UINT8), "VehicleInformation") ||
+ 		ubLoadedVehicleCount > MAX_VEHICLES)
+-#endif
+ 	{
+ 		return failLoad();
+ 	}
+@@ -2489,18 +2568,11 @@
+ 
+ 
+ 			BOOLEAN fValid = FALSE;
+-#ifdef P710_RUST_SAVE
+-			if (!LoadDataFromBuffer(&fValid, cursor, sizeof(BOOLEAN), "Valid vehicle spot")) return failLoad();
+-			const auto slot = ja2_save_vehicle_slot(fValid);
+-			if (slot > 1) return failLoad();
+-			if (slot)
+-#else
+ 			if (!LoadDataFromBuffer(&fValid, cursor, sizeof(BOOLEAN), "Valid vehicle spot") ||
+ 				(fValid != FALSE && fValid != TRUE))
+ 				return failLoad();
+ 
+ 			if ( fValid )
+-#endif
+ 			{
+ 				//load the vehicle info
+ 				if (!LoadDataFromBuffer(&pLoadedVehicles[cnt], cursor, sizeof(VEHICLETYPE), "VEHICLETYPE"))
+@@ -2515,21 +2587,6 @@
+ 				//
+ 
+ 				//loop through all the passengers
+-#ifdef P710_RUST_SAVE
+-				auto& passengers = pLoadedVehicles[cnt].pPassengers;
+-				Ja2VehicleSaved saved{};
+-				UINT16 high = 0;
+-				for (ubPassengerCnt = 0; ubPassengerCnt < MAXPASSENGERS; ++ubPassengerCnt)
+-				{
+-					const auto code = reinterpret_cast<std::uintptr_t>(passengers[ubPassengerCnt]);
+-					saved.codes[ubPassengerCnt] = static_cast<UINT8>(code);
+-					if (code > 255) high |= 1u << ubPassengerCnt;
+-				}
+-				const auto seats = ja2_save_vehicle_decode(saved, high, uiSavedGameVersion);
+-				for (ubPassengerCnt = 0; ubPassengerCnt < MAXPASSENGERS; ++ubPassengerCnt)
+-					passengers[ubPassengerCnt] = (seats.occupied & (1u << ubPassengerCnt))
+-						? FindSoldierByProfileID(seats.profiles[ubPassengerCnt], FALSE) : nullptr;
+-#else
+ 				for ( ubPassengerCnt = 0; ubPassengerCnt < 10; ubPassengerCnt++ )
+ 				{
+ 					if ( uiSavedGameVersion < 86 )
+@@ -2542,7 +2599,6 @@
+ 							pLoadedVehicles[cnt].pPassengers[ubPassengerCnt] = FindSoldierByProfileID((UINT8)(pLoadedVehicles[cnt].pPassengers[ubPassengerCnt]), FALSE);
+ #else
+ 							pLoadedVehicles[cnt].pPassengers[ubPassengerCnt] = FindSoldierByProfileID(static_cast<UINT8>(reinterpret_cast<std::uintptr_t>(pLoadedVehicles[cnt].pPassengers[ubPassengerCnt])), FALSE);
+-#endif
+ 						}
+ 					}
+ 					else
+@@ -2647,6 +2703,7 @@
+ 	ubLoadedVehicleCount = 0;
+ 	*ppBuffer = cursor;
+ 	return(TRUE);
++#endif
+ }
+ 
+ void SetVehicleSectorValues( INT32 iVehId, UINT8 ubSectorX, UINT8 ubSectorY )
+@@ -2794,18 +2851,45 @@
+ 
+ BOOLEAN LoadVehicleMovementInfoFromSavedGame(CHAR8** ppBuffer)
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(MAX_VEHICLES == 10);
++    CHAR8* cursor = nullptr;
++    std::vector<INT8> loaded;
++    GROUP* created[MAX_VEHICLES] = {};
++    auto action = [&](uint8_t op, uint32_t i) -> uint32_t {
++        switch (op) {
++        case 0: return ppBuffer && (cursor = *ppBuffer) != nullptr;
++        case 1: loaded.resize(MAX_VEHICLES, 0); return 1;
++        case 2: {
++            const auto plan = ja2_save_vehicle_groups(1);
++            return plan.stored | (uint32_t(plan.create) << 8);
++        }
++        case 3: return LoadDataFromBuffer(&loaded[i], cursor, sizeof(INT8), "VehicleMovementInfo");
++        case 4: return CanAddStrategicMovementGroups(i);
++        case 5: {
++            const UINT8 id = CreateNewVehicleGroupDepartingFromSector(1, 1, i);
++            created[i] = GetGroup(id);
++            if (!created[i]) return 0;
++            loaded[i] = static_cast<INT8>(id);
++            return 1;
++        }
++        case 6: RemovePGroup(created[i]); break;
++        case 7: created[i]->fPersistant = TRUE; break;
++        case 8:
++            gubVehicleMovementGroups.swap(loaded);
++            *ppBuffer = cursor;
++            break;
++        }
++        return 0;
++    };
++    return save_block::Run(action, ja2_save_legacy_vehicle_groups_read);
++#else
+ 	if ( ppBuffer == NULL || *ppBuffer == NULL )
+ 		return FALSE;
+ 
+ 	CHAR8* pCursor = *ppBuffer;
+ 	std::vector<INT8> loadedGroups(MAX_VEHICLES, 0);
+-#ifdef P710_RUST_SAVE
+-	const auto plan = ja2_save_vehicle_groups(1);
+-	if (plan.stored + plan.create != MAX_VEHICLES) return FALSE;
+-	for (int cnt = 0; cnt < plan.stored; ++cnt)
+-#else
+ 	for ( int cnt = 0; cnt < 5; ++cnt )
+-#endif
+ 	{
+ 		if (!LoadDataFromBuffer(&loadedGroups[cnt], pCursor, sizeof(INT8), "VehicleMovementInfo"))
+ 			return FALSE;
+@@ -2814,11 +2898,7 @@
+ 
+ 
+ 
+-#ifdef P710_RUST_SAVE
+-	const UINT16 groupsToCreate = plan.create;
+-#else
+ 	const UINT16 groupsToCreate = MAX_VEHICLES - 5;
+-#endif
+ 
+ 
+ 	if ( !CanAddStrategicMovementGroups(groupsToCreate) )
+@@ -2826,17 +2906,9 @@
+ 
+ 
+ 
+-#ifdef P710_RUST_SAVE
+-	GROUP* createdGroups[MAX_VEHICLES] = {};
+-#else
+ 	GROUP* createdGroups[MAX_VEHICLES - 5] = {};
+-#endif
+ 	UINT16 createdGroupCount = 0;
+-#ifdef P710_RUST_SAVE
+-	for (int cnt = plan.stored; cnt < MAX_VEHICLES; ++cnt)
+-#else
+ 	for ( int cnt = 5; cnt < MAX_VEHICLES; ++cnt )
+-#endif
+ 	{
+ 		const UINT8 groupID = CreateNewVehicleGroupDepartingFromSector(1, 1, cnt);
+ 		GROUP* const pGroup = GetGroup(groupID);
+@@ -2855,6 +2927,7 @@
+ 	gubVehicleMovementGroups.swap(loadedGroups);
+ 	*ppBuffer = pCursor;
+ 	return TRUE;
++#endif
+ }
+ 
+ BOOLEAN NewSaveVehicleMovementInfoToSavedGameFile( HWFILE hFile )
+@@ -2892,6 +2965,30 @@
+ 
+ bool PendingVehicleGroups::read(CHAR8** ppBuffer)
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(MAX_VEHICLES == 10);
++    CHAR8* cursor = nullptr;
++    auto action = [&](uint8_t op, uint32_t i) -> uint32_t {
++        switch (op) {
++        case 0: return ppBuffer && (cursor = *ppBuffer) != nullptr;
++        case 1:
++            try { groups.resize(MAX_VEHICLES); }
++            catch (const std::bad_alloc&) {
++                gfBufferLoadFailed = TRUE;
++                return 0;
++            }
++            return 1;
++        case 2: {
++            const auto plan = ja2_save_vehicle_groups(0);
++            return plan.stored | (uint32_t(plan.create) << 8);
++        }
++        case 3: return LoadDataFromBuffer(&groups[i], cursor, sizeof(INT8), "NewVehicleMovementInfo");
++        case 4: *ppBuffer = cursor; break;
++        }
++        return 0;
++    };
++    return save_block::Run(action, ja2_save_pending_vehicle_groups_read);
++#else
+ 	if ( ppBuffer == NULL || *ppBuffer == NULL )
+ 		return FALSE;
+ 
+@@ -2905,13 +3002,7 @@
+ 		gfBufferLoadFailed = TRUE;
+ 		return false;
+ 	}
+-#ifdef P710_RUST_SAVE
+-	const auto plan = ja2_save_vehicle_groups(0);
+-	if (plan.stored + plan.create != MAX_VEHICLES || plan.create) return FALSE;
+-	for (int cnt = 0; cnt < plan.stored; ++cnt)
+-#else
+ 	for ( int cnt = 0; cnt < MAX_VEHICLES; ++cnt )
+-#endif
+ 	{
+ 		if (!LoadDataFromBuffer(&groups[cnt], pCursor, sizeof(INT8), "NewVehicleMovementInfo"))
+ 			return FALSE;
+@@ -2919,6 +3010,7 @@
+ 
+ 	*ppBuffer = pCursor;
+ 	return TRUE;
++#endif
+ }
+ 
+ void PendingVehicleGroups::publish()
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1775,6 +1775,7 @@
+ add_test(NAME save.input_clock_entry COMMAND p710_native_save_input_tests --clock-entry)
+ add_test(NAME save.merc_writers COMMAND p710_native_save_input_tests --merc-writers)
+ target_link_options(p710_native_save_input_tests PRIVATE "LINKER:--wrap=_Z14InitVIPSectorsv")
++add_test(NAME save.load_paths COMMAND p710_native_save_input_tests --load-paths)
+ add_test(NAME save.load_groups COMMAND p710_native_save_input_tests --load-groups)
+ add_test(NAME save.load_strategic COMMAND p710_native_save_input_tests --load-strategic)
+ add_test(NAME save.load_combat COMMAND p710_native_save_input_tests --load-combat)
+diff --git a/tests/native-core/native_save_input_tests.cpp b/tests/native-core/native_save_input_tests.cpp
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -162,6 +162,199 @@
+     return 0;
+ }
+ } // namespace groups_test
++#include "Vehicles.h"
++#include "Strategic Pathing.h"
++#include "MilitiaSquads.h"
++#include "mapscreen.h"
++#include "PendingDelivery.h"
++BOOLEAN LoadMercPathToSoldierStructBuffer(CHAR8**, UINT16);
++namespace paths_test {
++using groups_test::Bytes;
++using groups_test::append;
++using groups_test::check;
++using groups_test::cases;
++static PendingVehicleGroups pending;
++static int failAllocation, allocations, frees;
++static int run(int kind, Bytes& data, size_t size, int version = 187,
++               int stop = 0, int fault = 0) {
++    ++cases;
++    gpLoadBufferStart = data.data();
++    giLoadBufferSize = int(size);
++    gfBufferLoadFailed = FALSE;
++    auto* p = gpLoadBufferStart;
++    groups_test::active = true;
++    groups_test::limit = stop;
++    groups_test::fault = fault;
++    groups_test::step = 0;
++    int rc;
++    try {
++        switch (kind) {
++        case 0: rc = LoadMercPathToSoldierStructBuffer(&p, 256); break;
++        case 1: rc = LoadVehicleInformationFromSavedGame(&p, version); break;
++        case 2: rc = LoadMilitiaMovementInformationFromSavedGame(&p, version); break;
++        case 3: rc = LoadVehicleMovementInfoFromSavedGame(&p); break;
++        default: rc = pending.read(&p); break;
++        }
++    } catch (const std::bad_alloc&) { rc = 2; }
++      catch (int value) { check(value == 457); rc = 3; }
++    groups_test::active = false;
++    size_t consumed = rc == 1 ? size : 0;
++    if (!kind && !rc && size >= 4 && !stop) consumed = 4 + (size - 4) / sizeof(PathSt) * sizeof(PathSt);
++    if (!kind && failAllocation) consumed = 4 + (failAllocation - 1) * sizeof(PathSt);
++    check(p == data.data() + consumed);
++    gpLoadBufferStart = nullptr;
++    giLoadBufferSize = 0;
++    return rc;
++}
++static void nodes(Bytes& data, bool militia) {
++    append(data, UINT32(2));
++    for (unsigned j = 0; j < 2; ++j) {
++        PathSt node;
++        memset(&node, 0x71 + j, sizeof(node));
++        node.uiSectorId = militia ? 323 - j : UINT32_MAX - j;
++        node.uiEta = 0x80000000u + j;
++        node.fSpeed = militia ? j : 254 + j;
++        append(data, node);
++    }
++}
++static void verify(PathSt* head, const char* saved) {
++    check(head && !head->pPrev && head->pNext && head->pNext->pPrev == head && !head->pNext->pNext);
++    static_assert(offsetof(PathSt, pNext) == 16);
++    check(!memcmp(head, saved, 16) && !memcmp(head->pNext, saved + sizeof(PathSt), 16));
++}
++static int test() {
++    MercPtrs[0] = &Menptr[0];
++    MercPtrs[1] = &Menptr[1];
++    Menptr[0].bActive = Menptr[1].bActive = TRUE;
++    Menptr[0].ubProfile = 0;
++    Menptr[1].ubProfile = NO_PROFILE;
++    Bytes merc, vehicle, militia, legacy, current;
++    nodes(merc, false);
++    append(vehicle, UINT8(10));
++    vehicle.resize(10);
++    append(vehicle, UINT8(1));
++    VEHICLETYPE v{};
++    v.ubProfileID = 77;
++    v.ubVehicleType = 3;
++    v.pPassengers[0] = reinterpret_cast<SOLDIERTYPE*>(NO_PROFILE);
++    v.pPassengers[9] = reinterpret_cast<SOLDIERTYPE*>(0x100u);
++    append(vehicle, v);
++    nodes(vehicle, false);
++    append(militia, UINT8(30));
++    for (int j = 0; j < 30; ++j) {
++        if (j == 0 || j == 29) nodes(militia, true);
++        else append(militia, UINT32(0));
++        append(militia, INT16(j ? 255 : -1));
++    }
++    for (int j = 0; j < 10; ++j) append(current, INT8(j - 5));
++    legacy.assign(current.begin(), current.begin() + 5);
++    gubVehicleMovementGroups.assign(10, 73);
++    auto success = [&](int kind, Bytes& data, int version = 187) {
++        check(run(kind, data, data.size(), version) == 1 && !gfBufferLoadFailed);
++        if (kind == 0) {
++            verify(Menptr[256].pMercPath, data.data() + 4);
++            Menptr[256].pMercPath = ClearStrategicPathList(Menptr[256].pMercPath, -1);
++        } else if (kind == 1) {
++            check(ubNumberOfVehicles == 10 && !pVehicleList[0].fValid && pVehicleList[9].fValid);
++            check(pVehicleList[9].ubVehicleType == 77);
++            auto& seats = pVehicleList[9].pPassengers;
++            check(seats[0] == (version < 86 ? &Menptr[1] : nullptr));
++            check(seats[1] == (version < 86 ? nullptr : &Menptr[0]));
++            check(seats[9] == &Menptr[0]);
++            verify(pVehicleList[9].pMercPath, data.data() + 15 + sizeof(v));
++        } else if (kind == 2) {
++            verify(gMilitiaPath[0].path, data.data() + 5);
++            verify(gMilitiaPath[29].path, data.data() + data.size() - 66);
++            check(gMilitiaPath[0].sGroupid == -1 && gMilitiaPath[29].sGroupid == 255);
++        } else {
++            if (kind == 4) {
++                check(gubVehicleMovementGroups[0] == 73);
++                pending.publish();
++            }
++            for (size_t j = 0; j < data.size(); ++j) check(gubVehicleMovementGroups[j] == data[j]);
++            if (kind == 3) {
++                for (int j = 5; j < 10; ++j) {
++                    GROUP* group = GetGroup(gubVehicleMovementGroups[j]);
++                    check(group && group->fPersistant && group->fVehicle);
++                    group->fPersistant = FALSE;
++                    RemovePGroup(group);
++                }
++            }
++            gubVehicleMovementGroups.assign(10, 73);
++        }
++    };
++    int kind = 0;
++    for (auto* data : {&merc, &vehicle, &militia, &legacy, &current}) {
++        success(kind, *data);
++        const int owners[] = {2, 3, 4, 0, 0};
++        for (int nth = 1; nth <= owners[kind]; ++nth) {
++            allocations = frees = 0;
++            failAllocation = nth;
++            check(!run(kind, *data, data->size()) && !gfBufferLoadFailed);
++            check(allocations == nth && frees == nth - 1);
++            failAllocation = 0;
++            success(kind, *data);
++        }
++        for (size_t cut = 0; cut < data->size(); ++cut) {
++            auto* old = pVehicleList;
++            auto* path = gMilitiaPath[29].path;
++            check(!run(kind, *data, cut) && gfBufferLoadFailed);
++            check(old == pVehicleList && path == gMilitiaPath[29].path && !Menptr[256].pMercPath);
++            check(gubVehicleMovementGroups[0] == 73);
++            success(kind, *data);
++        }
++        for (int fault : {1, 2, 3, 4}) {
++            check(run(kind, *data, data->size(), 187, 1, fault) == (fault == 2 || fault == 3 ? fault : 0));
++            check(bool(gfBufferLoadFailed) == (fault == 4));
++            success(kind, *data);
++        }
++        ++kind;
++    }
++    for (auto count : {UINT32(65536), UINT32_MAX}) {
++        Bytes bad = merc;
++        memcpy(bad.data(), &count, 4);
++        check(!run(0, bad, bad.size()) && gfBufferLoadFailed);
++        success(0, merc);
++        bad = vehicle;
++        memcpy(bad.data() + 11 + sizeof(v), &count, 4);
++        check(!run(1, bad, bad.size()) && gfBufferLoadFailed);
++        success(1, vehicle);
++        bad = militia;
++        memcpy(bad.data() + 1, &count, 4);
++        check(!run(2, bad, bad.size()) && gfBufferLoadFailed);
++        success(2, militia);
++    }
++    for (int offset : {0, 10}) {
++        Bytes bad = vehicle;
++        bad[offset] = offset ? 2 : 11;
++        check(!run(1, bad, bad.size()) && !gfBufferLoadFailed);
++        success(1, vehicle, offset ? 85 : 86);
++    }
++    for (int offset : {-1, 0, 5, 13, int(militia.size()) - 2}) {
++        Bytes bad = militia;
++        if (offset < 0) bad[0] = 29;
++        else bad[offset] = offset == 0 ? 31 : -2;
++        if (offset > 13) bad.back() = -1;
++        check(!run(2, bad, bad.size()) && !gfBufferLoadFailed);
++        success(2, militia, 162);
++    }
++    check(LoadMilitiaMovementInformationFromSavedGame(nullptr, 161) && !gMilitiaPath[0].path);
++    check(!LoadMilitiaMovementInformationFromSavedGame(nullptr, 162));
++    check(!LoadVehicleInformationFromSavedGame(nullptr, 187));
++    check(!LoadVehicleMovementInfoFromSavedGame(nullptr) && !pending.read(nullptr));
++    memset(uniqueIDMask, 0xff, sizeof(uniqueIDMask));
++    uniqueIDMask[0] &= ~UINT32(30);
++    check(!run(3, legacy, 5) && !gfBufferLoadFailed && gubVehicleMovementGroups[0] == 73);
++    uniqueIDMask[0] &= ~UINT32(32);
++    success(3, legacy);
++    memset(uniqueIDMask, 0, sizeof(uniqueIDMask));
++    Bytes empty(4);
++    check(run(0, empty, 4) && !Menptr[256].pMercPath);
++    check(run(1, empty, 1) && !ubNumberOfVehicles && !pVehicleList);
++    std::printf("PASS: %d path reads, failures and retries\n", cases);
++    return 0;
++}
++} // namespace paths_test
+ 
+ namespace strategic_test {
+ static bool active;
+@@ -2547,6 +2740,8 @@
+     } catch (...) { mark(SizeError); throw; }
+ }
+ extern "C" void* __wrap_malloc(std::size_t bytes) noexcept {
++    if (paths_test::failAllocation && ++paths_test::allocations == paths_test::failAllocation)
++        return nullptr;
+     if (!p.active || p.depth || !p.armed) return __real_malloc(bytes);
+     p.armed = false;
+     p.allocationSeen = true;
+@@ -2561,6 +2756,7 @@
+     return p.buffer;
+ }
+ extern "C" void __wrap_free(void* address) noexcept {
++    if (paths_test::failAllocation && address) ++paths_test::frees;
+     if (p.active && address && address == p.buffer) {
+         ++p.frees;
+         mark(Release);
+@@ -5017,6 +5213,7 @@
+ void chainCallerStart(unsigned fault, bool current);
+ unsigned chainCallerCount();
+ int main(int argc, char** argv) {
++    if (argc == 2 && !std::strcmp(argv[1], "--load-paths")) return paths_test::test();
+     if (argc == 2 && !std::strcmp(argv[1], "--load-groups")) return groups_test::test();
+     if (argc == 2 && !std::strcmp(argv[1], "--load-strategic")) return strategic_test::test();
+     if (argc == 2 && !std::strcmp(argv[1], "--load-combat")) return combat_test::test();

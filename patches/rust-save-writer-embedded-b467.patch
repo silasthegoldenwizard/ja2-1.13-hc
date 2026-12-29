@@ -1,0 +1,240 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -10285,6 +10285,56 @@
+ BOOLEAN SaveFilesToSavedGame(STR pSrcFileName, HWFILE hFile)
+ {
+ 	using Event = EmbeddedEvent;
++#ifdef P710_RUST_SAVE
++    HWFILE source{};
++    std::optional<SaveInputGuard> owner;
++    UINT32 size = 0, written = 0;
++    CHAR8* data = nullptr;
++    auto action = [&](uint8_t op, uint32_t, bool) -> uint32_t {
++        switch (op) {
++        case 0:
++            source = FileExists(pSrcFileName) ?
++                FileOpen(pSrcFileName, FILE_ACCESS_READ | FILE_OPEN_EXISTING, FALSE) : HWFILE{};
++            owner.emplace(source);
++            return source != 0;
++        case 1:
++#ifdef JA2BETAVERSION
++            ++guiNumberOfMapTempFiles;
++#endif
++            size = FileGetSize(source);
++            return static_cast<UINT32>(NextEmbeddedStep(Event::Source, size));
++        case 2:
++            FileWrite(hFile, &size, sizeof(size), &written);
++            return static_cast<UINT32>(NextEmbeddedStep(Event::PrefixWritten, size, written));
++        case 3:
++            data = owner->Allocate(size);
++            if (!data) return 0;
++            memset(data, 0, size);
++            return 1;
++        case 4: {
++            UINT32 read = 0;
++            FileRead(source, data, size, &read);
++            return static_cast<UINT32>(NextEmbeddedStep(Event::SourceRead, size, read));
++        }
++        case 5:
++            FileWrite(hFile, data, size, &written);
++            return static_cast<UINT32>(NextEmbeddedStep(Event::DataWritten, size, written));
++        case 6:
++            owner->FreeBuffer();
++            return 1;
++        case 7:
++            owner->Close();
++            return 1;
++        case 8:
++#ifdef JA2BETAVERSION
++            WriteTempFileNameToFile(pSrcFileName, size, hFile);
++#endif
++            return 1;
++        default: return 0;
++        }
++    };
++    return RunHostedWrite(action, ja2_save_embedded_write);
++#else
+ 	using Step = EmbeddedStep;
+ 	const HWFILE source = FileExists(pSrcFileName) ?
+ 		FileOpen(pSrcFileName, FILE_ACCESS_READ | FILE_OPEN_EXISTING, FALSE) : HWFILE{};
+@@ -10320,6 +10370,7 @@
+ 	WriteTempFileNameToFile(pSrcFileName, size, hFile);
+ #endif
+ 	return TRUE;
++#endif
+ }
+ 
+ namespace {
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1040,6 +1040,21 @@
+   add_test(NAME save.general_span_dispatch COMMAND p710_native_general_save_tests --general-span-dispatch)
+   add_test(NAME save.general_dispatch COMMAND p710_native_general_save_tests --general-dispatch)
+ endif()
++
++add_executable(p710_native_embedded_write_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_embedded_write_tests.cpp")
++target_link_libraries(p710_native_embedded_write_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++target_link_options(p710_native_embedded_write_tests PRIVATE
++  "LINKER:--wrap=_Z10FileExistsPKc" "LINKER:--wrap=_Z8FileOpenPcjhS_" "LINKER:--wrap=_Z11FileGetSizej"
++  "LINKER:--wrap=_Z8FileReadjPvjPj" "LINKER:--wrap=malloc" "LINKER:--wrap=free"
++  "LINKER:--wrap=_Z9FileWritejPKvjPj" "LINKER:--wrap=_Z9FileClosej")
++if(P710_RUST_SAVE)
++  target_link_options(p710_native_embedded_write_tests PRIVATE
++    "LINKER:--wrap=ja2_save_embedded_step_checked" "LINKER:--wrap=ja2_save_embedded_step")
++  target_compile_definitions(p710_native_embedded_write_tests PRIVATE P710_RUST_SAVE)
++endif()
++add_test(NAME save.embedded_write_matrix COMMAND p710_native_embedded_write_tests)
+ 
+ add_executable(p710_native_message_write_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_message_write_tests.cpp")
+diff --git a/tests/native-core/native_embedded_write_tests.cpp b/tests/native-core/native_embedded_write_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_embedded_write_tests.cpp
+@@ -0,0 +1,142 @@
++#include "FileMan.h"
++#include <initializer_list>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++#endif
++extern BOOLEAN SaveFilesToSavedGame(STR, HWFILE);
++namespace {
++char path[] = "embedded.dat", trace[32], buffer[19];
++unsigned cases, used, source, size, mode, status, edit, rejected, decisions, retries;
++char fault, thrown;
++bool owned, allocated, armed, closeThrows;
++void check(bool ok) {
++    if (!ok) {
++        std::fprintf(stderr,"embedded case %u trace %s\n", cases, trace);
++        std::abort();
++    }
++}
++void hit(char op) {
++    check(used+1 < sizeof trace);
++    trace[used++] = op;
++    trace[used] = 0;
++    if (op == thrown || (op == 'C' && closeThrows)) throw op;
++}
++BOOLEAN transfer(char op, UINT32 n, UINT32* out) {
++    hit(op);
++    const unsigned counts[] = {n,0,n-1,n+1,UINT32_MAX};
++    *out = counts[op == fault ? mode : 0];
++    return op == fault ? status : 1;
++}
++}
++extern "C" {
++BOOLEAN __wrap__Z10FileExistsPKc(const char* p) {
++    check(p == path); hit('E'); return source != 0;
++}
++HWFILE __wrap__Z8FileOpenPcjhS_(STR p, UINT32 flags, BOOLEAN del, STR) {
++    check(p == path && flags == (FILE_ACCESS_READ | FILE_OPEN_EXISTING) && !del && !owned);
++    hit('O'); owned = source > 1; return owned ? 37 : 0;
++}
++UINT32 __wrap__Z11FileGetSizej(HWFILE f) {
++    check(owned && f == 37); hit('S'); return size;
++}
++void* __real_malloc(std::size_t) noexcept;
++void __real_free(void*) noexcept;
++void* __wrap_malloc(std::size_t n) noexcept {
++    if (!armed) return __real_malloc(n);
++    armed = false;
++    check(owned && n == size && !allocated);
++    hit('A');
++    if (fault == 'A' || n == UINT32_MAX) return nullptr;
++    check(n == sizeof buffer);
++    std::memset(buffer, 0x55, n); allocated = true; return buffer;
++}
++void __wrap_free(void* p) noexcept {
++    if (p != buffer) return __real_free(p);
++    check(allocated && owned); allocated = false; hit('F');
++}
++BOOLEAN __wrap__Z8FileReadjPvjPj(HWFILE f, PTR dst, UINT32 n, UINT32* out) {
++    check(owned && f == 37 && allocated && dst == buffer && n == size && !*out);
++    for (unsigned i=0;i<n;++i) { check(!buffer[i]); buffer[i] = char(i+1); }
++    return transfer('R',n,out);
++}
++BOOLEAN __wrap__Z9FileWritejPKvjPj(HWFILE f, const void* p, UINT32 n, UINT32* out) {
++    check(f == 42 && p && out);
++    if (allocated) {
++        check(p == buffer && n == size && *out == 4);
++        for (unsigned i=0;i<n;++i) check(buffer[i] == char(i+1));
++        return transfer('W',n,out);
++    }
++    check(n == 4 && !*out && !std::memcmp(p,&size,4));
++    const auto rc = transfer('P',n,out);
++    armed = size && *out == 4 && rejected != 2;
++    return rc;
++}
++void __wrap__Z9FileClosej(HWFILE f) {
++    check(f == 37 && owned && !allocated); owned = false; hit('C');
++}
++#ifdef P710_RUST_SAVE
++decltype(ja2_save_embedded_step_checked) __real_ja2_save_embedded_step_checked;
++decltype(ja2_save_embedded_step) __real_ja2_save_embedded_step;
++Ja2SaveEmbeddedDecision __wrap_ja2_save_embedded_step_checked(UINT8 e, UINT32 n, UINT32 count) {
++    const auto r = __real_ja2_save_embedded_step_checked(e,n,count);
++    check(n == size && e < 5 && e != 2 && used && trace[used-1] == "SP-RW"[e]);
++    check(r.value == ~r.complement && r.copy == r.value);
++    ++decisions;
++    auto copy = r;
++    if (edit == decisions) copy.copy ^= 1;
++    return copy;
++}
++UINT32 __wrap_ja2_save_embedded_step(UINT8 e, UINT32 n, UINT32 count) {
++    check(edit == decisions && !retries++ && n == size && e < 5 && trace[used-1] == "SP-RW"[e]);
++    return __real_ja2_save_embedded_step(e,n,count) ^ unsigned(rejected != 0);
++}
++#endif
++}
++namespace {
++void run(unsigned src, char op, unsigned length, unsigned rc, char raises, bool cleanup,
++         const char* order, int expected, unsigned change=0, bool reject=false) {
++    ++cases; used = decisions = retries = 0; trace[0] = 0;
++    source = src; size = src == 4 ? UINT32_MAX : src == 3 ? 19 : 0;
++    fault = op; mode = length; status = rc; thrown = raises; closeThrows = cleanup;
++    edit = change; rejected = reject ? change : 0;
++    int result;
++    try { result = SaveFilesToSavedGame(path,42); } catch (char c) { result = -c; }
++    check(result == expected && !owned && !allocated && !armed && !std::strcmp(order,trace));
++#ifdef P710_RUST_SAVE
++    unsigned calls = 0;
++    for (const char* p=order;*p;++p) calls += std::strchr("SPRW",*p) && *p != raises;
++    check(decisions == calls && retries == unsigned(change != 0));
++#else
++    check(!edit);
++#endif
++}
++void success() { run(3,'-',0,1,0,false,"EOSPARWFC",1); }
++}
++int main() {
++    for (char op : {'P','R','W'}) for (unsigned rc : {0u,1u,2u,255u})
++        for (unsigned n=0;n<5;++n) {
++            run(3,op,n,rc,0,false,!n ? "EOSPARWFC" : op=='P' ? "EOSPC" : op=='R' ? "EOSPARFC" : "EOSPARWFC",!n);
++            success();
++        }
++    for (unsigned i=0;i<5;++i) {
++        const char* orders[]={"EP","EOP","EOSC","EOSPAC","EOSPAC"};
++        run(i,'A',0,1,0,false,orders[i],i<2); success();
++    }
++    const char* orders[]={"E","EO","EOSC","EOSPC","EOSPARFC","EOSPARWFC","EOSPARWFC"};
++    for (unsigned i=0;i<7;++i) {
++        char c="EOSPRWC"[i]; run(3,'-',0,1,c,true,orders[i],-c); success();
++    }
++    run(3,'R',2,1,0,true,"EOSPARFC",0); success();
++    check(cases == 146);
++#ifdef P710_RUST_SAVE
++    const char* stops[]={"EOSC","EOSPC","EOSPARFC","EOSPARWFC"};
++    for (unsigned i=1;i<=4;++i) for (bool reject : {false,true}) {
++        run(3,'-',0,1,0,false,reject ? stops[i-1] : "EOSPARWFC",!reject,i,reject); success();
++    }
++    check(cases == 162);
++#endif
++    std::puts("PASS: 146 common embedded cases, 16 additional on Rust builds, source ownership and checked steps");
++}

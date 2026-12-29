@@ -1,0 +1,203 @@
+diff --git a/Strategic/Quests.cpp b/Strategic/Quests.cpp
+--- a/Strategic/Quests.cpp
++++ b/Strategic/Quests.cpp
+@@ -2,6 +2,9 @@
+ 	#include "message.h"
+ 	#include "Quests.h"
+ 	#include "SaveKnowledge.h"
++#ifdef P710_RUST_SAVE
++#include "ObjectWriteHost.h"
++#endif
+ 	#include "Game Clock.h"
+ 	#include "strategicmap.h"
+ 	#include "Soldier Profile.h"
+@@ -1631,8 +1634,33 @@
+ }
+ 
+ 
++#ifdef P710_RUST_SAVE
++static BOOLEAN SaveKnowledgeFields(HWFILE file, UINT32 (*writer)(Ja2ObjectWriteHost))
++{
++    UINT32 written = 0;
++    auto action = [&](uint8_t field, uint32_t size, bool write) -> uint32_t {
++        auto transfer = [&](save_knowledge::Field id, const auto& table) -> uint32_t {
++            if (!write) return save_knowledge::Bytes(id, sizeof table);
++            if (size > sizeof table) return save_knowledge::Invalid;
++            FileWrite(file, table, size, &written);
++            return written;
++        };
++        switch (field) {
++        case save_knowledge::Quests: return transfer(save_knowledge::Quests, gubQuest);
++        case save_knowledge::Facts: return transfer(save_knowledge::Facts, gubFact);
++        case save_knowledge::Lua: return transfer(save_knowledge::Lua, gubModderLuaData);
++        default: return save_knowledge::Invalid;
++        }
++    };
++    return RunHostedWrite(action, writer);
++}
++#endif
++
+ BOOLEAN SaveQuestInfoToSavedGameFile(HWFILE hFile)
+ {
++#ifdef P710_RUST_SAVE
++    return SaveKnowledgeFields(hFile, ja2_save_knowledge_write);
++#else
+ 	UINT32 written = 0;
+ 	const auto quests = save_knowledge::Bytes(save_knowledge::Quests, sizeof(gubQuest));
+ 	if (quests == save_knowledge::Invalid) return FALSE;
+@@ -1643,6 +1671,7 @@
+ 	if (facts == save_knowledge::Invalid) return FALSE;
+ 	FileWrite(hFile, gubFact, facts, &written);
+ 	return written == facts;
++#endif
+ }
+ 
+ BOOLEAN save_knowledge::LoadQuests(CHAR8** buffer, UINT32 version)
+@@ -1679,11 +1708,15 @@
+ // Flugente: a huge array that can be used exclusively by modders
+ BOOLEAN SaveLUAModderDataToSavedGameFile(HWFILE hFile)
+ {
++#ifdef P710_RUST_SAVE
++    return SaveKnowledgeFields(hFile, ja2_save_lua_write);
++#else
+ 	UINT32 written = 0;
+ 	const auto size = save_knowledge::Bytes(save_knowledge::Lua, sizeof(gubModderLuaData));
+ 	if (size == save_knowledge::Invalid) return FALSE;
+ 	FileWrite(hFile, gubModderLuaData, size, &written);
+ 	return written == size;
++#endif
+ }
+ 
+ save_knowledge::LuaResult save_knowledge::LoadLua(CHAR8** buffer, UINT32 version)
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1040,6 +1040,18 @@
+   add_test(NAME save.general_span_dispatch COMMAND p710_native_general_save_tests --general-span-dispatch)
+   add_test(NAME save.general_dispatch COMMAND p710_native_general_save_tests --general-dispatch)
+ endif()
++
++add_executable(p710_native_knowledge_write_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_knowledge_write_tests.cpp")
++target_link_libraries(p710_native_knowledge_write_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++target_link_options(p710_native_knowledge_write_tests PRIVATE "LINKER:--wrap=_Z9FileWritejPKvjPj" "LINKER:--wrap=_Z9FileClosej")
++if(P710_RUST_SAVE)
++  target_link_options(p710_native_knowledge_write_tests PRIVATE
++    "LINKER:--wrap=ja2_save_knowledge_bytes" "LINKER:--wrap=ja2_save_knowledge_bytes_confirm")
++  target_compile_definitions(p710_native_knowledge_write_tests PRIVATE P710_RUST_SAVE)
++endif()
++add_test(NAME save.knowledge_write_matrix COMMAND p710_native_knowledge_write_tests)
+ 
+ add_executable(p710_native_sector_write_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_sector_write_tests.cpp")
+diff --git a/tests/native-core/native_knowledge_write_tests.cpp b/tests/native-core/native_knowledge_write_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_knowledge_write_tests.cpp
+@@ -0,0 +1,105 @@
++#include "FileMan.h"
++#include "GameSettings.h"
++#include "Overhead.h"
++#include "Quests.h"
++#include "BufferMan.h"
++#include "SaveKnowledge.h"
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <initializer_list>
++
++extern INT32 gubModderLuaData[MODDER_LUA_DATA_MAX];
++namespace {
++struct Failure { unsigned id, field; };
++void* const tables[] = {gubQuest, gubFact, gubModderLuaData};
++constexpr unsigned widths[] = {255, 500, 4000};
++unsigned cases, field, target, status, mode, substitution, attempts;
++bool throwing, pending, confirmed;
++void check(bool ok) {
++    if (!ok) {
++        std::fprintf(stderr, "knowledge case %u field %u substitution %u\n", cases, field, substitution);
++        std::abort();
++    }
++}
++void run(unsigned stop, unsigned rc, unsigned length, bool raises, unsigned change = 0) {
++    ++cases;
++    target = stop;
++    status = rc;
++    mode = length;
++    throwing = raises;
++    substitution = change;
++    attempts = 0;
++    pending = confirmed = false;
++    field = stop == 2 ? 2 : 0;
++    for (unsigned i = 0; i < 3; ++i) std::memset(tables[i], cases+i, widths[i]);
++    try {
++        const BOOLEAN ok = stop == 2 ? SaveLUAModderDataToSavedGameFile(29) : SaveQuestInfoToSavedGameFile(29);
++        const bool reject = change == 2 || change == 4;
++        check(!raises && !pending && !confirmed && ok == !(length || reject));
++        check(field == (reject ? stop : length ? stop+1 : stop == 2 ? 3 : 2));
++        check(attempts == (reject ? 2u : 0u));
++    } catch (Failure e) {
++        check(raises && e.id == cases && e.field == stop && field == stop+1 && !pending && !confirmed);
++    }
++}
++}
++#ifdef P710_RUST_SAVE
++extern "C" UINT32 __real_ja2_save_knowledge_bytes(UINT8, UINT32);
++extern "C" UINT8 __real_ja2_save_knowledge_bytes_confirm(UINT8, UINT32, UINT32);
++extern "C" UINT32 __wrap_ja2_save_knowledge_bytes(UINT8 id, UINT32 version) {
++    check(!pending && !confirmed && id == field && id < 3 && version == UINT32_MAX && ++attempts <= 2);
++    if (id == 1) check(gubFact[499] == UINT8(cases+77));
++    pending = true;
++    const auto n = __real_ja2_save_knowledge_bytes(id, version);
++    check(n == widths[id]);
++    if (id == target && (substitution == 4 || (substitution == 3 && attempts == 1))) return UINT32_MAX;
++    return n;
++}
++extern "C" UINT8 __wrap_ja2_save_knowledge_bytes_confirm(UINT8 id, UINT32 version, UINT32 n) {
++    check(pending && id == field && version == UINT32_MAX);
++    pending = false;
++    auto ok = __real_ja2_save_knowledge_bytes_confirm(id, version, n);
++    check(ok == (n == widths[id]));
++    if (id == target && (substitution == 2 || (substitution == 1 && attempts == 1))) ok = 0;
++    confirmed = ok == 1;
++    return ok;
++}
++#endif
++extern "C" void __wrap__Z9FileClosej(HWFILE) { check(false); }
++extern "C" BOOLEAN __wrap__Z9FileWritejPKvjPj(HWFILE file, const void* p, UINT32 n, UINT32* out) {
++    check(file == 29 && field < 3 && p == tables[field] && n == widths[field] && out);
++#ifdef P710_RUST_SAVE
++    check(confirmed && !pending && attempts == (field == target && substitution ? 2u : 1u));
++#endif
++    attempts = 0;
++    confirmed = false;
++    const unsigned id = field++;
++    for (unsigned j = 0; j < n; ++j)
++        check(static_cast<const UINT8*>(p)[j] == UINT8(cases + (id == 1 ? 77 : id)));
++    const UINT32 sizes[] = {n, 0, n-1, n+1, UINT32_MAX};
++    *out = sizes[id == target ? mode : 0];
++    BOOLEAN rc = id == target ? status : 1;
++    if (id == 0) std::memset(gubFact, cases+77, sizeof gubFact);
++    if (throwing && id == target) throw Failure{cases, id};
++    return rc;
++}
++int main() {
++    for (unsigned stop = 0; stop < 3; ++stop)
++        for (unsigned rc : {0u, 1u, 2u, 255u})
++            for (unsigned length = 0; length < 5; ++length)
++                for (bool raises : {false, true}) {
++                    run(stop, rc, length, raises);
++                    run(stop, 1, 0, false);
++                }
++    check(cases == 240);
++#ifdef P710_RUST_SAVE
++    for (unsigned i = 0; i < 3; ++i)
++        for (unsigned change = 1; change <= 4; ++change) {
++            run(i, 1, 0, false, change);
++            run(i, 1, 0, false);
++        }
++    check(cases == 264);
++#endif
++    std::puts("PASS: 240 knowledge cases, live facts and separate Lua");
++}

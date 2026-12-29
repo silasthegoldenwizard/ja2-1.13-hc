@@ -9,7 +9,7 @@ pub struct Attachment {
 }
 
 impl Attachment {
-    fn bytes(self) -> Option<usize> {
+    pub(super) fn bytes(self) -> Option<usize> {
         if self.width == 0 {
             return None;
         }

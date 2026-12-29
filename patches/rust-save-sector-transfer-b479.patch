@@ -1,0 +1,629 @@
+diff --git a/Tactical/Tactical Save.cpp b/Tactical/Tactical Save.cpp
+--- a/Tactical/Tactical Save.cpp
++++ b/Tactical/Tactical Save.cpp
+@@ -756,8 +756,205 @@
+ #endif
+ }
+ 
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++namespace {
++static_assert(WORLD_ITEM_REACHABLE == 0x200 && WORLD_ITEM_MOVE_ASSIGNMENT_IGNORE == 0x8000);
++static_assert(WOLRD_ITEM_FIND_SWEETSPOT_FROM_GRIDNO == 2 && WORLD_ITEM_GRIDNO_NOT_SET_USE_ENTRY_POINT == 0x400);
++static_assert(WORLD_ITEM_TABOO_FOR_MILITIA_EQ_GREEN == 0x4000 && WORLD_ITEM_TABOO_FOR_MILITIA_EQ_BLUE == 0x2000);
++static_assert(NOWHERE == -1 && NUM_WORLD_DIRECTIONS == 8 && TRAVELCOST_DOOR == 252 && TRAVELCOST_WALL == 254);
++enum TransferAction : UINT8 {
++    TransferDepth = 0,
++    TransferCurrent = 1,
++    TransferCount = 2,
++    TransferCopyCurrent = 3,
++    TransferFind = 4,
++    TransferStoredCount = 5,
++    TransferCopyStored = 6,
++    TransferResize = 7,
++    TransferLive = 8,
++    TransferFlags = 9,
++    TransferVisible = 10,
++    TransferExists = 11,
++    TransferOutput = 12,
++    TransferAmount = 13,
++    TransferReplace = 14,
++    TransferClear = 15,
++    TransferSourceLive = 16,
++    TransferSource = 17,
++    TransferMark = 18,
++    TransferGrid = 19,
++    TransferLevel = 20,
++    TransferSetFlags = 21,
++    TransferSetVisible = 22,
++    TransferHeight = 23,
++    TransferInvalid = 24,
++    TransferEntryFlag = 25,
++    TransferWarn = 26,
++    TransferCopyObject = 27,
++    TransferTaboo = 28,
++    TransferClearTaboo = 29,
++    TransferAddFlag = 30,
++    TransferUpdate = 31,
++    TransferCenter = 32,
++    TransferNorth = 33,
++    TransferEast = 34,
++    TransferSouth = 35,
++    TransferWest = 36,
++    TransferMissing = 37,
++    TransferIsolated = 38,
++    TransferFirst = 39,
++    TransferLast = 40,
++    TransferSoldier = 41,
++    TransferActive = 42,
++    TransferAlive = 43,
++    TransferSameX = 44,
++    TransferSameY = 45,
++    TransferSameZ = 46,
++    TransferPath = 47,
++    TransferPrimary = 48,
++    TransferFlood = 49,
++    TransferWorldLive = 50,
++    TransferTrapped = 51,
++    TransferOwned = 52,
++    TransferChalice = 53,
++    TransferLocation = 54,
++    TransferReachable = 55,
++    TransferRaised = 56,
++    TransferAdjacent = 57,
++    TransferCost = 58,
++    TransferAllow = 59,
++    TransferDeny = 60,
++    TransferLoaded = 61,
++    TransferTrash = 62,
++    TransferSelect = 63,
++    TransferNearest = 64,
++    TransferOutside = 65,
++    TransferMove = 66,
++    TransferLower = 67,
++    TransferPool = 68,
++};
++
++struct SectorTransferHost {
++    INT16 x, y;
++    INT8 z;
++    UINT32 amount = 0;
++    BOOLEAN replace = FALSE;
++    std::vector<WORLDITEM>* source = nullptr;
++    OBJECTTYPE* objects = nullptr;
++    INT32 grid = 0;
++    UINT8 level = 0;
++    UINT16 flags = 0;
++    INT8 height = 0, visible = 0;
++
++    std::vector<WORLDITEM> items{};
++    UINT32 result = 0, index = 0;
++    INT32 sector = -1, primary = NOWHERE;
++    SOLDIERTYPE* soldier = nullptr;
++    UINT16 taboo = 0;
++
++    UINT32 operator()(UINT8 action, UINT32 i, bool) {
++        switch (action) {
++            case TransferDepth: return z;
++            case TransferCurrent: return gWorldSectorX == x && gWorldSectorY == y && gbWorldSectorZ == z;
++            case TransferCount: return guiNumWorldItems;
++            case TransferCopyCurrent: items = gWorldItems; break;
++            case TransferFind: sector = FindWorldItemSector(x, y, z); return sector;
++            case TransferStoredCount: return gAllWorldItems.NumItems[sector];
++            case TransferCopyStored: items = gAllWorldItems.Items[sector]; break;
++            case TransferResize: items.resize(i); break;
++            case TransferLive: return items[i].fExists;
++            case TransferFlags: return items[i].usFlags;
++            case TransferVisible: return items[i].bVisible;
++            case TransferExists: return items[i].object.exists();
++            case TransferOutput: result = i; break;
++            case TransferAmount: return amount;
++            case TransferReplace: return replace;
++            case TransferClear: items[i].fExists = FALSE; break;
++            case TransferSourceLive: return (*source)[i].fExists;
++            case TransferSource: index = i; break;
++            case TransferMark: items[i].fExists = TRUE; break;
++            case TransferGrid: items[i].sGridNo = source ? (*source)[index].sGridNo : grid; break;
++            case TransferLevel: items[i].ubLevel = source ? (*source)[index].ubLevel : level; break;
++            case TransferSetFlags: items[i].usFlags = source ? (*source)[index].usFlags : flags; break;
++            case TransferSetVisible: items[i].bVisible = source ? (*source)[index].bVisible : visible; break;
++            case TransferHeight: items[i].bRenderZHeightAboveLevel = source ? (*source)[index].bRenderZHeightAboveLevel : height; break;
++            case TransferInvalid: return TileIsOutOfBounds(items[i].sGridNo);
++            case TransferEntryFlag: items[i].usFlags |= WORLD_ITEM_GRIDNO_NOT_SET_USE_ENTRY_POINT; break;
++            case TransferWarn:
++                ScreenMsg(FONT_MCOLOR_LTYELLOW, MSG_BETAVERSION,
++                    L"Error: Trying to add item ( %d: %s ) to invalid gridno in unloaded sector. Please Report.",
++                    items[i].object.usItem, ItemNames[items[i].object.usItem]);
++                break;
++            case TransferCopyObject: items[i].object = source ? (*source)[index].object : objects[index]; break;
++            // Deliberately address the first object's stack, even for later copies.
++            case TransferTaboo:
++                return ((*objects)[index]->data.sObjectFlag & (i == WORLD_ITEM_TABOO_FOR_MILITIA_EQ_GREEN
++                    ? TAKEN_BY_MILITIA_TABOO_GREEN : TAKEN_BY_MILITIA_TABOO_BLUE)) != 0;
++            case TransferClearTaboo:
++                taboo = static_cast<UINT16>(i);
++                (*objects)[index]->data.sObjectFlag &= ~(i == WORLD_ITEM_TABOO_FOR_MILITIA_EQ_GREEN
++                    ? TAKEN_BY_MILITIA_TABOO_GREEN : TAKEN_BY_MILITIA_TABOO_BLUE);
++                break;
++            case TransferAddFlag: items[i].usFlags |= taboo; break;
++            case TransferUpdate: UpdateWorldItems(x, y, z, i, items); break;
++            case TransferCenter: return gMapInformation.sCenterGridNo;
++            case TransferNorth: return gMapInformation.sNorthGridNo;
++            case TransferEast: return gMapInformation.sEastGridNo;
++            case TransferSouth: return gMapInformation.sSouthGridNo;
++            case TransferWest: return gMapInformation.sWestGridNo;
++            case TransferMissing:
++                AssertMsg(0, String("Map %c%d_b%d does not have any entry points!", 'A' + gWorldSectorY - 1, gWorldSectorX, gbWorldSectorZ));
++                break;
++            case TransferIsolated: return gMapInformation.sIsolatedGridNo;
++            case TransferFirst: return gTacticalStatus.Team[gbPlayerNum].bFirstID;
++            case TransferLast: return gTacticalStatus.Team[gbPlayerNum].bLastID;
++            case TransferSoldier: soldier = SoldierID(i); return soldier != nullptr;
++            case TransferActive: return soldier->bActive;
++            case TransferAlive: return soldier->stats.bLife > 0;
++            case TransferSameX: return soldier->sSectorX == x;
++            case TransferSameY: return soldier->sSectorY == y;
++            case TransferSameZ: return soldier->bSectorZ == z;
++            case TransferPath: return FindBestPath(soldier, static_cast<INT32>(i), soldier->pathing.bLevel, WALKING, NO_COPYROUTE, 0);
++            case TransferPrimary: primary = static_cast<INT32>(i); break;
++            case TransferFlood: GlobalItemsReachableTest(primary, static_cast<INT32>(i)); break;
++            case TransferWorldLive: return gWorldItems[i].fExists;
++            case TransferTrapped: return gWorldItems[i].object[0]->data.bTrap > 0;
++            case TransferOwned: return ItemTypeExistsAtLocation(gWorldItems[i].sGridNo, OWNERSHIP, gWorldItems[i].ubLevel, NULL);
++            case TransferChalice: return gWorldItems[i].object.usItem == CHALICE;
++            case TransferLocation: grid = gWorldItems[i].sGridNo; return grid;
++            case TransferReachable: return gpWorldLevelData[i].uiFlags & MAPELEMENT_REACHABLE;
++            case TransferRaised: return gWorldItems[i].ubLevel > 0;
++            case TransferAdjacent: return NewGridNo(grid, DirectionInc(static_cast<UINT8>(i)));
++            case TransferCost: return gubWorldMovementCosts[grid][gOppositeDirection[i]][0];
++            case TransferAllow: gWorldItems[i].usFlags |= WORLD_ITEM_REACHABLE; break;
++            case TransferDeny: gWorldItems[i].usFlags &= ~WORLD_ITEM_REACHABLE; break;
++            case TransferLoaded: return GetSectorFlagStatus(x, y, z, SF_ALREADY_LOADED);
++            case TransferTrash: TrashWorldItems(); break;
++            case TransferSelect: index = i; break;
++            case TransferNearest: return FindNearestAvailableGridNoForItem(items[index].sGridNo, static_cast<INT8>(i));
++            case TransferOutside: return TileIsOutOfBounds(static_cast<INT32>(i));
++            case TransferMove: items[index].sGridNo = static_cast<INT32>(i); break;
++            case TransferLower: items[i].bRenderZHeightAboveLevel = -1; break;
++            case TransferPool: {
++                auto& item = items[i];
++                AddItemToPool(item.sGridNo, &item.object, item.bVisible, item.ubLevel, item.usFlags,
++                              item.bRenderZHeightAboveLevel, item.soldierID);
++                break;
++            }
++        }
++        return 0;
++    }
++};
++}
++#endif
++
+ UINT32 GetNumberOfMovableItems( INT16 sMapX, INT16 sMapY, INT8 bMapZ )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++    SectorTransferHost host{sMapX, sMapY, bMapZ};
++    RunHostedWrite(host, ja2_save_sector_transfer_movable);
++    return host.result;
++#else
+ 	// not underground!
+ 	if ( bMapZ )
+ 		return 0;
+@@ -807,10 +1004,15 @@
+ 		}
+ 	}
+ 	return validitems;
++#endif
+ }
+ 
+ BOOLEAN AddWorldItemsToUnLoadedSector(INT16 sMapX, INT16 sMapY, INT8 bMapZ, INT32 sGridNo, UINT32 uiNumberOfItemsToAdd, std::vector<WORLDITEM>& pWorldItem, BOOLEAN fOverWrite)
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++    SectorTransferHost host{sMapX, sMapY, bMapZ, uiNumberOfItemsToAdd, fOverWrite, &pWorldItem};
++    return RunHostedWrite(host, ja2_save_sector_transfer_world);
++#else
+ 	UINT32 uiLoop;
+ 	UINT32 uiLastItemPos;
+ 	UINT32 uiNumberOfItems;
+@@ -890,11 +1092,17 @@
+ 
+ 	UpdateWorldItems(sMapX, sMapY, bMapZ, uiNumberOfItems, pWorldItems);
+ 	return(TRUE);
++#endif
+ }
+ 
+ 
+ BOOLEAN AddItemsToUnLoadedSector(INT16 sMapX, INT16 sMapY, INT8 bMapZ, INT32 sGridNo, UINT32 uiNumberOfItemsToAdd, OBJECTTYPE* pObject, UINT8 ubLevel, UINT16 usFlags, INT8 bRenderZHeightAboveLevel, INT8 bVisible, BOOLEAN fReplaceEntireFile)
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++    SectorTransferHost host{sMapX, sMapY, bMapZ, uiNumberOfItemsToAdd, fReplaceEntireFile, nullptr, pObject,
++                            sGridNo, ubLevel, usFlags, bRenderZHeightAboveLevel, bVisible};
++    return RunHostedWrite(host, ja2_save_sector_transfer_objects);
++#else
+ 	if (uiNumberOfItemsToAdd == 0 && fReplaceEntireFile == FALSE)
+ 	{
+ 		//Moa: nothing to do, so get out of here!
+@@ -985,6 +1193,7 @@
+ 
+ 	UpdateWorldItems(sMapX, sMapY, bMapZ, uiNumberOfItems, pWorldItems);
+ 	return(TRUE);
++#endif
+ }
+ 
+ 
+@@ -1376,6 +1585,10 @@
+ 
+ void HandleAllReachAbleItemsInTheSector( INT16 sSectorX, INT16 sSectorY, INT8 bSectorZ )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++    SectorTransferHost host{sSectorX, sSectorY, bSectorZ};
++    RunHostedWrite(host, ja2_save_sector_transfer_reach);
++#else
+ 	// find out which items in the list are reachable
+ 	UINT8	ubDir, ubMovementCost;
+ 	BOOLEAN fReachable = FALSE;
+@@ -1512,6 +1725,7 @@
+ 			gWorldItems[ uiCounter ].usFlags &= ~( WORLD_ITEM_REACHABLE );
+ 		}
+ 	}
++#endif
+ }
+ 
+ 
+@@ -1864,6 +2078,10 @@
+ 
+ BOOLEAN LoadAndAddWorldItemsFromTempFile(INT16 sMapX, INT16 sMapY, INT8 bMapZ)
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++    SectorTransferHost host{sMapX, sMapY, bMapZ};
++    return RunHostedWrite(host, ja2_save_sector_transfer_load);
++#else
+ 	UINT32	uiNumberOfItems = 0;
+ 	std::vector<WORLDITEM> pWorldItems;
+ 
+@@ -1954,6 +2172,7 @@
+ 	}
+ 
+ 	return(TRUE);
++#endif
+ }
+ 
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1591,6 +1591,26 @@
+   target_link_options(p710_native_map_revealed_tests PRIVATE "LINKER:--wrap=${symbol}")
+ endforeach()
+ add_test(NAME save.map_revealed_matrix COMMAND p710_native_map_revealed_tests)
++add_executable(p710_native_sector_transfer_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_sector_transfer_tests.cpp")
++target_link_libraries(p710_native_sector_transfer_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++foreach(symbol IN ITEMS
++    _ZN10OBJECTTYPEaSERKS_
++    _Znwm
++    _Z9ScreenMsgthPKwz
++    _Z24GlobalItemsReachableTestii
++    _Z12FindBestPathP11SOLDIERTYPEiasah
++    _Z24ItemTypeExistsAtLocationithPi
++    _Z12DirectionInch
++    _Z9NewGridNois
++    _Z15TrashWorldItemsv
++    _Z33FindNearestAvailableGridNoForItemia
++    _Z13AddItemToPooliP10OBJECTTYPEahtas)
++  target_link_options(p710_native_sector_transfer_tests PRIVATE "LINKER:--wrap=${symbol}")
++endforeach()
++add_test(NAME save.sector_transfer_matrix COMMAND p710_native_sector_transfer_tests)
++
+ add_executable(p710_native_world_slots_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_world_slots_tests.cpp")
+ target_link_libraries(p710_native_world_slots_tests PRIVATE
+diff --git a/tests/native-core/native_sector_transfer_tests.cpp b/tests/native-core/native_sector_transfer_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_sector_transfer_tests.cpp
+@@ -0,0 +1,305 @@
++#include "GameSettings.h"
++#include "Items.h"
++#include "Handle Items.h"
++#include "strategicmap.h"
++#include "Tactical Save.h"
++#include "Campaign Types.h"
++#include "Overhead.h"
++#include "Map Information.h"
++#include "Isometric Utils.h"
++#include "PATHAI.H"
++#include "Animation Control.h"
++#include <cstdio>
++#include <cstdlib>
++#include <cstdarg>
++#include <new>
++
++BOOLEAN LoadAndAddWorldItemsFromTempFile(INT16, INT16, INT8);
++extern WorldItems gAllWorldItems;
++static int cases, faults, warning, calls, fail, flooded, isolated, paths, dirs, owned, trash;
++static int radius, nearest, fallback, poolGrid, poolHeight, poolID;
++static bool allocation;
++static const OBJECTTYPE* watched;
++#define CHECK(x) do { if (!(x)) { fprintf(stderr,"transfer %d line %d\n",cases,__LINE__); abort(); } } while (0)
++static void touch(int n) { if (fail == n) throw n; }
++template<class F> void interrupt(int n, F run) {
++    fail = n;
++    try { run(); CHECK(false); }
++    catch (int k) { CHECK(k == n); ++faults; }
++    fail = 0;
++}
++OBJECTTYPE& original(OBJECTTYPE*, const OBJECTTYPE&) asm("__real__ZN10OBJECTTYPEaSERKS_");
++OBJECTTYPE& assign(OBJECTTYPE*, const OBJECTTYPE&) asm("__wrap__ZN10OBJECTTYPEaSERKS_");
++OBJECTTYPE& assign(OBJECTTYPE* dest, const OBJECTTYPE& src) {
++    if (&src == watched) touch(1);
++    return original(dest, src);
++}
++extern "C" {
++void* __real__Znwm(size_t);
++void* __wrap__Znwm(size_t size) {
++    if (allocation && size == 4*sizeof(WORLDITEM)) {
++        allocation = false;
++        throw std::bad_alloc();
++    }
++    return __real__Znwm(size);
++}
++void __wrap__Z9ScreenMsgthPKwz(UINT16, UINT8, const wchar_t* fmt, ...) {
++    va_list ap;
++    va_start(ap, fmt);
++    warning = va_arg(ap, int);
++    va_end(ap);
++    touch(2);
++}
++void __wrap__Z24GlobalItemsReachableTestii(INT32 a, INT32 b) {
++    flooded = a;
++    isolated = b;
++    touch(3);
++}
++INT32 __wrap__Z12FindBestPathP11SOLDIERTYPEiasah(SOLDIERTYPE* s, INT32 grid, INT8 level, INT16 mode, INT8 copy, UINT8 flags) {
++    CHECK(grid == 77 && level == s->pathing.bLevel && mode == WALKING && copy == NO_COPYROUTE && !flags);
++    ++paths;
++    return s == MercPtrs[3] ? -1 : 0;
++}
++BOOLEAN __wrap__Z24ItemTypeExistsAtLocationithPi(INT32 grid, UINT16 id, UINT8, INT32* out) {
++    CHECK(id == OWNERSHIP && !out);
++    ++calls;
++    if (grid == 56) touch(4);
++    return owned;
++}
++INT16 __wrap__Z12DirectionInch(UINT8 dir) {
++    CHECK(dir == 2*dirs);
++    ++dirs;
++    return dir+1;
++}
++INT32 __wrap__Z9NewGridNois(INT32 grid, INT16 inc) { return grid+inc; }
++void __wrap__Z15TrashWorldItemsv() { ++trash; touch(5); }
++INT32 __wrap__Z33FindNearestAvailableGridNoForItemia(INT32 grid, INT8 r) {
++    CHECK(grid == 33 && (r == 5 || r == 15));
++    radius = radius*100+r;
++    touch(6);
++    return r == 5 ? nearest : fallback;
++}
++}
++OBJECTTYPE* pool(INT32,OBJECTTYPE*,INT8,UINT8,UINT16,INT8,INT16) asm("__wrap__Z13AddItemToPooliP10OBJECTTYPEahtas");
++OBJECTTYPE* pool(INT32 grid, OBJECTTYPE* obj, INT8 visible, UINT8 level, UINT16 flags, INT8 height, INT16 id) {
++    CHECK(visible == -2 && level == 3 && flags == gAllWorldItems.Items[0][calls].usFlags);
++    CHECK(obj->usItem == 100+calls && obj != &gAllWorldItems.Items[0][calls].object);
++    poolGrid = grid; poolHeight = height; poolID = id;
++    if (++calls == 2) touch(7);
++    return nullptr;
++}
++static WORLDITEM item(int id = 100) {
++    WORLDITEM a;
++    a.fExists = TRUE;
++    a.sGridNo = 33;
++    a.object.usItem = id;
++    a.object.ubNumberOfObjects = 1;
++    a.object[0]->data.bTrap = 0;
++    a.usFlags = WORLD_ITEM_REACHABLE;
++    a.bVisible = 1;
++    a.ubLevel = 0;
++    a.bRenderZHeightAboveLevel = -17;
++    a.soldierID = SoldierID(9);
++    return a;
++}
++static void store(UINT32 n) {
++    ClearAllWorldItems();
++    std::vector<WORLDITEM> v(n, item());
++    UpdateWorldItems(2, 1, 0, n, v);
++    CHECK(gAllWorldItems.Items.size() == unsigned(n != 0));
++}
++static void countItems() {
++    CHECK(GetNumberOfMovableItems(2,1,1) == 0 && !GetNumberOfMovableItems(2,1,0));
++    store(4);
++    gWorldItems.assign(4,item());
++    for (int mask=0; mask<64; ++mask) {
++        auto a = item();
++        a.fExists = mask&1;
++        a.usFlags = (mask&2 ? 0x200 : 0) | (mask&4 ? 0x8000 : 0);
++        a.bVisible = (mask&8) ? -1 : (mask&16 ? 2 : 0);
++        a.object.ubNumberOfObjects = mask&32 ? 1 : 0;
++        gWorldItems[0] = gAllWorldItems.Items[0][0] = a;
++        for (unsigned n=0; n<=4; ++n) {
++            guiNumWorldItems = gAllWorldItems.NumItems[0] = n;
++            unsigned expected = n ? n-1+(mask == 51) : 0;
++            CHECK(GetNumberOfMovableItems(1,1,0) == expected);
++            CHECK(GetNumberOfMovableItems(2,1,0) == expected);
++            ++cases;
++        }
++    }
++    allocation = true;
++    try { GetNumberOfMovableItems(1,1,0); CHECK(false); }
++    catch (const std::bad_alloc&) { ++faults; }
++    CHECK(!allocation && GetNumberOfMovableItems(1,1,0) == 3);
++}
++static void insertItems() {
++    std::vector<WORLDITEM> v{item(111),item(112),item(113)};
++    auto add = [&](int n, bool overwrite) { return AddWorldItemsToUnLoadedSector(2,1,0,88,n,v,overwrite); };
++    store(0);
++    CHECK(add(0,false) && gAllWorldItems.Items.empty());
++    CHECK(add(3,false) && gAllWorldItems.NumItems.size() == 1 && gAllWorldItems.NumItems[0] == 3);
++    CHECK(add(0,true) && !gAllWorldItems.Items[0][0].fExists);
++    for (int mask=0; mask<16; ++mask) for (int src=0; src<8; ++src) for (int replace=0; replace<2; ++replace) {
++        store(4);
++        int expected[7]{};
++        for (int i=0; i<4; ++i) {
++            gAllWorldItems.Items[0][i].fExists = (mask>>i)&1;
++            if (!replace && (mask&(1<<i))) expected[i] = 100;
++        }
++        unsigned n=4;
++        for (int i=0; i<3; ++i) {
++            v[i].fExists = (src>>i)&1;
++            if (!v[i].fExists) continue;
++            unsigned j=0;
++            while (expected[j]) ++j;
++            if (j == n) n += 3-i;
++            expected[j] = 111+i;
++        }
++        CHECK(add(3,replace) && gAllWorldItems.NumItems[0] == n);
++        for (unsigned j=0; j<n; ++j) {
++            const auto& a = gAllWorldItems.Items[0][j];
++            CHECK((a.fExists ? a.object.usItem : 0) == expected[j]);
++            if (expected[j]) CHECK(a.sGridNo == 33 && a.bRenderZHeightAboveLevel == -17);
++        }
++        ++cases;
++    }
++    store(2);
++    gAllWorldItems.Items[0][1].fExists = FALSE;
++    gAllWorldItems.Items[0][1].object.usItem = 110;
++    v[0].sGridNo = -1;
++    interrupt(2,[&]{add(1,false);});
++    CHECK(warning == 100 && !gAllWorldItems.Items[0][1].fExists);
++    watched = &v[0].object;
++    interrupt(1,[&]{add(1,false);});
++    CHECK(!gAllWorldItems.Items[0][1].fExists && add(1,false));
++    CHECK(gAllWorldItems.Items[0][1].usFlags == 0x600);
++    OBJECTTYPE objects[2];
++    objects[0] = item(121).object; objects[1] = item(122).object;
++    objects[0].objectStack.resize(2); objects[0].ubNumberOfObjects = 2;
++    auto put = [&](int n, bool overwrite) { return AddItemsToUnLoadedSector(2,1,0,100,n,objects,2,1,-9,-3,overwrite); };
++    const UINT64 green = TAKEN_BY_MILITIA_TABOO_GREEN, blue = TAKEN_BY_MILITIA_TABOO_BLUE;
++    objects[0][0]->data.sObjectFlag = green;
++    objects[0][1]->data.sObjectFlag = blue;
++    watched = &objects[1];
++    interrupt(1,[&]{put(2,true);});
++    CHECK(!objects[0][0]->data.sObjectFlag && objects[0][1]->data.sObjectFlag == blue);
++    CHECK(gAllWorldItems.Items[0][0].object.usItem == 100);
++    watched = nullptr;
++    for (int k=0; k<16; ++k) {
++        auto bits = [&](int m){ return (m&1 ? green : 0) | (m&2 ? blue : 0); };
++        objects[0][0]->data.sObjectFlag = bits(k);
++        objects[0][1]->data.sObjectFlag = bits(k>>2);
++        objects[1][0]->data.sObjectFlag = green;
++        warning = -1;
++        CHECK(put(2,true) && warning >= 0);
++        for (int i=0; i<2; ++i) {
++            auto& a = gAllWorldItems.Items[0][i];
++            int m = k>>(2*i);
++            CHECK(a.usFlags == (0x401 | (m&1 ? 0x4000 : 0) | (m&2 ? 0x2000 : 0)));
++            CHECK(a.bVisible == -3 && a.ubLevel == 2 && a.bRenderZHeightAboveLevel == -9);
++            CHECK(a.object.usItem == 121+i && !objects[0][i]->data.sObjectFlag);
++            CHECK(a.object[0]->data.sObjectFlag == (i ? green : bits(k)));
++        }
++        CHECK(objects[1][0]->data.sObjectFlag == green);
++        ++cases;
++    }
++    store(65537);
++    gAllWorldItems.Items[0][65536].fExists = FALSE;
++    CHECK(put(2,false) && gAllWorldItems.NumItems[0] == 65538);
++    CHECK(gAllWorldItems.Items[0][65536].object.usItem == 121 && gAllWorldItems.Items[0][65537].object.usItem == 122);
++    CHECK(put(0,false) && put(0,true) && !gAllWorldItems.Items[0][65537].fExists);
++    store(0);
++    CHECK(put(2,false) && gAllWorldItems.NumItems[0] == 2);
++}
++static void reachItems() {
++    auto run = []{ HandleAllReachAbleItemsInTheSector(1,1,0); };
++    guiNumWorldItems = 0;
++    run(); CHECK(!flooded);
++    guiNumWorldItems = 1;
++    gWorldItems.assign(2,item());
++    auto& a = gWorldItems[0];
++    a.sGridNo = 55;
++    static MAP_ELEMENT tiles[100]{};
++    static UINT8 costs[100][MAXDIR][2]{};
++    gpWorldLevelData = tiles;
++    gubWorldMovementCosts = costs;
++    auto& m = gMapInformation;
++    m.sCenterGridNo=11; m.sNorthGridNo=12; m.sEastGridNo=13; m.sSouthGridNo=14; m.sWestGridNo=15; m.sIsolatedGridNo=-1;
++    interrupt(3,run);
++    for (auto p : {&m.sCenterGridNo,&m.sNorthGridNo,&m.sEastGridNo,&m.sSouthGridNo,&m.sWestGridNo}) {
++        dirs=0; run(); CHECK(flooded == *p && isolated == -1); *p = -1;
++    }
++    m.sCenterGridNo=42; m.sIsolatedGridNo=77;
++    gbPlayerNum=0;
++    auto& team = gTacticalStatus.Team[0];
++    team.bFirstID=1; team.bLastID=3;
++    for (int i=1;i<=3;++i) {
++        MercPtrs[i]=&Menptr[i];
++        auto& s=Menptr[i];
++        s.bActive=TRUE; s.stats.bLife=60; s.sSectorX=1; s.sSectorY=1; s.bSectorZ=0;
++    }
++    for (int k=0;k<6;++k) {
++        auto& s=Menptr[3];
++        s.bActive=k!=0; s.stats.bLife=k==1 ? 0 : 60; s.sSectorX=k==2 ? 2 : 1;
++        s.sSectorY=k==3 ? 2 : 1; s.bSectorZ=k==4 ? 1 : 0;
++        paths=dirs=0; run();
++        CHECK(paths == (k==5 ? 3 : 2) && isolated == (k==5 ? 77 : -1));
++    }
++    m.sIsolatedGridNo=-1;
++    for (int mask=0;mask<64;++mask) for (int option=0;option<4;++option) {
++        a.usFlags=0x8220; a.fExists=!(mask&1); a.object[0]->data.bTrap=mask&2 ? 1 : -1;
++        owned=mask&4; a.object.usItem=mask&8 ? CHALICE : 100;
++        tiles[55].uiFlags=mask&16 ? MAPELEMENT_REACHABLE : 0;
++        a.ubLevel=mask&32 ? 1 : 0;
++        for (int j=0;j<4;++j) {
++            tiles[56+2*j].uiFlags=MAPELEMENT_REACHABLE;
++            costs[55][gOppositeDirection[2*j]][0]= j==option ? 253 : (j&1 ? 252 : 254);
++        }
++        dirs=calls=0; run();
++        CHECK(calls == !(mask&3) && dirs == (mask ? 0 : option+1));
++        CHECK(a.usFlags == ((mask&1) || !(mask&14) ? 0x8220 : 0x8020));
++        ++cases;
++    }
++    a=item(); a.sGridNo=55; a.usFlags=0;
++    gWorldItems[1].sGridNo=56; guiNumWorldItems=2; owned=0;
++    interrupt(4,run); CHECK(a.usFlags == 0x200);
++    run(); CHECK(gWorldItems[1].usFlags == 0x200);
++}
++static void loadItems() {
++    auto run=[] { return LoadAndAddWorldItemsFromTempFile(2,1,0); };
++    store(0); calls=0;
++    SectorInfo[1].uiFlags = 0;
++    CHECK(run() && !trash && !calls);
++    store(2); gAllWorldItems.NumItems[0]=0;
++    SectorInfo[1].uiFlags |= SF_ALREADY_LOADED;
++    interrupt(5,run);
++    CHECK(run() && trash == 2 && !calls);
++    gAllWorldItems.NumItems[0]=2;
++    auto& v=gAllWorldItems.Items[0];
++    for (int i=0;i<2;++i) {
++        v[i]=item(100+i); v[i].bVisible=-2; v[i].ubLevel=3;
++    }
++    interrupt(7,run); CHECK(calls == 2);
++    v[1].fExists=FALSE; v[0].usFlags=2;
++    calls=0; interrupt(6,run); CHECK(!calls);
++    for (int k=0;k<16;++k) {
++        calls=radius=0;
++        nearest=k&1 ? 99 : 100;
++        fallback=k&2 ? 0 : -1;
++        v[0].usFlags=(k&4 ? 2 : 0) | (k&8 ? 0x400 : 0);
++        int before=trash;
++        CHECK(run() && calls == 1 && trash == before+1);
++        CHECK(radius == (k&4 ? (k&1 ? 5 : 515) : 0));
++        CHECK(poolGrid == (k&8 ? 42 : k&4 ? (k&1 ? 99 : k&2 ? 0 : 33) : 33));
++        CHECK(poolID == 9 && poolHeight == (k&8 ? -1 : -17));
++        CHECK(v[0].sGridNo == 33 && v[0].bRenderZHeightAboveLevel == -17);
++        ++cases;
++    }
++}
++int main() {
++    guiWorldRows=guiWorldCols=10;
++    gWorldSectorX=gWorldSectorY=1; gbWorldSectorZ=0;
++    countItems(); insertItems(); reachItems(); loadItems();
++    CHECK(cases == 864 && faults == 9);
++    printf("PASS: sector transfer sequences: %d, throws: %d\n",cases,faults);
++}

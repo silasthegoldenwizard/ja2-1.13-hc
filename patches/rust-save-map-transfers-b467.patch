@@ -1,0 +1,404 @@
+diff --git a/Tactical/Tactical Save.cpp b/Tactical/Tactical Save.cpp
+--- a/Tactical/Tactical Save.cpp
++++ b/Tactical/Tactical Save.cpp
+@@ -178,13 +178,23 @@
+ UINT32 NextMapFile(UINT32 flags, UINT32 first)
+ {
+ #ifdef P710_RUST_SAVE
+-	for (unsigned attempt = 0; attempt < 2; ++attempt)
+-	{
+-		const auto next = ja2_save_sector_file(flags, first);
+-		const auto confirmed = ja2_save_sector_file_confirm(flags, first, next);
+-		if (confirmed == 1 && next >= first && next <= MapFileCount) return next;
+-	}
+-	return MapFileCount + 1; // Unconfirmed, distinct from a confirmed end.
++	static_assert(MapFileCount == 10);
++	UINT32 result = MapFileCount + 1;
++	auto action = [&](UINT8 op, UINT32 value, bool publish) -> UINT32 {
++		if (publish != (op == 3)) return UINT32_MAX;
++		switch (op)
++		{
++		case 0: return first;
++		case 1: return ja2_save_sector_file(flags, first);
++		case 2: return ja2_save_sector_file_confirm(flags, first, value);
++		case 3:
++			if (value < first || value > MapFileCount) return 0;
++			result = value;
++			return 1;
++		default: return UINT32_MAX;
++		}
++	};
++	return RunHostedWrite(action, ja2_save_map_next) ? result : MapFileCount + 1;
+ #else
+ 	for (auto i = first; i < MapFileCount; ++i)
+ 		if (flags & MapFiles[i]) return i;
+@@ -192,6 +202,29 @@
+ #endif
+ }
+ 
++#ifdef P710_RUST_SAVE
++// Refresh flags at the start of each search, including after item callbacks.
++template<class Flags, class Transfer, class Effect>
++BOOLEAN VisitMapFiles(Flags flags, Transfer transfer, UINT32 mode, Effect effect)
++{
++	auto action = [&](UINT8 op, UINT32 value, bool apply) -> UINT32 {
++		if (apply != (op == 2 || op == 3 || op == 4 || op == 7 || op == 8)) return UINT32_MAX;
++		if (op == 0) return mode;
++		if (value >= MapFileCount) return UINT32_MAX;
++		if (op == 1) return NextMapFile(flags(), value);
++		if (op == 2) return transfer(MapFiles[value]) != FALSE;
++		return effect(op, MapFiles[value]);
++	};
++	return RunHostedWrite(action, ja2_save_map_visit);
++}
++
++template<class Flags, class Transfer>
++BOOLEAN VisitMapFiles(Flags flags, Transfer transfer)
++{
++	return VisitMapFiles(flags, transfer, 0, [](UINT8, UINT32) { return UINT32_MAX; });
++}
++}
++#else
+ // Read flags again after every transfer: callbacks may change later files.
+ template<class Flags, class Transfer>
+ BOOLEAN VisitMapFiles(Flags flags, Transfer transfer)
+@@ -200,9 +233,6 @@
+ 	{
+ 		const auto next = NextMapFile(flags(), first);
+ 		if (next == MapFileCount) break;
+-#ifdef P710_RUST_SAVE
+-		if (next > MapFileCount) return FALSE;
+-#endif
+ 		if (!transfer(MapFiles[next])) return FALSE;
+ 		first = next + 1;
+ 	}
+@@ -210,6 +240,7 @@
+ }
+ }
+ 
++#endif
+ BOOLEAN SaveMapTempFilesToSavedGameFile(HWFILE hFile)
+ {
+ 	auto* node = gpUndergroundSectorInfoHead;
+@@ -273,6 +304,87 @@
+ BOOLEAN	LoadMapTempFilesFromSavedGameFile(CHAR8** ppBuffer)
+ {
+ 	UNDERGROUND_SECTORINFO* TempNode = gpUndergroundSectorInfoHead;
++#ifdef P710_RUST_SAVE
++	static_assert(MAP_WORLD_X == 18 && MAP_WORLD_Y == 18 && MAP_ROW_H == 8 && MAP_ROW_I == 9);
++	auto visit = [&](UINT32 sector, UNDERGROUND_SECTORINFO* node) {
++		auto flags = [&]() -> UINT32& { return node ? node->uiFlags : SectorInfo[sector].uiFlags; };
++		// Native callbacks can update the node, including its coordinates.
++		auto x = [&] { return node ? node->ubSectorX : sector % 16 + 1; };
++		auto y = [&] { return node ? node->ubSectorY : sector / 16 + 1; };
++		auto z = [&] { return node ? node->ubSectorZ : 0; };
++		auto transfer = [&](UINT32 type) {
++			return RetrieveTempFileFromSavedGameBuffer(ppBuffer, type, x(), y(), z());
++		};
++		auto effect = [&](UINT8 op, UINT32 type) -> UINT32 {
++			switch (op)
++			{
++			case 3:
++				LoadWorldItemsFromTempFiles(x(), y(), z());
++				return 1;
++			case 4:
++				if (node) return 0;
++				gEnemyPreservedTempFileVersion[sector] = guiCurrentSaveGameVersion;
++				return 1;
++			case 5: return guiCurrentSaveGameVersion;
++			case 6: return (gTacticalStatus.uiFlags & LOADING_SAVED_GAME) != 0;
++			case 7:
++			{
++				CHAR8 name[128];
++				GetMapTempFileName(type, name, x(), y(), z());
++				FileDelete(name);
++				flags() &= ~type;
++				return 1;
++			}
++			case 8:
++				if (node) return 0;
++				gCivPreservedTempFileVersion[sector] = guiCurrentSaveGameVersion;
++				return 1;
++			default: return UINT32_MAX;
++			}
++		};
++		return VisitMapFiles(flags, transfer, node ? 2 : 1, effect);
++	};
++	auto action = [&](UINT8 op, UINT32 value, bool apply) -> UINT32 {
++		if (apply != (op == 3 || (op >= 5 && op <= 8) || op == 10 || op == 11)) return UINT32_MAX;
++		switch (op)
++		{
++		case 0: return guiCurrentSaveGameVersion;
++		case 1: return (gTacticalStatus.uiFlags & LOADING_SAVED_GAME) != 0;
++		case 2: return gMercProfiles[GABBY].bMercStatus != MERC_IS_DEAD;
++		case 3:
++			SectorInfo[SECTOR(14, MAP_ROW_L)].uiFlags &= ~SF_USE_ALTERNATE_MAP;
++			SectorInfo[SECTOR(8, MAP_ROW_L)].uiFlags &= ~SF_USE_ALTERNATE_MAP;
++			return 1;
++		case 4: return Random(2);
++		case 5:
++		{
++			if (value != 0x080b && value != 0x0904) return 0;
++			const auto x = value & 255;
++			const auto y = value >> 8;
++			SectorInfo[SECTOR(x,y)].uiFlags |= SF_USE_ALTERNATE_MAP;
++			gMercProfiles[GABBY].sSectorX = x;
++			gMercProfiles[GABBY].sSectorY = y;
++			return 1;
++		}
++		case 6:
++			ClearAllWorldItems();
++			return 1;
++		case 7: return value < 256 ? visit(value, nullptr) : 0;
++		case 8:
++			if (value > 100) return 0;
++			RenderProgressBar(0, value);
++			return 1;
++		case 9: return TempNode != nullptr;
++		case 10: return TempNode ? visit(0, TempNode) : 0;
++		case 11:
++			if (!TempNode) return 0;
++			TempNode = TempNode->next;
++			return 1;
++		default: return UINT32_MAX;
++		}
++	};
++	return RunHostedWrite(action, ja2_save_map_load);
++#else
+ 	UINT32	uiPercentage;
+ 	UINT32	iCounter = 0;
+ 
+@@ -353,6 +465,8 @@
+ 		})) return FALSE;
+ 	}
+ 	return TRUE;
++#endif
++
+ }
+ 
+ 
+@@ -1456,6 +1570,22 @@
+ {
+ 	CHAR8		zMapName[ 128 ];
+ 
++#ifdef P710_RUST_SAVE
++	bool named = false;
++	auto action = [&](UINT8 op, UINT32 value, bool apply) -> UINT32 {
++		if (value || apply != (op == 1)) return 0;
++		if (op == 0 && !named)
++		{
++			GetMapTempFileName(uiType, zMapName, sMapX, sMapY, bMapZ);
++			named = true;
++			return 1;
++		}
++		if (op != 1 || !named) return 0;
++		named = false;
++		return SaveFilesToSavedGame(zMapName, hFile);
++	};
++	return RunHostedWrite(action, ja2_save_map_add);
++#else
+ 	GetMapTempFileName( uiType, zMapName, sMapX, sMapY, bMapZ );
+ 
+ 	//Save the map temp file to the saved game file
+@@ -1463,6 +1593,7 @@
+ 		return( FALSE );
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ 
+@@ -1471,6 +1602,22 @@
+ {
+ 	CHAR8		zMapName[128];
+ 
++#ifdef P710_RUST_SAVE
++	bool named = false;
++	auto action = [&](UINT8 op, UINT32 value, bool apply) -> UINT32 {
++		if (value || apply != (op == 1)) return 0;
++		if (op == 0 && !named)
++		{
++			GetMapTempFileName(uiType, zMapName, sMapX, sMapY, bMapZ);
++			named = true;
++			return 1;
++		}
++		if (op != 1 || !named) return 0;
++		named = false;
++		return LoadFilesFromSavedGame(zMapName, ppBuffer);
++	};
++	return RunHostedWrite(action, ja2_save_map_retrieve);
++#else
+ 	GetMapTempFileName(uiType, zMapName, sMapX, sMapY, bMapZ);
+ 
+ 	//Load the map temp file from the saved game file
+@@ -1478,6 +1625,7 @@
+ 		return(FALSE);
+ 
+ 	return(TRUE);
++#endif
+ }
+ 
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1413,11 +1413,13 @@
+ target_link_libraries(p710_native_map_file_save_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ foreach(symbol IN ITEMS _Z17RenderProgressBarhj _Z20SaveFilesToSavedGamePcj _Z22LoadFilesFromSavedGamePcPS_
++    _Z9NewRandomj _Z18ClearAllWorldItemsv
+     _Z14FileExistsNoDBPKc _Z10FileDeletePKc)
+   target_link_options(p710_native_map_file_save_tests PRIVATE "LINKER:--wrap=${symbol}")
+ endforeach()
+ add_test(NAME save.map_knowledge_matrix COMMAND p710_native_map_file_save_tests --map-knowledge)
+ add_test(NAME save.map_temp_write_matrix COMMAND p710_native_map_file_save_tests --map-temp-write)
++add_test(NAME save.map_transfers_matrix COMMAND p710_native_map_file_save_tests --map-transfers)
+ add_test(NAME save.mapfiles_matrix COMMAND p710_native_map_file_save_tests --mapfiles)
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_map_file_save_tests p710_rust_save_header)
+diff --git a/tests/native-core/native_map_file_save_tests.cpp b/tests/native-core/native_map_file_save_tests.cpp
+--- a/tests/native-core/native_map_file_save_tests.cpp
++++ b/tests/native-core/native_map_file_save_tests.cpp
+@@ -31,6 +31,8 @@
+ std::array<UINT32*,4> flags;
+ unsigned calls, stop, progress, items, deletes, cases;
+ bool loading, recording, mutate;
++bool probe, changeNode;
++unsigned randomCalls, draw, clears, throwAt;
+ CHAR8 input[256];
+ void expect(bool ok, const char* text) {
+     if (!ok) {
+@@ -299,7 +301,15 @@
+ }
+ extern "C" BOOLEAN __wrap__Z22LoadFilesFromSavedGamePcPS_(STR path, CHAR8** cursor) {
+     expect(loading && *cursor==input+calls, "read cursor");
+-    if (!transfer(path)) return FALSE;
++    if (!transfer(path)) {
++        if (throwMap) throw calls;
++        return FALSE;
++    }
++    if (probe) {
++        expect(clears == 1, "clear before restore");
++        gfBufferLoadFailed = TRUE;
++        if (changeNode && calls == 1) underground[0].next = &underground[1];
++    }
+     ++*cursor;
+     return TRUE;
+ }
+@@ -317,8 +327,68 @@
+ }
+ extern "C" void __wrap__Z17RenderProgressBarhj(UINT8 bar,UINT32 percent) {
+     expect(loading && !bar && percent==++progress*100/255, "surface progress");
++    if (throwAt == 3 && progress == 255) throw throwAt;
++}
++extern "C" UINT32 __real__Z9NewRandomj(UINT32);
++extern "C" UINT32 __wrap__Z9NewRandomj(UINT32 limit) {
++    if (!probe) return __real__Z9NewRandomj(limit);
++    expect(limit == 2 && !clears && !randomCalls++, "one draw before clear");
++    for (unsigned x : {8u,14u})
++        expect(!(SectorInfo[11*16+x-1].uiFlags & SF_USE_ALTERNATE_MAP), "old flag cleared before draw");
++    if (throwAt == 1) throw throwAt;
++    return draw;
++}
++extern "C" void __real__Z18ClearAllWorldItemsv();
++extern "C" void __wrap__Z18ClearAllWorldItemsv() {
++    if (!probe) return __real__Z18ClearAllWorldItemsv();
++    ++clears;
++    gpUndergroundSectorInfoHead = nullptr;
++    if (throwAt == 2) throw throwAt;
+ }
+ namespace {
++void legacy(unsigned version, bool restoring, bool alive, unsigned choice, unsigned fault) {
++    ++cases;
++    probe = loading = changeNode = true;
++    gGameExternalOptions.fNewRandom = TRUE;
++    calls = stop = progress = randomCalls = clears = 0;
++    throwAt = fault;
++    draw = choice;
++    gfBufferLoadFailed = FALSE;
++    guiCurrentSaveGameVersion = version;
++    gTacticalStatus.uiFlags = restoring ? LOADING_SAVED_GAME : 0;
++    auto& gabby = gMercProfiles[GABBY];
++    gabby.bMercStatus = alive ? 0 : MERC_IS_DEAD;
++    gabby.sSectorX = gabby.sSectorY = 1;
++    for (auto& s : SectorInfo) s.uiFlags = 0;
++    for (unsigned x : {8u,14u}) SectorInfo[11*16+x-1].uiFlags = SF_USE_ALTERNATE_MAP;
++    gpUndergroundSectorInfoHead = underground.data();
++    underground[0].next = nullptr;
++    files.clear();
++    prepare(2,512,13,9,2);
++    prepare(3,512,4,2,1);
++#ifdef P710_RUST_SAVE
++    resetDecisions();
++#endif
++    auto cursor = input;
++    try {
++        expect(LoadMapTempFilesFromSavedGameFile(&cursor) && !fault, "legacy load");
++    } catch (unsigned at) {
++        expect(fault && at == fault, "legacy exception");
++    }
++    const bool move = version < 81 && restoring && alive;
++    expect(randomCalls == unsigned(move) && clears == unsigned(fault != 1), "draw and clear order");
++    const int x = choice ? 11 : 4, y = choice ? 8 : 9;
++    expect(gabby.sSectorX == (move && fault != 1 ? x : 1) &&
++           gabby.sSectorY == (move && fault != 1 ? y : 1), "GABBY location");
++    for (int i = 0; i < 256; ++i) {
++        const bool alt = move ? fault != 1 && i == (y-1)*16+x-1 : i == 183 || i == 189;
++        expect(SectorInfo[i].uiFlags == (alt ? SF_USE_ALTERNATE_MAP : 0u), "alternate sectors");
++    }
++    expect(progress == (!fault ? 256u : fault == 3 ? 255u : 0u) && calls == (fault ? 0u : 2u)
++           && cursor == input + calls && bool(gfBufferLoadFailed) == !fault, "live next, flag and cursor");
++    probe = changeNode = false;
++    gfBufferLoadFailed = FALSE;
++}
+ void run(bool load, unsigned bits, unsigned version, bool restoring, unsigned fail, bool change, unsigned rejectedZone=4, unsigned completed=0) {
+     ++cases;
+     files.clear();
+@@ -340,7 +410,13 @@
+     if (revealNext) for (auto* word : flags) *word=mask(1);
+ #endif
+     CHAR8* cursor=input;
+-    const auto ok=load ? LoadMapTempFilesFromSavedGameFile(&cursor) : SaveMapTempFilesToSavedGameFile(stream);
++    BOOLEAN ok = FALSE;
++    try {
++        ok=load ? LoadMapTempFilesFromSavedGameFile(&cursor) : SaveMapTempFilesToSavedGameFile(stream);
++        expect(!throwMap, "missing transfer exception");
++    } catch (unsigned at) {
++        expect(throwMap && at == fail, "nested transfer exception");
++    }
+ #ifdef P710_RUST_SAVE
+     expect(decisions && decisions==confirmations, "paired map file dispatch");
+     if (persistent)
+@@ -471,12 +547,31 @@
+     dispatch=argc==2 && !std::strcmp(argv[1],"--mapfiles-dispatch");
+ #endif
+     const bool mapWrite = argc == 2 && !std::strcmp(argv[1], "--map-temp-write");
+-    if (!mapWrite && !dispatch && !recording && (argc!=2 || std::strcmp(argv[1],"--mapfiles"))) return 2;
++    const bool transfers = argc == 2 && !std::strcmp(argv[1],"--map-transfers");
++    if (!transfers && !mapWrite && !dispatch && !recording && (argc!=2 || std::strcmp(argv[1],"--mapfiles"))) return 2;
+     gMercProfiles[GABBY].bMercStatus=MERC_IS_DEAD;
+     underground[0].ubSectorX=13; underground[0].ubSectorY=9; underground[0].ubSectorZ=2;
+     underground[1].ubSectorX=4; underground[1].ubSectorY=2; underground[1].ubSectorZ=1;
+     underground[0].next=&underground[1]; gpUndergroundSectorInfoHead=underground.data();
+     flags={&SectorInfo[0].uiFlags,&SectorInfo[255].uiFlags,&underground[0].uiFlags,&underground[1].uiFlags};
++    if (transfers) {
++        for (bool load : {false,true}) for (unsigned fail=1; fail<=40; ++fail) {
++            throwMap = true;
++            run(load,1023,77,true,fail,false);
++            throwMap = false;
++            run(load,1023,77,true,0,false);
++        }
++        for (unsigned version : {77u,78u,80u,81u}) for (bool restoring : {false,true})
++            for (bool alive : {false,true}) for (unsigned choice : {0u,1u})
++                legacy(version,restoring,alive,choice,0);
++        for (unsigned fault : {1u,2u,3u}) {
++            legacy(80,true,true,1,fault);
++            legacy(80,true,true,0,0);
++        }
++        expect(cases == 198, "transfer count");
++        std::puts("PASS: 198 map transfer and legacy sequences");
++        return 0;
++    }
+     if (mapWrite) {
+         for (unsigned cut = 1; cut <= 259; ++cut) for (bool throwing : {false, true}) {
+             mapSequence(cut, throwing);

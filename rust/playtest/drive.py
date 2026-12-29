@@ -39,6 +39,73 @@ def check(condition, message):
         raise RuntimeError(message)
 
 
+def pool_host_counts(data, game):
+    """Resolve the observed callback against the game that produced the counts."""
+    hosts = ("ja2_save_pool_query_lookup", "ja2_save_pool_locator_handle",
+             "ja2_save_pool_graphic_add", "ja2_save_pool_graphic_remove",
+             "ja2_save_pool_move_clear", "ja2_save_pool_move_unburied", "ja2_save_pool_move_remove",
+             "ja2_save_pool_move_transfer", "ja2_save_pool_move_drag",
+             "ja2_save_pool_insert_start", "ja2_save_pool_insert_finish", "ja2_save_pool_insert_add",
+             "ja2_save_pool_insert_indexed", "ja2_save_pool_insert_internal")
+    if not any(name in data for name in hosts):
+        return data
+    symbols = sp.check_output(["nm", "-SC", "--defined-only", game], text=True)
+
+    def address(symbol):
+        hits = re.findall(r"^([0-9a-fA-F]+) [0-9a-fA-F]+ [tT] " + re.escape(symbol) + "$", symbols, re.M)
+        check(len(hits) == 1, f"Fehlendes oder mehrdeutiges Spielsymbol: {symbol}")
+        return int(hits[0], 16)
+
+    kinds = ("PoolQueryHost", "PoolLocatorHost", "PoolGraphicAddHost", "PoolGraphicRemoveHost",
+             "PoolMoveClearHost", "PoolMoveUnburiedHost", "PoolMoveRemoveHost",
+             "PoolMoveTransferHost", "PoolMoveDragHost", "PoolInsertStartHost", "PoolInsertFinishHost",
+             "PoolInsertAddHost", "PoolInsertIndexedHost", "PoolInsertInternalHost")
+    callbacks = {name: address(f"ObjectWriteHost<(anonymous namespace)::{kind}>::Event"
+                               "(void*, unsigned char, unsigned int, unsigned char)")
+                 for name, kind in zip(hosts, kinds, strict=True) if name in data}
+    check(len(set(callbacks.values())) == len(callbacks), "Nicht unterscheidbare Pool-Hosts")
+    # Classify the caller, independently of which native wrapper it chose.
+    callers = ("LoadWorldItemsFromMap(signed char**, float, int)::$_0::operator()(unsigned char, unsigned int, bool) const",
+               "ExtraItemsEndElementHandle(void*, char const*)",
+               "(anonymous namespace)::SectorTransferHost::operator()(unsigned char, unsigned int, bool)")
+    ranges = [(int(start, 16), int(size, 16), callers.index(symbol))
+              for start, size, symbol in re.findall(r"^([0-9a-f]+) ([0-9a-f]+) [tT] (.+)$", symbols, re.M)
+              if symbol in callers]
+    rows = []
+    for line in data.splitlines():
+        name, _, rest = line.partition(" ")
+        if name in hosts:
+            native = name in hosts[11:13]
+            extra = 3 if native else 2 if name == hosts[13] else 0
+            pairs = r"(?: [0-9]+ [0-9]+)*" if native else ""
+            check(re.fullmatch(r"[0-9]+" + r" [0-9]+" * (3 + extra) + pairs, rest), f"Fehlende Pool-Spur: {name}")
+            calls, status, visits, offset, *results = map(int, rest.split())
+            expected = (callbacks[name] - address("__wrap_" + name)) % (1 << 64)
+            check(visits == calls and offset == (expected if calls else 0),
+                  f"Abweichender nativer Aufruf: {name}")
+            if native:
+                base = address("count_" + name)
+                totals = [0, 0, 0, 0]
+                seen = set()
+                for delta, count in zip(results[3::2], results[4::2], strict=True):
+                    check(delta < 2**64 and delta not in seen and count > 0, f"Ungültige Aufrufstelle: {name}")
+                    seen.add(delta)
+                    pc = (base + delta - 1) % (1 << 64)
+                    matches = [kind for start, size, kind in ranges if start <= pc < start + size]
+                    check(len(matches) <= 1, f"Mehrdeutige Aufrufstelle: {name}")
+                    totals[matches[0] if matches else 3] += count
+                check(sum(totals) == results[2], f"Fehlende Aufrufstellen: {name}")
+                results[3:] = totals
+            if name in hosts[2:]:
+                line = f"{name} {calls} {status} {hosts.index(name)} {visits}"
+                line += "".join(f" {value}" for value in results)
+            else:
+                query, locator = (visits, 0) if name == hosts[0] else (0, visits)
+                line = f"{name} {calls} {status} {query} {locator}"
+        rows.append(line)
+    return "\n".join(rows) + "\n"
+
+
 def aim_inputs(data):
     rows = []
     for line in data.splitlines():
@@ -1449,7 +1516,7 @@ def run(args, profile):
     if args.late_load_failure or args.late_reader_failure or args.late_team_failure or args.late_clock_failure or args.late_event_failure or args.late_laptop_failure or args.late_profile_failure:
         result["late_load"] = campaign.late_load
     if args.rust_calls:
-        result["rust_calls"] = counts.read_text()
+        result["rust_calls"] = pool_host_counts(counts.read_text(), args.game)
         result["rust_fields"] = (profile / "rust-fields.dat").read_text()
         result["screen_cycles"] = list(map(int, (profile / "screen-cycles.dat").read_text().split()))
     return result

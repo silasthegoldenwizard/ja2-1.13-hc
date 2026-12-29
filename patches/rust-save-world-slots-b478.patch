@@ -1,0 +1,427 @@
+diff --git a/Tactical/World Items.cpp b/Tactical/World Items.cpp
+--- a/Tactical/World Items.cpp
++++ b/Tactical/World Items.cpp
+@@ -824,18 +824,151 @@
+ 	}
+ }
+ 
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++UINT32 GetFreeWorldItemIndex(void);
++UINT32 GetNumUsedWorldItems(void);
++namespace {
++static_assert(WORLD_ITEM_ARMED_BOMB == 0x40 && IC_BOMB == 0x200);
++static_assert(BOMB_TIMED == 1 && BOMB_REMOTE == 2);
++enum SlotAction : UINT8 {
++    SlotInVector = 0,
++    SlotLive = 1,
++    SlotResize = 2,
++    SlotOutput = 3,
++    SlotCount = 4,
++    SlotSyncCount = 5,
++    SlotUsed = 6,
++    SlotGrow = 7,
++    SlotOutside = 8,
++    SlotWarn = 9,
++    SlotFree = 10,
++    SlotMark = 11,
++    SlotGrid = 12,
++    SlotLevel = 13,
++    SlotFlags = 14,
++    SlotVisible = 15,
++    SlotHeight = 16,
++    SlotSoldier = 17,
++    SlotCopyObject = 18,
++    SlotInputFlags = 19,
++    SlotClass = 20,
++    SlotDetonator = 21,
++    SlotArm = 22,
++    SlotAddBomb = 23,
++    SlotNetwork = 24,
++    SlotClient = 25,
++    SlotSoldierId = 26,
++    SlotNobody = 27,
++    SlotOwner = 28,
++    SlotSetOwner = 29,
++    SlotResolve = 30,
++    SlotTeam = 31,
++    SlotServer = 32,
++    SlotLocalIndex = 33,
++    SlotLocalTeam = 34,
++    SlotLocalOrigin = 35,
++    SlotSend = 36,
++    SlotArgument = 37,
++    SlotStoredFlags = 38,
++    SlotRemoveBomb = 39,
++    SlotClear = 40,
++};
++
++struct WorldSlotHost {
++    INT32 argument = 0;
++    OBJECTTYPE* object = nullptr;
++    UINT8 level = 0;
++    UINT16 flags = 0;
++    INT8 height = 0;
++    INT8 visible = 0;
++    SoldierID soldier = NOBODY;
++    SOLDIERTYPE* owner = nullptr;
++    UINT32 result = 0;
++
++    UINT32 operator()(UINT8 action, UINT32 value, bool) {
++        switch (action) {
++            case SlotInVector: return value < gWorldItems.size();
++            case SlotLive: return gWorldItems[value].fExists;
++            case SlotResize: ResizeWorldItems(); break;
++            case SlotOutput: result = value; break;
++            case SlotCount: return guiNumWorldItems;
++            case SlotSyncCount:
++                guiNumWorldItems = static_cast<UINT32>(gWorldItems.size());
++                return guiNumWorldItems;
++            case SlotUsed: return GetNumUsedWorldItems();
++            case SlotGrow: gWorldItems.resize(value); break;
++            case SlotOutside: return TileIsOutOfBounds(argument);
++            case SlotWarn:
++#ifdef JA2BETAVERSION
++                ScreenMsg(FONT_MCOLOR_LTYELLOW, MSG_BETAVERSION,
++                    L"Error: Item %d was given invalid grid location %d. Please report", object->usItem, argument);
++#endif
++                break;
++            case SlotFree: return GetFreeWorldItemIndex();
++            case SlotMark: gWorldItems[value].fExists = TRUE; break;
++            case SlotGrid: gWorldItems[value].sGridNo = argument; break;
++            case SlotLevel: gWorldItems[value].ubLevel = level; break;
++            case SlotFlags: gWorldItems[value].usFlags = flags; break;
++            case SlotVisible: gWorldItems[value].bVisible = visible; break;
++            case SlotHeight: gWorldItems[value].bRenderZHeightAboveLevel = height; break;
++            case SlotSoldier: gWorldItems[value].soldierID = soldier; break;
++            case SlotCopyObject: gWorldItems[value].object = *object; break;
++            case SlotInputFlags: return flags;
++            case SlotClass: return Item[object->usItem].usItemClass;
++            case SlotDetonator: return (*object)[0]->data.misc.bDetonatorType;
++            case SlotArm: gWorldItems[value].usFlags |= WORLD_ITEM_ARMED_BOMB; break;
++            case SlotAddBomb: return AddBombToWorld(static_cast<INT32>(value));
++            case SlotNetwork: return is_networked;
++            case SlotClient: return is_client;
++            case SlotSoldierId: return soldier.i;
++            case SlotNobody: return static_cast<UINT16>(NOBODY);
++            case SlotOwner: return gWorldItems[value].object[0]->data.misc.ubBombOwner;
++            case SlotSetOwner: soldier = SoldierID(value); return soldier.i;
++            case SlotResolve: owner = soldier; return owner != nullptr;
++            case SlotTeam: return owner->bTeam;
++            case SlotServer: return is_server;
++            case SlotLocalIndex: gWorldBombs[value].iMPWorldItemIndex = 0; break;
++            case SlotLocalTeam: gWorldBombs[value].ubMPTeamIndex = owner->bTeam; break;
++            case SlotLocalOrigin: gWorldBombs[value].bIsFromRemotePlayer = false; break;
++            case SlotSend:
++                // Use the caller's flags, even for an implicitly armed item.
++                send_plant_explosive(soldier, object->usItem, 99, flags, argument, level, value);
++                break;
++            case SlotArgument: return static_cast<UINT32>(argument);
++            case SlotStoredFlags: return gWorldItems[value].usFlags;
++            case SlotRemoveBomb: RemoveBombFromWorldByItemIndex(static_cast<INT32>(value)); break;
++            case SlotClear: gWorldItems[value].fExists = FALSE; break;
++            default: Assert(false); return 0;
++        }
++        return 1;
++    }
++};
++}
++#endif
++
+ UINT32 GetFreeWorldItemIndex(void)//dnl ch75 271013
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    WorldSlotHost host{};
++    RunHostedWrite(host, ja2_save_world_slots_free);
++    return host.result;
++#else
+ 	UINT32 uiCount;
+ 	for(uiCount=0; uiCount<gWorldItems.size(); uiCount++)
+ 		if(gWorldItems[uiCount].fExists == FALSE)
+ 			return(uiCount);
+ 	ResizeWorldItems();
+ 	return(uiCount);
++#endif
+ }
+ 
+ UINT32 GetNumUsedWorldItems( void )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    WorldSlotHost host{};
++    RunHostedWrite(host, ja2_save_world_slots_used);
++    return host.result;
++#else
+ 	UINT32 uiCount, uiNumItems;
+ 	uiNumItems = 0;
+ 
+@@ -848,10 +981,15 @@
+ 	}
+ 
+ 	return( uiNumItems );
++#endif
+ }
+ 
+ void ResizeWorldItems(void)//dnl ch75 271013
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    WorldSlotHost host{};
++    RunHostedWrite(host, ja2_save_world_slots_resize);
++#else
+ #ifdef INVFIX_Moa
+ 	// grow by 3/2 as a better strategy, minimum 10
+ 	guiNumWorldItems = max(10, guiNumWorldItems * 3 / 2);
+@@ -878,10 +1016,16 @@
+ #endif
+ 	}
+ #endif
++#endif
+ }
+ 
+ INT32 AddItemToWorld( INT32 sGridNo, OBJECTTYPE *pObject, UINT8 ubLevel, UINT16 usFlags, INT8 bRenderZHeightAboveLevel, INT8 bVisible, SoldierID soldierID )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    WorldSlotHost host{sGridNo, pObject, ubLevel, usFlags, bRenderZHeightAboveLevel, bVisible, soldierID};
++    RunHostedWrite(host, ja2_save_world_slots_add);
++    return static_cast<INT32>(host.result);
++#else
+ 	UINT32	iItemIndex;
+ 	INT32		iReturn;
+ 
+@@ -958,10 +1102,15 @@
+ 	}
+ 
+ 	return ( iItemIndex );
++#endif
+ }
+ 
+ void RemoveItemFromWorld( INT32 iItemIndex )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    WorldSlotHost host{iItemIndex};
++    RunHostedWrite(host, ja2_save_world_slots_remove);
++#else
+ 	// Ensure the item still exists, then if it's a bomb,
+ 	// remove the appropriate entry from the bomb table
+ 	if (gWorldItems[ iItemIndex ].fExists)
+@@ -972,6 +1121,7 @@
+ 		}
+ 		gWorldItems[ iItemIndex ].fExists = FALSE;
+ 	}
++#endif
+ }
+ 
+ void TrashWorldItems()
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1591,6 +1591,18 @@
+   target_link_options(p710_native_map_revealed_tests PRIVATE "LINKER:--wrap=${symbol}")
+ endforeach()
+ add_test(NAME save.map_revealed_matrix COMMAND p710_native_map_revealed_tests)
++add_executable(p710_native_world_slots_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_world_slots_tests.cpp")
++target_link_libraries(p710_native_world_slots_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++foreach(symbol IN ITEMS
++    _Znwm
++    _ZN10OBJECTTYPEaSERKS_
++    _Z20send_plant_explosive9SoldierIDthtjhj)
++  target_link_options(p710_native_world_slots_tests PRIVATE "LINKER:--wrap=${symbol}")
++endforeach()
++add_test(NAME save.world_slots_matrix COMMAND p710_native_world_slots_tests)
++
+ add_executable(p710_native_world_bombs_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_world_bombs_tests.cpp")
+ target_link_libraries(p710_native_world_bombs_tests PRIVATE
+diff --git a/tests/native-core/native_world_slots_tests.cpp b/tests/native-core/native_world_slots_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_world_slots_tests.cpp
+@@ -0,0 +1,188 @@
++#include "GameSettings.h"
++#include "Items.h"
++#include "Overhead.h"
++#include "World Items.h"
++#include "worlddef.h"
++#include "connect.h"
++#include <cstdio>
++#include <cstdlib>
++#include <exception>
++#include <new>
++
++UINT32 GetFreeWorldItemIndex();
++UINT32 GetNumUsedWorldItems();
++UINT32 GetNumUsedWorldBombs();
++
++namespace {
++unsigned cases, throws, sends, copies;
++bool failAllocation, failCopy, failSend;
++const OBJECTTYPE* watched;
++UINT16 originalFlags;
++struct Interrupted {};
++const auto fault = std::make_exception_ptr(Interrupted{});
++#define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "slot case %u line %d\n", cases, __LINE__); std::abort(); } } while (0)
++void fields(const WORLDITEM& item) {
++    CHECK(item.fExists == TRUE && item.sGridNo == 7 && item.ubLevel == 255);
++    CHECK(item.bVisible == -128 && item.bRenderZHeightAboveLevel == 127);
++    CHECK(item.soldierID == NOBODY && item.usFlags == originalFlags);
++}
++}
++
++extern "C" {
++void* __real__Znwm(size_t);
++void* __wrap__Znwm(size_t size) {
++    if (failAllocation && size == 101*sizeof(WORLDITEM)) {
++        failAllocation = false;
++        CHECK(guiNumWorldItems == 1 && gWorldItems.size() == 1);
++        throw std::bad_alloc();
++    }
++    return __real__Znwm(size);
++}
++}
++OBJECTTYPE& realAssign(OBJECTTYPE*, const OBJECTTYPE&) asm("__real__ZN10OBJECTTYPEaSERKS_");
++OBJECTTYPE& wrapAssign(OBJECTTYPE*, const OBJECTTYPE&) asm("__wrap__ZN10OBJECTTYPEaSERKS_");
++OBJECTTYPE& wrapAssign(OBJECTTYPE* dest, const OBJECTTYPE& src) {
++    if (&src == watched) {
++        ++copies;
++        CHECK(dest == &gWorldItems[1].object);
++        fields(gWorldItems[1]);
++        if (failCopy) std::rethrow_exception(fault);
++    }
++    return realAssign(dest, src);
++}
++extern "C" {
++void __wrap__Z20send_plant_explosive9SoldierIDthtjhj(SoldierID id, UINT16 item, UINT8 status,
++        UINT16 flags, UINT32 grid, UINT8 level, UINT32 slot) {
++    ++sends;
++    CHECK(id.i == 3 && item == 100 && status == 99 && flags == originalFlags);
++    CHECK(grid == 7 && level == 255 && slot == 1);
++    const auto& b = gWorldBombs[0];
++    CHECK(b.fExists && b.iItemIndex == 1 && b.iMPWorldItemIndex == 0);
++    CHECK(!b.bIsFromRemotePlayer && b.ubMPTeamIndex == MercPtrs[3]->bTeam);
++    CHECK(gWorldItems[1].soldierID == NOBODY && (gWorldItems[1].usFlags & WORLD_ITEM_ARMED_BOMB));
++    if (failSend) std::rethrow_exception(fault);
++}
++}
++
++int main() {
++    guiWorldCols = guiWorldRows = 10;
++    OBJECTTYPE object;
++    object.usItem = 100;
++    object.ubNumberOfObjects = 1;
++    CHECK(AddItemToWorld(-1, &object, 0, 0, 0, 0, NOBODY) == -1);
++    CHECK(AddItemToWorld(2147483647, &object, 0, 0, 0, 0, NOBODY) == -1);
++    CHECK(gWorldItems.empty() && !guiNumWorldItems);
++    ResizeWorldItems();
++    CHECK(gWorldItems.size() == 100 && guiNumWorldItems == 100);
++    gWorldItems[0].fExists = 255;
++    CHECK(GetNumUsedWorldItems() == 1 && GetFreeWorldItemIndex() == 1);
++    RemoveItemFromWorld(0);
++    CHECK(!gWorldItems[0].fExists);
++    for (unsigned mask = 0; mask < 256; ++mask) {
++        for (unsigned count = 0; count <= 8; ++count) {
++            ++cases;
++            gWorldItems.resize(8);
++            guiNumWorldItems = count;
++            unsigned used = 0, first = 8;
++            for (unsigned i = 0; i < 8; ++i) {
++                bool live = mask & (1u << i);
++                gWorldItems[i].fExists = live ? 255 : 0;
++                if (live && i < count) ++used;
++                if (!live && first == 8) first = i;
++            }
++            CHECK(GetNumUsedWorldItems() == used);
++            CHECK(GetFreeWorldItemIndex() == first);
++            CHECK(guiNumWorldItems == (first == 8 ? 108 : count));
++            CHECK(gWorldItems.size() == (first == 8 ? 108 : 8));
++        }
++    }
++    for (unsigned space = 0; space <= 100; ++space) {
++        ++cases;
++        gWorldItems.resize(100);
++        guiNumWorldItems = 777;
++        for (unsigned i = 0; i < 100; ++i) gWorldItems[i].fExists = i < 100-space;
++        ResizeWorldItems();
++        CHECK(guiNumWorldItems == (space < 50 ? 200 : 100));
++        CHECK(gWorldItems.size() == guiNumWorldItems && GetNumUsedWorldItems() == 100-space);
++    }
++    std::vector<WORLDITEM>(1).swap(gWorldItems);
++    gWorldItems[0].fExists = TRUE;
++    gWorldItems[0].sGridNo = 15;
++    guiNumWorldItems = 0;
++    failAllocation = true;
++    try { AddItemToWorld(7, &object, 1, 0, 0, 1, NOBODY); CHECK(false); }
++    catch (const std::bad_alloc&) { ++throws; }
++    CHECK(!failAllocation && guiNumWorldItems == 1 && gWorldItems.size() == 1);
++    CHECK(gWorldItems[0].fExists && gWorldItems[0].sGridNo == 15);
++    CHECK(AddItemToWorld(7, &object, 1, 0, 0, 1, NOBODY) == 1);
++    CHECK(guiNumWorldItems == 101 && gWorldItems[0].sGridNo == 15);
++    RemoveItemFromWorld(1);
++    originalFlags = 0x8001;
++    gWorldItems[1].object.usItem = 23;
++    auto add = [&](SoldierID id) { return AddItemToWorld(7, &object, 255, originalFlags, 127, -128, id); };
++    watched = &object;
++    failCopy = true;
++    try { add(NOBODY); CHECK(false); }
++    catch (const Interrupted&) { CHECK(std::current_exception() == fault); ++throws; }
++    fields(gWorldItems[1]);
++    CHECK(copies == 1 && gWorldItems[1].object.usItem == 23 && !guiNumWorldBombs);
++    failCopy = false;
++    watched = nullptr;
++    CHECK(add(NOBODY) == 2 && gWorldItems[2].object.usItem == 100);
++    RemoveItemFromWorld(2);
++    RemoveItemFromWorld(1);
++    SOLDIERTYPE soldier;
++    MercPtrs[3] = &soldier;
++    MercPtrs[4] = nullptr;
++    Item[100].usItemClass = IC_BOMB;
++    object[0]->data.misc.bDetonatorType = BOMB_REMOTE;
++    object[0]->data.misc.ubBombOwner = SoldierID(5);
++    is_networked = is_client = true;
++    soldier.bTeam = 0;
++    failSend = true;
++    try { add(NOBODY); CHECK(false); }
++    catch (const Interrupted&) { CHECK(std::current_exception() == fault); ++throws; }
++    CHECK(sends == 1 && gWorldItems[1].fExists && GetNumUsedWorldBombs() == 1);
++    failSend = false;
++    RemoveItemFromWorld(1);
++    CHECK(!gWorldItems[1].fExists && !GetNumUsedWorldBombs());
++    CHECK(add(NOBODY) == 1 && sends == 2);
++    RemoveItemFromWorld(1);
++    for (unsigned bits = 0; bits < 32; ++bits) {
++        is_networked = bits & 1;
++        is_client = bits & 2;
++        is_server = bits & 4;
++        Item[100].usItemClass = bits & 8 ? IC_BOMB : 0;
++        originalFlags = 0x8001 | (bits & 16 ? WORLD_ITEM_ARMED_BOMB : 0);
++        for (int type : {-1, 0, 1, 2, 3}) for (int team : {-1, 0, 1, 2})
++        for (int owner : {0, 1, 5, 6}) for (SoldierID id : {NOBODY, SoldierID(3)}) {
++            ++cases;
++            soldier.bTeam = team;
++            object[0]->data.misc.ubBombOwner = SoldierID(owner);
++            object[0]->data.misc.bDetonatorType = type;
++            auto& bomb = gWorldBombs[0];
++            bomb.iMPWorldItemIndex = -45;
++            bomb.ubMPTeamIndex = 254;
++            bomb.bIsFromRemotePlayer = true;
++            unsigned before = sends;
++            CHECK(add(id) == 1);
++            bool armed = (bits & 16) || ((bits & 8) && (type == 1 || type == 2));
++            bool sent = armed && (bits & 3) == 3 && id == NOBODY && owner == 5 &&
++                (team == 0 || (team == 1 && is_server));
++            const auto& item = gWorldItems[1];
++            CHECK(item.soldierID == id && item.object.usItem == 100);
++            CHECK(item.usFlags == (originalFlags | (armed ? WORLD_ITEM_ARMED_BOMB : 0)));
++            CHECK(sends == before + sent && GetNumUsedWorldBombs() == unsigned(armed));
++            if (!sent) CHECK(bomb.iMPWorldItemIndex == -45 && bomb.ubMPTeamIndex == 254 && bomb.bIsFromRemotePlayer);
++            RemoveItemFromWorld(1);
++            CHECK(!item.fExists && !GetNumUsedWorldBombs() && item.object.usItem == 100);
++            RemoveItemFromWorld(1);
++        }
++    }
++    is_networked = is_client = is_server = false;
++    MercPtrs[3] = nullptr;
++    std::free(gWorldBombs);
++    gWorldBombs = nullptr;
++    guiNumWorldBombs = 0;
++    std::printf("PASS: world slots sequences: %u, throws: %u, sends: %u\n", cases, throws, sends);
++}

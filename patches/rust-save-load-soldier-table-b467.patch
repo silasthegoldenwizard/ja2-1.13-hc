@@ -1,0 +1,196 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -10383,27 +10383,7 @@
+ namespace {
+ constexpr UINT32 ReadSoldier = 1, RecoverCost = 2, FixGermanNeutral = 4, ResetAttacker = 8;
+ 
+-#ifdef P710_RUST_SAVE
+-UINT32 SavedSoldierSlot(UINT32 version, UINT8 active)
+-{
+-	static_assert(TOTAL_SOLDIERS == 1284);
+-	return CheckedLoadDecision(ja2_save_soldier_slot_checked(version, active),
+-		[=] { return ja2_save_soldier_slot(version, active); },
+-		[=](UINT32 plan) {
+-			return !active ? plan == 0 : plan == ReadSoldier || plan == (ReadSoldier | ResetAttacker) ||
+-				plan == (ReadSoldier | ResetAttacker | FixGermanNeutral) ||
+-				plan == (ReadSoldier | ResetAttacker | FixGermanNeutral | RecoverCost);
+-		});
+-}
+-
+-UINT32 SavedKeyCount(UINT32 version, UINT8 present)
+-{
+-	static_assert(NUM_KEYS_OLD == 64 && NUM_KEYS == 255);
+-	return CheckedLoadDecision(ja2_save_soldier_keys_checked(version, present),
+-		[=] { return ja2_save_soldier_keys(version, present); },
+-		[=](UINT32 count) { return !present ? count == 0 : count == NUM_KEYS_OLD || count == NUM_KEYS; });
+-}
+-#else
++#ifndef P710_RUST_SAVE
+ UINT32 SavedSoldierSlot(UINT32 version, UINT8 active)
+ {
+ 	if (!active) return 0;
+@@ -10423,6 +10403,123 @@
+ 
+ BOOLEAN LoadSoldierStructure(CHAR8** ppBuffer)
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(TOTAL_SOLDIERS == 1284 && NUM_KEYS_OLD == 64 && NUM_KEYS == 255);
++    SoldierID ubId;
++    UINT8 ubOne = 1, ubActive = 1;
++    SOLDIERTYPE SavedSoldierInfo;
++    // Keep creation storage alive through path, keys and repairs, also on early exit.
++    std::optional<SOLDIERCREATE_STRUCT> creation;
++    SOLDIERTYPE* robot = nullptr;
++    Ja2SaveSoldierDecision answer{};
++    UINT32 slot = 0, version = 0, retry = UINT32_MAX;
++    UINT8 flag = 0;
++    bool keyDecision = false;
++    auto action = [&](UINT8 op, UINT32 arg) -> UINT32 {
++        auto& soldier = Menptr[slot];
++        switch (op) {
++        case 0:
++            if (arg >= TOTAL_SOLDIERS) return 0;
++            TacticalRemoveSoldier(static_cast<UINT16>(arg));
++            return 1;
++        case 1: RenderProgressBar(0, arg); return 1;
++        case 2:
++            if (arg >= TOTAL_SOLDIERS) return UINT32_MAX;
++            slot = arg;
++            return LoadDataFromBuffer(&ubActive, *ppBuffer, 1, "Soldier active flag") ? ubActive : UINT32_MAX;
++        case 3: return version = guiCurrentSaveGameVersion;
++        case 4:
++        case 5:
++            keyDecision = op == 5;
++            flag = static_cast<UINT8>(arg);
++            retry = UINT32_MAX;
++            answer = keyDecision ? ja2_save_soldier_keys_checked(version, flag)
++                                 : ja2_save_soldier_slot_checked(version, flag);
++            return answer.value;
++        case 6: return LoadDataFromBuffer(&ubOne, *ppBuffer, 1, "Soldier keys present") ? ubOne : UINT32_MAX;
++        case 7: return answer.complement;
++        case 8: return answer.copy;
++        case 9:
++            retry = keyDecision ? ja2_save_soldier_keys(version, flag) : ja2_save_soldier_slot(version, flag);
++            return retry;
++        case 10:
++            return CheckedLoadDecision(answer, [&] { return retry; }, [&](UINT32 value) {
++                if (!flag) return value == 0;
++                if (keyDecision) return value == NUM_KEYS_OLD || value == NUM_KEYS;
++                return value == ReadSoldier || value == (ReadSoldier | ResetAttacker) ||
++                    value == (ReadSoldier | ResetAttacker | FixGermanNeutral) ||
++                    value == (ReadSoldier | ResetAttacker | FixGermanNeutral | RecoverCost);
++            });
++        case 11: return SavedSoldierInfo.Load(ppBuffer);
++        case 12:
++            SavedSoldierInfo.pTempObject = NULL;
++            SavedSoldierInfo.pKeyRing = NULL;
++            SavedSoldierInfo.p8BPPPalette = NULL;
++            SavedSoldierInfo.p16BPPPalette = NULL;
++            memset(SavedSoldierInfo.pShades, 0, sizeof(UINT16*) * NUM_SOLDIER_SHADES);
++            memset(SavedSoldierInfo.pGlowShades, 0, sizeof(UINT16*) * 20);
++            SavedSoldierInfo.pCurrentShade = NULL;
++            SavedSoldierInfo.pThrowParams = NULL;
++            SavedSoldierInfo.pLevelNode = NULL;
++            SavedSoldierInfo.pExternShadowLevelNode = NULL;
++            SavedSoldierInfo.pRoofUILevelNode = NULL;
++            SavedSoldierInfo.pBackGround = NULL;
++            SavedSoldierInfo.pZBackground = NULL;
++            SavedSoldierInfo.pForcedShade = NULL;
++            SavedSoldierInfo.pMercPath = NULL;
++            memset(SavedSoldierInfo.pEffectShades, 0, sizeof(UINT16*) * NUM_SOLDIER_EFFECTSHADES);
++            return 1;
++        case 13: return ValidSoldierTarget187(SavedSoldierInfo.ubID.i);
++        case 14: {
++            auto& info = creation.emplace();
++            info.bTeam = SavedSoldierInfo.bTeam;
++            info.ubProfile = SavedSoldierInfo.ubProfile;
++            info.fUseExistingSoldier = TRUE;
++            info.pExistingSoldier = &SavedSoldierInfo;
++            return TacticalCreateSoldier(&info, &ubId) != nullptr;
++        }
++        case 15: return LoadMercPathToSoldierStructBuffer(ppBuffer, ubId);
++        // The saved slot receives keys and repairs even when creation returned another ID.
++        case 16: return soldier.pKeyRing != nullptr;
++        case 17: Assert(soldier.pKeyRing == NULL); return 1;
++        case 18:
++            if (arg != NUM_KEYS_OLD && arg != NUM_KEYS) return 0;
++            return LoadDataFromBuffer(soldier.pKeyRing, *ppBuffer, arg * sizeof(KEY_ON_RING),
++                                      arg == NUM_KEYS_OLD ? "Keys old" : "Keys");
++        case 19: creation.reset(); return 1;
++        case 20: return soldier.ubProfile != NO_PROFILE;
++        case 21: return gMercProfiles[soldier.ubProfile].sSalary;
++        case 22: return soldier.ubWhatKindOfMercAmI == MERC_TYPE__MERC;
++        case 23: return gMercProfiles[soldier.ubProfile].iMercMercContractLength;
++        case 24: return soldier.iTotalContractLength;
++        case 25: gMercProfiles[soldier.ubProfile].uiTotalCostToDate = arg; return 1;
++        case 26: return g_lang == i18n::Lang::de;
++        case 27: return soldier.bTeam == OUR_TEAM;
++        case 28: return soldier.aiData.bNeutral;
++        case 29: return soldier.bAssignment == ASSIGNMENT_POW;
++        case 30: soldier.aiData.bNeutral = FALSE; return 1;
++        case 31: soldier.ubNextToPreviousAttackerID = NOBODY; return 1;
++        case 32: return gMercProfiles[ROBOT].inv[VESTPOS] == SPECTRA_VEST;
++        case 33:
++            gMercProfiles[ROBOT].inv[VESTPOS] = SPECTRA_VEST_18;
++            gMercProfiles[ROBOT].inv[HELMETPOS] = SPECTRA_HELMET_18;
++            gMercProfiles[ROBOT].inv[LEGPOS] = SPECTRA_LEGGINGS_18;
++            gMercProfiles[ROBOT].bAgility = arg;
++            return 1;
++        case 34:
++            robot = FindSoldierByProfileID(ROBOT, FALSE);
++            return robot != nullptr;
++        case 35:
++            robot->inv[VESTPOS].usItem = SPECTRA_VEST_18;
++            robot->inv[HELMETPOS].usItem = SPECTRA_HELMET_18;
++            robot->inv[LEGPOS].usItem = SPECTRA_LEGGINGS_18;
++            robot->stats.bAgility = arg;
++            return 1;
++        default: return 0;
++        }
++    };
++    return save_block::Run(action, ja2_save_soldier_table_read);
++#else
+ 	UINT16		cnt;
+ 	UINT32		uiNumBytesRead = 0;
+ 	SoldierID	ubId;
+@@ -10510,9 +10607,6 @@
+ 			// Creation and path callbacks may have changed the version.
+ 			const auto current = guiCurrentSaveGameVersion;
+ 			const auto keys = SavedKeyCount(current, ubOne);
+-#ifdef P710_RUST_SAVE
+-			if (keys == UINT32_MAX || (keys && !Menptr[cnt].pKeyRing)) return FALSE;
+-#endif
+ 			const auto repairs = version == current ? plan : SavedSoldierSlot(current, 1);
+ 			if (repairs == UINT32_MAX) return FALSE;
+ 			if (keys)
+@@ -10565,6 +10659,7 @@
+ 	}
+ 
+ 	return(TRUE);
++#endif
+ }
+ 
+ 
+diff --git a/tests/native-core/native_save_header_tests.cpp b/tests/native-core/native_save_header_tests.cpp
+--- a/tests/native-core/native_save_header_tests.cpp
++++ b/tests/native-core/native_save_header_tests.cpp
+@@ -1099,6 +1099,18 @@
+     if (p.rendered != savedSlot + 1 || p.created++ || !info->fUseExistingSoldier ||
+         !info->pExistingSoldier || info->pExistingSoldier->pKeyRing || info->pExistingSoldier->pMercPath)
+         throw std::runtime_error("soldier creation order");
++    const auto& saved = *info->pExistingSoldier;
++    if (info->bTeam != saved.bTeam || info->ubProfile != saved.ubProfile ||
++        saved.pTempObject || saved.p8BPPPalette || saved.p16BPPPalette || saved.pCurrentShade ||
++        saved.pThrowParams || saved.pLevelNode || saved.pExternShadowLevelNode || saved.pRoofUILevelNode ||
++        saved.pBackGround || saved.pZBackground || saved.pForcedShade)
++        throw std::runtime_error("soldier creation fields");
++    for (unsigned i = 0; i < NUM_SOLDIER_SHADES; ++i)
++        if (saved.pShades[i]) throw std::runtime_error("soldier shade");
++    for (unsigned i = 0; i < 20; ++i)
++        if (saved.pGlowShades[i]) throw std::runtime_error("soldier glow");
++    for (unsigned i = 0; i < NUM_SOLDIER_EFFECTSHADES; ++i)
++        if (saved.pEffectShades[i]) throw std::runtime_error("soldier effect");
+     if (p.reject) return nullptr;
+     guiCurrentSaveGameVersion = afterCreate;
+     *id = createdSlot;

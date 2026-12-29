@@ -1,0 +1,1242 @@
+diff --git a/Tactical/Handle Items.cpp b/Tactical/Handle Items.cpp
+--- a/Tactical/Handle Items.cpp
++++ b/Tactical/Handle Items.cpp
+@@ -2107,8 +2107,143 @@
+ 	DoMessageBox( MSG_BOX_BASIC_STYLE, TacticalStr[ DISARM_BOOBYTRAP_PROMPT ], GAME_SCREEN, ( UINT8 )MSG_BOX_FLAG_YESNO, BoobyTrapMessageBoxCallBack, NULL );
+ }
+ 
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++#include "ObjectWriteHost.h"
++namespace {
++enum PoolInsertOp : UINT8 {
++    PICopyTemp,
++    PIAnimate,
++    PIHasTemp,
++    PIAudible,
++    PIWater,
++    PIBody,
++    PIHeavy,
++    PIDeepSound,
++    PIWaterSound,
++    PISplash,
++    PIImpact,
++    PIDrop,
++    PINotify,
++    PIDeleteTemp,
++    PILocal,
++    PIIndexed,
++    PIOutside,
++    PIReport,
++    PICenter,
++    PIWet,
++    PIRoof,
++    PISinks,
++    PIFlat,
++    PIGround,
++    PIForced,
++    PIZeroHeight,
++    PICorpse,
++    PIPlaceCorpse,
++    PICloneStack,
++    PILimit,
++    PICount,
++    PIEmptyTarget,
++    PISplit,
++    PIStructures,
++    PIOwnership,
++    PIAction,
++    PIFirst,
++    PIEligible,
++    PILow,
++    PIBase,
++    PIOpenable,
++    PIHideGraphic,
++    PIOpen,
++    PIConceal,
++    PIHeight,
++    PIGeneric,
++    PIDensity,
++    PIPixels,
++    PIMarkTop,
++    PINext,
++    PISwitch,
++    PIHidden,
++    PIBury,
++    PIWallSwitch,
++    PISetSwitch,
++    PIPressure,
++    PIPit,
++    PIMarkMine,
++    PIRedirect,
++    PIWorld,
++    PILookup,
++    PIGraphic,
++    PIBindHead,
++    PIAllocate,
++    PIInitialize,
++    PIMore,
++    PIAdvance,
++    PIAppend,
++    PIBindNew,
++    PIPresent,
++    PIVisibility,
++    PIVisible,
++    PIOnScreen,
++    PIRender,
++    PIDetails,
++    PIAdjust,
++    PIOutput,
++    PIGreen,
++    PITakeGreen,
++    PIBlue,
++    PITakeBlue,
++    PIPublish,
++};
++struct PoolInsertStartHost {
++    SOLDIERTYPE* soldier;
++    OBJECTTYPE* object;
++    UINT32 operator()(UINT8 op, UINT32, bool) {
++        switch (op) {
++            case PICopyTemp: OBJECTTYPE::CopyToOrCreateAt(&soldier->pTempObject, object); break;
++            case PIAnimate: soldier->PickDropItemAnimation(); break;
++            default: std::terminate();
++        }
++        return 0;
++    }
++};
++struct PoolInsertFinishHost {
++    SOLDIERTYPE* soldier;
++    INT32 grid = 0;
++    UINT16 item = 0;
++    void sound(UINT32 sample) {
++        PlayJA2Sample(sample, RATE_11025, SoundVolume(MIDVOLUME, grid), 1, SoundDir(grid));
++    }
++    UINT32 operator()(UINT8 op, UINT32, bool) {
++        switch (op) {
++            case PIHasTemp: return soldier->pTempObject != nullptr;
++            case PIAudible: return soldier->bVisible != -1;
++            case PIWater: {
++                const auto wet = Water(soldier->sGridNo, soldier->pathing.bLevel);
++                grid = soldier->sGridNo;
++                return wet;
++            }
++            case PIBody: item = soldier->pTempObject->usItem; return HasItemFlag(item, CORPSE);
++            case PIHeavy: return Item[item].ubWeight > 10;
++            case PIDeepSound: sound(ENTER_DEEP_WATER_1); break;
++            case PIWaterSound: sound(ENTER_WATER_1); break;
++            case PISplash: PlaySplashSound(grid); break;
++            case PIImpact: sound(THROW_IMPACT_2); break;
++            case PIDrop: AddItemToPool(soldier->sGridNo, soldier->pTempObject, 1, soldier->pathing.bLevel, 0, -1); break;
++            case PINotify: NotifySoldiersToLookforItems(); break;
++            case PIDeleteTemp: OBJECTTYPE::DeleteMe(&soldier->pTempObject); break;
++            default: std::terminate();
++        }
++        return 0;
++    }
++};
++}
++#endif
+ void SoldierHandleDropItem( SOLDIERTYPE *pSoldier )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    PoolInsertFinishHost host{pSoldier};
++    RunHostedWrite(host, ja2_save_pool_insert_finish);
++#else
+ 	// LOOK IN PANDING DATA FOR ITEM TO DROP, AND LOCATION
+ 	if ( pSoldier->pTempObject != NULL )
+ 	{
+@@ -2137,6 +2272,7 @@
+ 
+ 		OBJECTTYPE::DeleteMe( &pSoldier->pTempObject );
+ 	}
++#endif
+ }
+ 
+ 
+@@ -2309,9 +2445,14 @@
+ 
+ BOOLEAN SoldierDropItem( SOLDIERTYPE * pSoldier, OBJECTTYPE * pObj )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    PoolInsertStartHost host{pSoldier, pObj};
++    return RunHostedWrite(host, ja2_save_pool_insert_start);
++#else
+ 	OBJECTTYPE::CopyToOrCreateAt(&pSoldier->pTempObject, pObj);
+ 	pSoldier->PickDropItemAnimation( );
+ 	return( TRUE );
++#endif
+ }
+ 
+ void SoldierPickupItem( SOLDIERTYPE *pSoldier, INT32 iItemIndex, INT32 sGridNo, INT8 bZLevel )
+@@ -2915,8 +3056,13 @@
+         switch (action) {
+             case PGTile: return GetTileGraphicForItem(item);
+             case PGLevel: return level;
+-            case PGAppend: node = AddStructToTail(grid, static_cast<UINT16>(value)); break;
+-            case PGPrepend: AddOnRoofToHead(grid, static_cast<UINT16>(value)); break;
++            case PGAppend:
++                node = AddStructToTail(grid, static_cast<UINT16>(value));
++                if (!node) throw std::bad_alloc();
++                break;
++            case PGPrepend:
++                if (!AddOnRoofToHead(grid, static_cast<UINT16>(value))) throw std::bad_alloc();
++                break;
+             case PGGround: node = gpWorldLevelData[grid].pStructHead; break;
+             case PGRoof: node = gpWorldLevelData[grid].pOnRoofHead; break;
+             case PGMarkItem: node->uiFlags |= LEVELNODE_ITEM; break;
+@@ -3043,18 +3189,202 @@
+ }
+ 
+ // INVENTORY POOL STUFF
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++#include <optional>
++namespace {
++struct PoolInsertArgs {
++    INT32* grid;
++    OBJECTTYPE* object;
++    INT8 visible;
++    UINT8 level;
++    UINT16 flags;
++    INT8 height;
++    SoldierID soldier;
++    INT32* output;
++    OBJECTTYPE* result = nullptr;
++};
++struct PoolInsertAddHost : PoolInsertArgs {
++    UINT32 operator()(UINT8 op, UINT32, bool) {
++        if (op != PILocal) std::terminate();
++        result = InternalAddItemToPool(grid, object, visible, level, flags, height, soldier, nullptr);
++        return result != nullptr;
++    }
++};
++struct PoolInsertIndexedHost : PoolInsertArgs {
++    UINT32 operator()(UINT8 op, UINT32, bool) {
++        if (op != PIIndexed) std::terminate();
++        result = InternalAddItemToPool(grid, object, visible, level, flags, height, soldier, output);
++        return result != nullptr;
++    }
++};
++struct PoolInsertInternalHost : PoolInsertArgs {
++    INT32 target = *grid;
++    INT32 index = 0;
++    std::optional<OBJECTTYPE> stack{};
++    STRUCTURE* structure = nullptr;
++    LEVELNODE* node = nullptr;
++    ITEM_POOL* pool = nullptr;
++    ITEM_POOL* tail = nullptr;
++    UINT8 density[4]{};
++    UINT32 operator()(UINT8 op, UINT32 value, bool) {
++        switch (op) {
++            case PIOutside: return TileIsOutOfBounds(*grid);
++            case PIReport:
++                ScreenMsg(FONT_MCOLOR_LTYELLOW, MSG_BETAVERSION, L"Error: Item %d was given invalid grid location %d for item pool. Please Report.", object->usItem, *grid);
++                break;
++            case PICenter: *grid = target = gMapInformation.sCenterGridNo; return target != -1;
++            case PIWet: {
++                const INT8 terrain = GetTerrainType(*grid);
++                return TERRAIN_IS_WATER(terrain);
++            }
++            case PIRoof: return level;
++            case PISinks: return ItemSinks(object->usItem);
++            case PIFlat: return FlatRoofAboveGridNo(*grid);
++            case PIGround: level = 0; break;
++            case PIForced: return height == -1;
++            case PIZeroHeight: height = 0; break;
++            case PICorpse: return HasItemFlag(object->usItem, CORPSE);
++            case PIPlaceCorpse: return AddCorpseFromObject(object, *grid, level);
++            case PICloneStack: stack.emplace(*object); break;
++            case PILimit: return static_cast<UINT8>(ItemSlotLimit(&*stack, STACK_SIZE_LIMIT));
++            case PICount: return stack->ubNumberOfObjects;
++            case PIEmptyTarget: return !gWorldItems.empty() && !object->objectStack.empty();
++            case PISplit: stack->MoveThisObjectTo(*object, value); break;
++            case PIStructures: return gpWorldLevelData[*grid].pStructureHead != nullptr;
++            case PIOwnership: return object->usItem == OWNERSHIP;
++            case PIAction: return object->usItem == ACTION_ITEM;
++            case PIFirst: structure = FindStructure(*grid, STRUCTURE_BLOCKSMOVES); return structure != nullptr;
++            case PINext: structure = FindNextStructure(structure, STRUCTURE_BLOCKSMOVES); return structure != nullptr;
++            case PIEligible: return !(structure->fFlags & (STRUCTURE_PERSON | STRUCTURE_CORPSE)) &&
++                structure->sCubeOffset == (level ? STRUCTURE_ON_ROOF : STRUCTURE_ON_GROUND);
++            case PILow: return StructureBottomLevel(structure) == 1;
++            case PIBase: {
++                auto* base = FindBaseStructure(structure);
++                if (!base) return 0;
++                target = base->sGridNo;
++                return 1;
++            }
++            case PIOpenable: return (structure->fFlags & STRUCTURE_OPENABLE) != 0;
++            case PIHideGraphic: flags |= WORLD_ITEM_DONTRENDER; break;
++            case PIOpen: return (structure->fFlags & STRUCTURE_OPEN) != 0;
++            case PIConceal: visible = -2; break;
++            case PIHeight: height = CONVERT_INDEX_TO_PIXELS(StructureHeight(structure)); break;
++            case PIGeneric: return (structure->fFlags & STRUCTURE_GENERIC) != 0;
++            case PIDensity: return StructureDensity(structure, density, density+1, density+2, density+3);
++            case PIPixels:
++                if (!value) return UINT32(density[0]) | UINT32(density[1]) << 8 |
++                    UINT32(density[2]) << 16 | UINT32(density[3]) << 24;
++                height = value == 1 ? 0 : CONVERT_INDEX_TO_PIXELS((value - 1));
++                break;
++            case PIMarkTop: structure->fFlags |= STRUCTURE_HASITEMONTOP; break;
++            case PISwitch: return object->usItem == SWITCH;
++            case PIHidden: return visible == -2;
++            case PIBury: visible = BURIED; break;
++            case PIWallSwitch: return FindStructure(*grid, STRUCTURE_SWITCH) != nullptr;
++            case PISetSwitch: (*object)[0]->data.misc.bDetonatorType = BOMB_SWITCH; break;
++            case PIPressure: (*object)[0]->data.misc.bDetonatorType = BOMB_PRESSURE; break;
++            case PIPit: {
++                const auto action = (*object)[0]->data.misc.bActionValue;
++                return action == ACTION_ITEM_SMALL_PIT || action == ACTION_ITEM_LARGE_PIT;
++            }
++            case PIMarkMine: gpWorldLevelData[target].uiFlags |= MAPELEMENT_ENEMY_MINE_PRESENT; break;
++            case PIRedirect: if (*grid != target) *grid = target; break;
++            case PIWorld:
++                index = AddItemToWorld(*grid, object, level, flags, height, visible, soldier);
++                return index >= 0 && static_cast<size_t>(index) < gWorldItems.size();
++            case PILookup: return GetItemPool(*grid, &tail, level);
++            case PIAllocate:
++                pool = static_cast<ITEM_POOL*>(MemAlloc(sizeof(ITEM_POOL)));
++                if (!pool) throw std::bad_alloc();
++                break;
++            case PIGraphic: {
++                // Graphics prepend on roofs and append on the ground. A render
++                // callback may throw after linking the node but before return.
++                auto& tile = gpWorldLevelData[*grid];
++                auto** slot = level ? &tile.pOnRoofHead : &tile.pStructHead;
++                if (!level) while (*slot) slot = &(*slot)->pNext;
++                auto* prior = *slot;
++                PoolMapAppend append(*grid, level ? nullptr : slot);
++                try {
++                    node = AddItemGraphicToWorld(&Item[object->usItem], *grid, level);
++                } catch (...) {
++                    MemFree(pool);
++                    pool = nullptr;
++                    if (*slot && *slot != prior) {
++                        append.rollback(*slot, level != 0);
++                    }
++                    throw;
++                }
++                break;
++            }
++            case PIBindHead: node->pItemPool = tail; break;
++            case PIBindNew: node->pItemPool = pool; pool->pPrev = nullptr; break;
++            case PIInitialize: pool->pNext = nullptr; pool->iItemIndex = index; pool->pLevelNode = node; break;
++            case PIMore: return tail->pNext != nullptr;
++            case PIAdvance: tail = tail->pNext; break;
++            case PIAppend: tail->pNext = pool; pool->pPrev = tail; break;
++            case PIPresent: gpWorldLevelData[*grid].uiFlags |= MAPELEMENT_ITEMPOOL_PRESENT; break;
++            case PIVisibility: pool->bVisible = visible; break;
++            case PIVisible: return visible == 1;
++            case PIOnScreen: return GridNoOnScreen(*grid);
++            case PIRender: SetRenderFlags(RENDER_FLAG_FULL); break;
++            case PIDetails:
++                pool->bFlashColor = FALSE;
++                pool->sGridNo = *grid;
++                pool->ubLevel = level;
++                pool->usFlags = flags;
++                pool->bVisible = visible;
++                pool->bRenderZHeightAboveLevel = height;
++                break;
++            case PIAdjust: AdjustItemPoolVisibility(tail); break;
++            case PIOutput: if (output) *output = index; break;
++            case PIGreen: return ((*object)[0]->data.sObjectFlag & TAKEN_BY_MILITIA_TABOO_GREEN) != 0;
++            case PITakeGreen:
++                (*object)[0]->data.sObjectFlag &= ~TAKEN_BY_MILITIA_TABOO_GREEN;
++                gWorldItems[index].usFlags |= WORLD_ITEM_TABOO_FOR_MILITIA_EQ_GREEN;
++                break;
++            case PIBlue: return ((*object)[0]->data.sObjectFlag & TAKEN_BY_MILITIA_TABOO_BLUE) != 0;
++            case PITakeBlue:
++                (*object)[0]->data.sObjectFlag &= ~TAKEN_BY_MILITIA_TABOO_BLUE;
++                gWorldItems[index].usFlags |= WORLD_ITEM_TABOO_FOR_MILITIA_EQ_BLUE;
++                break;
++            case PIPublish: result = &gWorldItems[index].object; break;
++            default: std::terminate();
++        }
++        return 0;
++    }
++};
++}
++#endif
+ OBJECTTYPE* AddItemToPool( INT32 sGridNo, OBJECTTYPE *pObject, INT8 bVisible, UINT8 ubLevel, UINT16 usFlags, INT8 bRenderZHeightAboveLevel, INT16 soldierID)
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    PoolInsertAddHost host{{&sGridNo, pObject, bVisible, ubLevel, usFlags, bRenderZHeightAboveLevel, soldierID, nullptr}};
++    RunHostedWrite(host, ja2_save_pool_insert_add);
++    return host.result;
++#else
+ 	return InternalAddItemToPool( &sGridNo, pObject, bVisible, ubLevel, usFlags, bRenderZHeightAboveLevel, soldierID, NULL );
++#endif
+ }
+ 
+ OBJECTTYPE * AddItemToPoolAndGetIndex( INT32 sGridNo, OBJECTTYPE *pObject, INT8 bVisible, UINT8 ubLevel, UINT16 usFlags, INT8 bRenderZHeightAboveLevel, SoldierID soldierID, INT32 * piItemIndex )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    PoolInsertIndexedHost host{{&sGridNo, pObject, bVisible, ubLevel, usFlags, bRenderZHeightAboveLevel, soldierID, piItemIndex}};
++    RunHostedWrite(host, ja2_save_pool_insert_indexed);
++    return host.result;
++#else
+ 	return( InternalAddItemToPool( &sGridNo, pObject, bVisible, ubLevel, usFlags, bRenderZHeightAboveLevel, soldierID, piItemIndex ) );
++#endif
+ }
+ 
+ OBJECTTYPE* InternalAddItemToPool( INT32 *psGridNo, OBJECTTYPE *pObject, INT8 bVisible, UINT8 ubLevel, UINT16 usFlags, INT8 bRenderZHeightAboveLevel, SoldierID soldierID, INT32 * piItemIndex )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    PoolInsertInternalHost host{{psGridNo, pObject, bVisible, ubLevel, usFlags, bRenderZHeightAboveLevel, soldierID, piItemIndex}};
++    RunHostedWrite(host, ja2_save_pool_insert_internal);
++    return host.result;
++#else
+ 	ITEM_POOL		*pItemPool;
+ 	ITEM_POOL		*pItemPoolTemp;
+ 	INT32				iWorldItem = 0;
+@@ -3367,6 +3697,7 @@
+ 	}
+ 
+ 	return( &(gWorldItems[ iWorldItem ].object ) );
++#endif
+ }
+ 
+ 
+diff --git a/TileEngine/SaveLoadMap.cpp b/TileEngine/SaveLoadMap.cpp
+--- a/TileEngine/SaveLoadMap.cpp
++++ b/TileEngine/SaveLoadMap.cpp
+@@ -317,6 +317,130 @@
+ }
+ 
+ 
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++#include <cstddef>
++#include <cstring>
++#include <stdexcept>
++namespace {
++thread_local PoolMapAppend* poolAppend = nullptr;
++constexpr UINT32 mapType = SF_MAP_MODIFICATIONS_TEMP_FILE_EXISTS;
++static_assert(sizeof(MODIFY_MAP) == 12 && SLM_LAND == 1);
++
++void checkpoint(PoolMapAppend& a, HWFILE file, const char* name, bool cached)
++{
++    if (cached) a.cachedHandle = file;
++    const INT32 pos = FileGetPos(file);
++    if (pos < 0 || pos > INT32_MAX - 12 || pos % 12 || FileGetSize(file) != UINT32(pos))
++        throw std::runtime_error("Pool map append is not at a record boundary");
++    if (std::strlen(name) >= sizeof(a.name)) throw std::runtime_error("Pool map name too long");
++    std::strcpy(a.name, name);
++    a.offset = pos;
++}
++
++// FileMan invalidates the context on an I/O exception. Use separate fresh
++// read and write handles, with absolute seeks checked against the real cursor.
++struct RepairFile {
++    HWFILE id;
++    ~RepairFile() { if (id) try { FileClose(id); } catch (...) {} }
++    void close() {
++        HWFILE old = id;
++        id = 0;
++        FileClose(old);
++    }
++    bool at(INT32 pos) const {
++        return FileSeek(id, pos, FILE_SEEK_FROM_START) && FileGetPos(id) == pos;
++    }
++};
++
++enum class Repair { Done, Retry, Conflict };
++Repair repairTail(const PoolMapAppend& a, bool& started)
++{
++    CHAR8 name[128]{};
++    GetMapTempFileName(mapType, name, a.x, a.y, a.z);
++    if (std::strcmp(name, a.name) || !FileExists(name)) return Repair::Conflict;
++    const UINT32 start = a.offset;
++    constexpr UINT32 type = offsetof(MODIFY_MAP, ubType);
++    MODIFY_MAP neutral = a.record;
++    neutral.ubType = SLM_LAND; // Replay ignores and discards this existing record type.
++    MODIFY_MAP found{};
++    RepairFile input{FileOpen(name, FILE_ACCESS_READ | FILE_OPEN_EXISTING, FALSE)};
++    if (!input.id) return Repair::Retry;
++    const UINT32 size = FileGetSize(input.id);
++    if (size < start || size > start + sizeof(found)) return Repair::Conflict;
++    const UINT32 count = size - start;
++    if (!count) return Repair::Done;
++    UINT32 done = 0;
++    if (!input.at(start) || !FileRead(input.id, &found, count, &done) || done != count)
++        return Repair::Retry;
++    input.close();
++    // A previous repair attempt may have completed only the type byte.
++    if (std::memcmp(&found, &a.record, count) && (!started || std::memcmp(&found, &neutral, count)))
++        return Repair::Conflict;
++    if (count == sizeof(found) && found.ubType == SLM_LAND) return Repair::Done;
++    RepairFile output{FileOpen(name, FILE_ACCESS_WRITE | FILE_OPEN_EXISTING, FALSE)};
++    if (!output.id) return Repair::Retry;
++    if (FileGetSize(output.id) != size) return Repair::Conflict;
++    if (count > type && found.ubType != SLM_LAND) {
++        if (!output.at(start + type)) return Repair::Retry;
++        started = true;
++        if (!FileWrite(output.id, &neutral.ubType, 1, &done) || done != 1)
++            return Repair::Retry;
++    }
++    if (count < sizeof(found)) {
++        const auto* suffix = reinterpret_cast<const UINT8*>(&neutral) + count;
++        const UINT32 left = sizeof(found) - count;
++        if (!output.at(size)) return Repair::Retry;
++        started = true;
++        if (!FileWrite(output.id, suffix, left, &done) || done != left)
++            return Repair::Retry;
++    }
++    if (FileGetSize(output.id) != start + sizeof(found)) return Repair::Retry;
++    output.close();
++    return Repair::Done;
++}
++}
++
++PoolMapAppend::PoolMapAppend(INT32 g, LEVELNODE** s) : previous(poolAppend), grid(g), slot(s)
++{
++    poolAppend = this;
++}
++PoolMapAppend::~PoolMapAppend() { poolAppend = previous; }
++
++void PoolMapAppend::rollback(LEVELNODE* node, bool roof)
++{
++    {
++        struct Restore {
++            BOOLEAN saved = gfApplyChangesToTempFile;
++            ~Restore() { gfApplyChangesToTempFile = saved; }
++        } restore;
++        gfApplyChangesToTempFile = FALSE;
++        if (roof) RemoveOnRoofFromLevelNode(grid, node);
++        else RemoveStructFromLevelNode(grid, node);
++    }
++    if (cachedHandle) {
++        ModifiedMapFile* entry = nullptr;
++        if (TryGetModifiedMapFile(mapType, x, y, z, &entry) && entry->IsOpen()) {
++            if (entry->hFileHandle != cachedHandle)
++                throw std::runtime_error("Pool map cache handle changed");
++            entry->hFileHandle = 0;
++            FileClose(cachedHandle);
++        }
++    }
++    if (offset < 0) return;
++    bool started = false;
++    for (int attempt = 0; attempt < 2; ++attempt) {
++        try {
++            const auto result = repairTail(*this, started);
++            if (result == Repair::Done) return;
++            if (result == Repair::Conflict) break;
++        } catch (...) {
++            if (attempt) throw;
++        }
++    }
++    throw std::runtime_error("Cannot safely neutralize pool map append");
++}
++#endif
++
+ BOOLEAN SaveModifiedMapStructToMapTempFile( MODIFY_MAP *pMap, INT16 sSectorX, INT16 sSectorY, INT8 bSectorZ )
+ {
+ #ifdef P710_RUST_SAVE
+@@ -327,7 +451,29 @@
+     HWFILE file = 0;
+     UINT32 written = 0;
+     constexpr UINT32 type = SF_MAP_MODIFICATIONS_TEMP_FILE_EXISTS;
++#if !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    auto* append = poolAppend && poolAppend->source == pMap ? poolAppend : nullptr;
++    if (append) {
++        append->source = nullptr;
++        append->record = *pMap;
++        append->x = sSectorX;
++        append->y = sSectorY;
++        append->z = bSectorZ;
++    }
++#endif
+     auto event = [&](UINT8 action, UINT32, bool) -> UINT32 {
++#if !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++        if (append && action == CacheWriteCached)
++            checkpoint(*append, cached->hFileHandle, cached->szMapName, true);
++        if (append && action == CacheWrite)
++            checkpoint(*append, file, name, false);
++        if (append && action == CacheClose) {
++            HWFILE old = file;
++            file = 0;
++            FileClose(old);
++            return 0;
++        }
++#endif
+         switch (action) {
+             case CacheCurrent: return g_useSaveCache;
+             case CacheGet:
+@@ -349,6 +495,20 @@
+             default: Assert(false); return 0;
+         }
+     };
++#if !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    if (append) {
++        try {
++            if (!RunHostedWrite(event, ja2_save_map_cache_save))
++                throw std::runtime_error("Incomplete pool map append");
++            return TRUE;
++        } catch (...) {
++            // Opening a cached file can fail during the initial seek.
++            if (cached && !append->cachedHandle) append->cachedHandle = cached->hFileHandle;
++            if (file) FileClose(file);
++            throw;
++        }
++    }
++#endif
+     return RunHostedWrite(event, ja2_save_map_cache_save);
+ #else
+ 	if (g_useSaveCache)
+@@ -842,6 +1002,12 @@
+                 // Lookups and previous writes may have changed the current sector.
+                 if (explicitSector)
+                     return SaveModifiedMapStructToMapTempFile(&record, x, y, static_cast<INT8>(z));
++#if !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++                if (poolAppend && poolAppend->slot && poolAppend->offset < 0 &&
++                    run == ja2_save_map_record_add_struct && poolAppend->grid == grid &&
++                    *poolAppend->slot && (*poolAppend->slot)->usIndex == index)
++                    poolAppend->source = &record;
++#endif
+                 return SaveModifiedMapStructToMapTempFile(&record, gWorldSectorX, gWorldSectorY, gbWorldSectorZ);
+             default: Assert(false); return 0;
+         }
+diff --git a/TileEngine/SaveLoadMap.h b/TileEngine/SaveLoadMap.h
+--- a/TileEngine/SaveLoadMap.h
++++ b/TileEngine/SaveLoadMap.h
+@@ -61,6 +61,28 @@
+ 	UINT8 ubExtra;				// Misc. variable used to strore arbritary values
+ 	UINT16 usHiExitGridNo;		// ExitGrid.usGridno is store in usSubImageIndex which is not enough for big maps so high WORD goes here just to preserve compatibility
+ } MODIFY_MAP;
++
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++// One synchronous pool graphic. Nested insertions have their own append.
++struct PoolMapAppend {
++    PoolMapAppend(INT32 grid, LEVELNODE** slot);
++    ~PoolMapAppend();
++    PoolMapAppend(const PoolMapAppend&) = delete;
++    PoolMapAppend& operator=(const PoolMapAppend&) = delete;
++    void rollback(LEVELNODE* node, bool roof);
++
++    PoolMapAppend* previous;
++    INT32 grid;
++    LEVELNODE** slot;
++    const MODIFY_MAP* source = nullptr;
++    MODIFY_MAP record{};
++    CHAR8 name[128]{};
++    INT16 x = 0, y = 0;
++    INT8 z = 0;
++    INT32 offset = -1;
++    UINT32 cachedHandle = 0;
++};
++#endif
+ 
+ // Call this function, to set whether the map changes will be added to the	map temp file
+ void	ApplyMapChangesToMapTempFile( BOOLEAN fAddToMap );
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1608,6 +1608,60 @@
+   "LINKER:--wrap=_Z14SetRenderFlagsj"
+ )
+ add_test(NAME save.pool_graphic_matrix COMMAND p710_native_pool_graphic_tests)
++
++add_executable(p710_native_pool_insert_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_pool_insert_tests.cpp")
++target_link_libraries(p710_native_pool_insert_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++target_link_options(p710_native_pool_insert_tests PRIVATE
++  "LINKER:--wrap=_Z14GetTerrainTypei"
++  "LINKER:--wrap=_Z19FlatRoofAboveGridNoi"
++  "LINKER:--wrap=_Z9ItemSinkst"
++  "LINKER:--wrap=_Z11HasItemFlagty"
++  "LINKER:--wrap=_Z19AddCorpseFromObjectP10OBJECTTYPEia"
++  "LINKER:--wrap=_Z9ScreenMsgthPKwz"
++  "LINKER:--wrap=_Z13ItemSlotLimitP10OBJECTTYPEsP11SOLDIERTYPEh"
++  "LINKER:--wrap=_Z14GridNoOnScreeni"
++  "LINKER:--wrap=_Z14SetRenderFlagsj"
++  "LINKER:--wrap=_Z21GetTileGraphicForItemP7INVTYPE"
++  "LINKER:--wrap=_Z25RemoveStructFromLevelNodeiP9LEVELNODE"
++  "LINKER:--wrap=_Z25RemoveOnRoofFromLevelNodeiP9LEVELNODE"
++  "LINKER:--wrap=malloc"
++  "LINKER:--wrap=free"
++  "LINKER:--wrap=_Z15AddStructToTailit"
++  "LINKER:--wrap=_Z15AddOnRoofToHeadit"
++  "LINKER:--wrap=_Z13FindStructureij"
++  "LINKER:--wrap=_Z20StructureBottomLevelP13TAG_STRUCTURE"
++  "LINKER:--wrap=_Z15StructureHeightP13TAG_STRUCTURE"
++  "LINKER:--wrap=_Z16StructureDensityP13TAG_STRUCTUREPhS1_S1_S1_"
++  "LINKER:--wrap=_Z14AddItemToWorldiP10OBJECTTYPEhtaa9SoldierID"
++  "LINKER:--wrap=_ZN11SOLDIERTYPE21PickDropItemAnimationEv"
++  "LINKER:--wrap=_Z5Waterih"
++  "LINKER:--wrap=_Z11SoundVolumeai"
++  "LINKER:--wrap=_Z8SoundDiri"
++  "LINKER:--wrap=_Z13PlayJA2Samplejjjjj"
++  "LINKER:--wrap=_Z15PlaySplashSoundi"
++  "LINKER:--wrap=_ZN10OBJECTTYPE8DeleteMeEPPS_"
++  "LINKER:--wrap=_Z18GetMapTempFileNamejPcssa"
++  "LINKER:--wrap=_Z10FileExistsPKc"
++  "LINKER:--wrap=_Z8FileOpenPcjhS_"
++  "LINKER:--wrap=_Z10FileGetPosj"
++  "LINKER:--wrap=_Z11FileGetSizej"
++  "LINKER:--wrap=_Z8FileReadjPvjPj"
++  "LINKER:--wrap=_Z9FileClosej"
++  "LINKER:--wrap=_Z10FileDeletePKc"
++  "LINKER:--wrap=_Z8FileSeekjjh"
++  "LINKER:--wrap=_Z9FileWritejPKvjPj"
++  "LINKER:--wrap=_Z13SetSectorFlagsshj"
++  "LINKER:--wrap=_Z15ReSetSectorFlagsshj"
++  "LINKER:--wrap=_Z28GetTileIndexFromTypeSubIndexjtPt"
++  "LINKER:--wrap=_Z24GetSubIndexFromTileIndextPt"
++  "LINKER:--wrap=_Z11GetTileTypetPj"
++)
++if(P710_RUST_SAVE)
++  target_compile_definitions(p710_native_pool_insert_tests PRIVATE POOL_INSERT_RUST_TEST)
++endif()
++add_test(NAME save.pool_insert_matrix COMMAND p710_native_pool_insert_tests)
+ 
+ add_executable(p710_native_pool_move_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_pool_move_tests.cpp")
+diff --git a/tests/native-core/native_pool_insert_tests.cpp b/tests/native-core/native_pool_insert_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_pool_insert_tests.cpp
+@@ -0,0 +1,546 @@
++#include "GameSettings.h"
++#include "Items.h"
++#include "Action Items.h"
++#include "Overhead.h"
++#include "World Items.h"
++#include "Handle Items.h"
++#include "worlddef.h"
++#include "structure.h"
++#include "Structure Internals.h"
++#include "renderworld.h"
++#include "Sound Control.h"
++#include "Map Information.h"
++#include "LOS.h"
++#include "tiledef.h"
++#include "FileMan.h"
++#include "SaveLoadMap.h"
++#include "worldman.h"
++#include <cstring>
++#include <stdexcept>
++#include <cstdio>
++#include <cstdlib>
++#include <string>
++
++namespace {
++MAP_ELEMENT tiles[4]{};
++LEVELNODE nodes[12]{};
++STRUCTURE part{}, base{};
++std::string logbook;
++int graphics, profile, limit, bottom, failAt, writes;
++bool wet, flat, sinks, corpse, placed, wall, screen;
++char fault;
++bool failPool;
++bool recording, watch, failNode, inGraphic;
++bool changeName,wrongName;
++UINT16 graphicTile=1;
++void* reservation;
++#ifdef POOL_INSERT_RUST_TEST
++int released;
++#endif
++#define CHECK(x) do { if (!(x)) { std::fprintf(stderr,"insert line %d: %s\n",__LINE__,logbook.c_str()); std::abort(); } } while (0)
++void step(char c){
++    logbook+=c;
++    if(fault==c)throw c;
++}
++void reset(){
++    for(auto& t:tiles)t={};
++    for(auto& n:nodes)n={};
++    for(auto& item:gWorldItems)item.fExists=FALSE;
++    graphics=writes=failAt=0;limit=bottom=1;profile=0;flat=true;
++    wet=sinks=corpse=placed=wall=screen=false;fault=0;logbook.clear();
++    part={};base={};
++}
++OBJECTTYPE make(UINT16 item,int count=1){
++    OBJECTTYPE obj;obj.usItem=item;obj.ubNumberOfObjects=count;
++    for(int i=1;i<count;++i)obj.objectStack.emplace_back();
++    for(int i=0;i<count;++i)obj[i]->data.objectStatus=70+i;
++    return obj;
++}
++void route(UINT32 flags){
++    part.fFlags=flags;part.sGridNo=1;part.sBaseGridNo=2;part.usStructureID=43;
++    base.fFlags=flags|STRUCTURE_BASE_TILE;base.sGridNo=2;base.usStructureID=43;
++    tiles[1].pStructureHead=&part;tiles[2].pStructureHead=&base;
++    CHECK(FindBaseStructure(&part)==&base);
++}
++void pool(int grid,int level,int count){
++    ITEM_POOL *p=nullptr,*prev=nullptr;
++    CHECK(bool(GetItemPool(grid,&p,level))==bool(count));
++    auto* first=p;
++    for(int i=0;i<count;++i){
++        CHECK(p && p->iItemIndex==i && p->pPrev==prev && p->pLevelNode->pItemPool==first);
++        auto& wi=gWorldItems[i];
++        CHECK(wi.fExists && wi.sGridNo==grid && wi.ubLevel==level);
++        CHECK(p->sGridNo==grid && p->ubLevel==level && p->bRenderZHeightAboveLevel==wi.bRenderZHeightAboveLevel);
++        prev=p;p=p->pNext;
++    }
++    CHECK(!p && bool(tiles[grid].uiFlags&MAPELEMENT_ITEMPOOL_PRESENT)==bool(count));
++}
++}
++extern "C" UINT8 __wrap__Z14GetTerrainTypei(int){step('T');return wet?LOW_WATER:FLAT_GROUND;}
++extern "C" BOOLEAN __wrap__Z19FlatRoofAboveGridNoi(int){step('R');return flat;}
++extern "C" BOOLEAN __wrap__Z9ItemSinkst(UINT16){step('S');return sinks;}
++extern "C" BOOLEAN __wrap__Z11HasItemFlagty(UINT16,FLAGS64 flag){return flag==CORPSE && corpse;}
++extern "C" BOOLEAN __wrap__Z19AddCorpseFromObjectP10OBJECTTYPEia(OBJECTTYPE*,int,INT8 l){CHECK(l==0);step('C');return placed;}
++extern "C" void __wrap__Z9ScreenMsgthPKwz(UINT16,UINT8,const wchar_t*,...){step('E');}
++extern "C" UINT8 __wrap__Z13ItemSlotLimitP10OBJECTTYPEsP11SOLDIERTYPEh(OBJECTTYPE*,INT16,SOLDIERTYPE*,UINT8){return limit;}
++extern "C" BOOLEAN __wrap__Z14GridNoOnScreeni(int){step('V');return screen;}
++extern "C" void __wrap__Z14SetRenderFlagsj(UINT32 f){
++    if(changeName)wrongName=true;
++    step(f==RENDER_FLAG_FULL?'F':'M');
++}
++extern "C" UINT16 __wrap__Z21GetTileGraphicForItemP7INVTYPE(INVTYPE*){
++    if(fault=='G')throw fault;
++    return graphicTile;
++}
++extern "C" BOOLEAN __real__Z25RemoveStructFromLevelNodeiP9LEVELNODE(int,LEVELNODE*);
++extern "C" BOOLEAN __wrap__Z25RemoveStructFromLevelNodeiP9LEVELNODE(int g,LEVELNODE* n){
++    if(recording)return __real__Z25RemoveStructFromLevelNodeiP9LEVELNODE(g,n);
++    auto** slot=&tiles[g].pStructHead;
++    while(*slot!=n){CHECK(*slot);slot=&(*slot)->pNext;}
++    *slot=n->pNext;return TRUE;
++}
++extern "C" BOOLEAN __wrap__Z25RemoveOnRoofFromLevelNodeiP9LEVELNODE(int g,LEVELNODE* n){
++    auto** slot=&tiles[g].pOnRoofHead;
++    while(*slot!=n){CHECK(*slot);slot=&(*slot)->pNext;}
++    *slot=n->pNext;return TRUE;
++}
++extern "C" void* __real_malloc(size_t);
++extern "C" void* __wrap_malloc(size_t size){
++    if(inGraphic && failNode && size==sizeof(LEVELNODE)){
++        CHECK(reservation && !failPool);
++        failNode=false;return nullptr;
++    }
++    if(!inGraphic && failPool && size==sizeof(ITEM_POOL)){failPool=false;return nullptr;}
++    auto* p=__real_malloc(size);
++    if(watch && !inGraphic && size==sizeof(ITEM_POOL)){CHECK(!reservation);reservation=p;}
++    return p;
++}
++extern "C" void __real_free(void*);
++extern "C" void __wrap_free(void* p){
++    if(p && p==reservation){
++#ifdef POOL_INSERT_RUST_TEST
++        ++released;
++#endif
++        reservation=nullptr;
++    }
++    __real_free(p);
++}
++extern "C" LEVELNODE* __real__Z15AddStructToTailit(int,UINT16);
++extern "C" LEVELNODE* __wrap__Z15AddStructToTailit(int g,UINT16 tile){
++    if(recording || failNode){
++        inGraphic=true;
++        struct Reset { ~Reset(){inGraphic=false;} } resetGraphic;
++        return __real__Z15AddStructToTailit(g,tile);
++    }
++    CHECK(graphics<12);auto** slot=&tiles[g].pStructHead;
++    while(*slot)slot=&(*slot)->pNext;
++    return *slot=&nodes[graphics++];
++}
++extern "C" BOOLEAN __real__Z15AddOnRoofToHeadit(int,UINT16);
++extern "C" BOOLEAN __wrap__Z15AddOnRoofToHeadit(int g,UINT16 tile){
++    if(failNode){
++        inGraphic=true;
++        auto ok=__real__Z15AddOnRoofToHeadit(g,tile);
++        inGraphic=false;return ok;
++    }
++    CHECK(graphics<12);auto*& h=tiles[g].pOnRoofHead;
++    nodes[graphics].pNext=h;h=&nodes[graphics++];return TRUE;
++}
++extern "C" STRUCTURE* __wrap__Z13FindStructureij(int g,UINT32 flags){
++    if(flags==STRUCTURE_SWITCH)return wall?&base:nullptr;
++    if(flags==STRUCTURE_BLOCKSMOVES)return tiles[g].pStructureHead;
++    return nullptr;
++}
++extern "C" INT8 __wrap__Z20StructureBottomLevelP13TAG_STRUCTURE(STRUCTURE*){return bottom;}
++extern "C" INT8 __wrap__Z15StructureHeightP13TAG_STRUCTURE(STRUCTURE*){return 3;}
++extern "C" BOOLEAN __wrap__Z16StructureDensityP13TAG_STRUCTUREPhS1_S1_S1_(STRUCTURE*,UINT8* a,UINT8* b,UINT8* c,UINT8* d){
++    *a=profile&3;*b=(profile>>2)&3;*c=(profile>>4)&3;*d=(profile>>6)&3;
++    return profile>=0;
++}
++extern "C" int __real__Z14AddItemToWorldiP10OBJECTTYPEhtaa9SoldierID(int,OBJECTTYPE*,UINT8,UINT16,INT8,INT8,SoldierID);
++extern "C" int __wrap__Z14AddItemToWorldiP10OBJECTTYPEhtaa9SoldierID(int g,OBJECTTYPE* o,UINT8 l,UINT16 f,INT8 h,INT8 v,SoldierID s){
++    step('W');if(++writes==failAt)return -1;
++    auto index=__real__Z14AddItemToWorldiP10OBJECTTYPEhtaa9SoldierID(g,o,l,f,h,v,s);
++    if(fault=='P' && writes==2)failPool=true;
++    return index;
++}
++extern "C" void __wrap__ZN11SOLDIERTYPE21PickDropItemAnimationEv(SOLDIERTYPE* s){
++    CHECK(s==Menptr && s->pTempObject && s->pTempObject->usItem==1);step('A');
++}
++extern "C" BOOLEAN __wrap__Z5Waterih(int g,UINT8 l){CHECK(g==1 && !l);step('Q');return wet;}
++extern "C" INT32 __wrap__Z11SoundVolumeai(INT8 v,int g){CHECK(g==1 && v==MIDVOLUME);return 22;}
++extern "C" INT32 __wrap__Z8SoundDiri(int g){CHECK(g==1);return 33;}
++extern "C" UINT32 __wrap__Z13PlayJA2Samplejjjjj(UINT32 sample,UINT32 rate,UINT32 v,UINT32 loops,UINT32 pan){
++    CHECK(rate==RATE_11025 && v==22 && loops==1 && pan==33);
++    CHECK(sample==THROW_IMPACT_2 || sample==ENTER_WATER_1 || sample==ENTER_DEEP_WATER_1);
++    step(sample==THROW_IMPACT_2?'I':sample==ENTER_WATER_1?'H':'D');return 0;
++}
++extern "C" void __wrap__Z15PlaySplashSoundi(int g){CHECK(g==1);step('P');}
++extern "C" void __real__ZN10OBJECTTYPE8DeleteMeEPPS_ (OBJECTTYPE**);
++extern "C" void __wrap__ZN10OBJECTTYPE8DeleteMeEPPS_(OBJECTTYPE** obj){
++    if(obj==&Menptr[0].pTempObject){
++        CHECK(*obj && (Menptr[0].flags.uiStatusFlags&SOLDIER_LOOKFOR_ITEMS));step('X');
++    }
++    __real__ZN10OBJECTTYPE8DeleteMeEPPS_(obj);
++}
++void drop(int mode){
++    reset();auto& s=Menptr[0];s.sGridNo=1;s.pathing.bLevel=0;s.bVisible=mode==0?-1:0;
++    guiNumMercSlots=1;MercSlots[0]=&s;s.flags.uiStatusFlags=0;
++    SoldierHandleDropItem(&s);CHECK(logbook.empty() && !s.flags.uiStatusFlags);
++    auto obj=make(1);wet=mode>=2;corpse=placed=mode==4;sinks=mode==5;
++    Item[1].ubWeight=mode==3 || corpse?11:10;
++    CHECK(SoldierDropItem(&s,&obj) && s.pTempObject!=&obj);
++    obj.usItem=2;CHECK(s.pTempObject->usItem==1);
++    if(mode==1 || mode==2){
++        fault=mode==1?'I':'W';
++        try{SoldierHandleDropItem(&s);CHECK(false);}catch(char c){CHECK(c==fault);}
++        CHECK(s.pTempObject && !s.flags.uiStatusFlags && !graphics);
++        logbook="A";fault=0;
++    }
++    SoldierHandleDropItem(&s);
++    const char* expected[]={"ATWMVX","AQITWMVX","AQPTSWMVX","AQHTSWMVX","AQDTSCX","AQPTSX"};
++    CHECK(logbook==expected[mode] && !s.pTempObject && (s.flags.uiStatusFlags&SOLDIER_LOOKFOR_ITEMS));
++    pool(1,0,mode<4);RemoveItemPool(1,0);
++    guiNumMercSlots=0;MercSlots[0]=nullptr;
++}
++void stacks(){
++    for(int k=0;k<1024;++k){
++        reset();profile=k&255;limit=1+(k>>8);
++        auto first=make(3);CHECK(AddItemToPool(2,&first,1,0,0,0));
++        route(STRUCTURE_GENERIC);auto obj=make(1,5);
++        for(int i=0;i<5;++i)obj[i]->data.sObjectFlag=TAKEN_BY_MILITIA_TABOO_GREEN|TAKEN_BY_MILITIA_TABOO_BLUE;
++        INT32 grid=1,index=-1;
++        auto* result=InternalAddItemToPool(&grid,&obj,1,0,0,7,0,&index);
++        int n=(5+limit-1)/limit;
++        CHECK(grid==2 && index==n && result==&gWorldItems[n].object && (part.fFlags&STRUCTURE_HASITEMONTOP));
++        CHECK(!obj[0]->data.sObjectFlag && obj.ubNumberOfObjects==5-(n-1)*limit);
++        pool(2,0,n+1);
++        int best=0,height=0,seen=0;
++        for(int i=0;i<4;++i){
++            int d=(profile>>(2*i))&3;
++            if(d && d>=best){best=d;height=CONVERT_INDEX_TO_PIXELS((i+1));}
++        }
++        for(int i=1;i<=n;++i){
++            auto& wi=gWorldItems[i];
++            CHECK(wi.bRenderZHeightAboveLevel==height && wi.usFlags==(i==n?(WORLD_ITEM_TABOO_FOR_MILITIA_EQ_GREEN|WORLD_ITEM_TABOO_FOR_MILITIA_EQ_BLUE):0));
++            for(int j=0;j<wi.object.ubNumberOfObjects;++j)CHECK(wi.object[j]->data.objectStatus==70+seen++);
++        }
++        CHECK(seen==5);RemoveItemPool(2,0);
++    }
++}
++void boundaries(){
++    reset();auto existing=make(3);
++    CHECK(AddItemToPool(1,&existing,1,0,0,0));
++    auto empty=make(1,0);INT32 unchanged=78;
++    CHECK(!empty.objectStack.empty());
++    CHECK(AddItemToPoolAndGetIndex(1,&empty,1,0,0,0,0,&unchanged)==&gWorldItems[0].object);
++    CHECK(unchanged==78 && writes==1);RemoveItemPool(1,0);
++    reset();route(STRUCTURE_GENERIC);profile=-1;
++    CHECK(AddItemToPoolAndGetIndex(1,&existing,1,0,0,7,0,&unchanged));
++    CHECK(unchanged==0 && gWorldItems[0].sGridNo==2 && gWorldItems[0].bRenderZHeightAboveLevel==7);
++    RemoveItemPool(2,0);
++    reset();auto o=make(1);INT32 g=-1,i=99;
++    gMapInformation.sCenterGridNo=-1;
++    CHECK(!InternalAddItemToPool(&g,&o,1,0,0,0,0,&i) && i==99 && logbook=="E");
++    gMapInformation.sCenterGridNo=1;wet=sinks=true;
++    CHECK(!InternalAddItemToPool(&g,&o,1,0,0,0,0,&i) && g==1 && i==99 && logbook=="EETS");
++    CHECK(!AddItemToPool(g,&o,1,0,0,0));
++    CHECK(!AddItemToPoolAndGetIndex(g,&o,1,0,0,0,0,&i) && i==99 && !writes);
++    flat=false;corpse=true;screen=true;logbook.clear();
++    CHECK(AddItemToPoolAndGetIndex(g,&o,1,2,0,-1,0,&i)==&gWorldItems[0].object);
++    CHECK(i==0 && logbook=="TRCWMVF" && !gWorldItems[0].bRenderZHeightAboveLevel);
++    pool(1,0,1);RemoveItemPool(1,0);
++    wet=false;
++    CHECK(AddItemToPool(g,&o,1,0,0,0));pool(1,0,1);RemoveItemPool(1,0);
++    for(int mode=0;mode<5;++mode){
++        reset();route(STRUCTURE_GENERIC|STRUCTURE_OPENABLE|(mode==1?STRUCTURE_OPEN:0));
++        auto obj=make(SWITCH);bottom=mode==2?2:1;
++        if(mode>=3)tiles[1].pStructureHead=nullptr;
++        wall=mode==4;
++        CHECK(AddItemToPoolAndGetIndex(1,&obj,mode==3?-2:1,0,0,-1,0,nullptr));
++        auto& wi=gWorldItems[0];
++        if(mode<2){
++            CHECK(wi.sGridNo==2 && wi.usFlags==WORLD_ITEM_DONTRENDER && wi.bVisible==(mode?1:-2));
++            CHECK(wi.bRenderZHeightAboveLevel==CONVERT_INDEX_TO_PIXELS(3));
++        }else{
++            CHECK(wi.sGridNo==1 && wi.bVisible==(mode==3?-2:BURIED));
++            CHECK(obj[0]->data.misc.bDetonatorType==(mode==2?BOMB_PRESSURE:BOMB_SWITCH));
++        }
++        RemoveItemPool(wi.sGridNo,0);
++    }
++    for(int a:{0,int(ACTION_ITEM_SMALL_PIT),int(ACTION_ITEM_LARGE_PIT)}){
++        reset();route(STRUCTURE_GENERIC);auto obj=make(ACTION_ITEM);
++        obj[0]->data.misc.bActionValue=a;
++        CHECK(AddItemToPool(1,&obj,1,0,0,0));
++        CHECK(bool(tiles[1].uiFlags&MAPELEMENT_ENEMY_MINE_PRESENT)==bool(a));RemoveItemPool(1,0);
++    }
++#ifdef POOL_INSERT_RUST_TEST
++    reset();auto stack=make(2,3);i=77;limit=0;
++    CHECK(!AddItemToPoolAndGetIndex(1,&stack,1,0,0,0,0,&i) && i==77 && !writes);
++    limit=1;failAt=2;
++    CHECK(!AddItemToPoolAndGetIndex(1,&stack,1,0,0,0,0,&i) && i==0 && graphics==1);
++    pool(1,0,1);CHECK(AddItemToPool(1,&o,1,0,0,0));pool(1,0,2);RemoveItemPool(1,0);
++#endif
++}
++#ifdef POOL_INSERT_RUST_TEST
++void allocationFailure(int level,bool existing){
++    reset();auto obj=make(3);
++    if(existing){
++        CHECK(AddItemToPool(1,&obj,1,0,0,0));
++        CHECK(AddItemToPool(1,&obj,1,1,0,0));
++    }
++    auto* ground=tiles[1].pStructHead;
++    auto* roof=tiles[1].pOnRoofHead;
++    auto* old=existing?(level?roof:ground)->pItemPool:nullptr;
++    const int slot=graphics;
++    INT32 index=-7;
++    failPool=true;
++    try{AddItemToPoolAndGetIndex(1,&obj,1,level,0,0,0,&index);CHECK(false);}
++    catch(const std::bad_alloc&){}
++    CHECK(!failPool && graphics==slot && index==-7 && gWorldItems[slot].fExists);
++    CHECK(tiles[1].pStructHead==ground && tiles[1].pOnRoofHead==roof);
++    if(existing)CHECK(!ground->pNext && !roof->pNext && !old->pNext);
++    CHECK(AddItemToPoolAndGetIndex(1,&obj,1,level,0,0,0,&index)==&gWorldItems[slot+1].object);
++    ITEM_POOL* head=nullptr;
++    CHECK(index==slot+1 && GetItemPool(1,&head,level) && head);
++    if(existing)CHECK(head==old && (level?ground:roof)->pItemPool->iItemIndex==1-level);
++    auto* last=existing?head->pNext:head;
++    CHECK(last && !last->pNext && last->pPrev==old && last->iItemIndex==index);
++    CHECK(last->pLevelNode==&nodes[slot] && last->pLevelNode->pItemPool==head);
++    RemoveItemPool(1,level);
++    if(existing)RemoveItemPool(1,1-level);
++}
++void partialReservation(){
++    reset();auto obj=make(3,3);INT32 idx=-7;
++    fault='P';
++    try{AddItemToPoolAndGetIndex(1,&obj,1,0,0,0,0,&idx);CHECK(false);}
++    catch(const std::bad_alloc&){}
++    fault=0;
++    CHECK(!failPool && writes==2 && graphics==1 && idx==0);
++    CHECK(gWorldItems[0].fExists && gWorldItems[1].fExists && !gWorldItems[2].fExists);
++    CHECK(gWorldItems[0].object[0]->data.objectStatus==70 && gWorldItems[1].object[0]->data.objectStatus==71);
++    pool(1,0,1);
++    auto next=make(4);
++    CHECK(AddItemToPoolAndGetIndex(1,&next,1,0,0,0,0,&idx) && idx==2);
++    ITEM_POOL* first=nullptr;
++    CHECK(GetItemPool(1,&first,0) && first && first->iItemIndex==0 && first->pNext && first->pNext->iItemIndex==2);
++    RemoveItemPool(1,0);
++}
++void graphicFailure(int level,char at){
++    reset();auto obj=make(3);INT32 idx=-7;
++    CHECK(AddItemToPool(1,&obj,1,level,0,0));
++    auto& head=level?tiles[1].pOnRoofHead:tiles[1].pStructHead;
++    auto* first=head->pItemPool;
++    fault=at;watch=true;released=0;
++    try{AddItemToPoolAndGetIndex(1,&obj,1,level,0,0,0,&idx);CHECK(false);}
++    catch(char e){CHECK(e==at);}
++    fault=0;watch=false;
++    CHECK(!reservation && released==1 && idx==-7 && gWorldItems[1].fExists);
++    CHECK(head==nodes && !head->pNext && head->pItemPool==first && !first->pNext);
++    CHECK(AddItemToPoolAndGetIndex(1,&obj,1,level,0,0,0,&idx) && idx==2);
++    ITEM_POOL* found=nullptr;
++    CHECK(GetItemPool(1,&found,level) && found==first && found->pNext && found->pNext->iItemIndex==2);
++    RemoveItemPool(1,level);
++}
++void nodeFailure(int level,bool existing){
++    reset();auto obj=make(3);INT32 idx=-7;
++    auto& head=level?tiles[1].pOnRoofHead:tiles[1].pStructHead;
++    LEVELNODE prior{};
++    if(existing)head=&prior;
++    watch=failNode=true;released=0;
++    try{AddItemToPoolAndGetIndex(1,&obj,1,level,0,0,0,&idx);CHECK(false);}
++    catch(const std::bad_alloc&){}
++    watch=false;
++    CHECK(!failNode && !reservation && released==1 && idx==-7 && gWorldItems[0].fExists);
++    CHECK(head==(existing?&prior:nullptr) && !prior.pNext && !prior.uiFlags && !prior.pItemPool);
++    CHECK(AddItemToPoolAndGetIndex(1,&obj,1,level,0,0,0,&idx) && idx==1);
++    ITEM_POOL* found=nullptr;
++    CHECK(GetItemPool(1,&found,level) && found && found->iItemIndex==1);
++    RemoveItemPool(1,level);
++    CHECK(head==(existing?&prior:nullptr));head=nullptr;
++}
++#endif
++
++// Keep the real structure list, map recorder and replay. Only file access,
++// sector flags and the three synthetic tile identities are test services.
++namespace {
++FILE* disk;
++unsigned records;
++HWFILE active,serial;
++bool writable;
++int cut=-1, repairFailures;
++#ifdef POOL_INSERT_RUST_TEST
++int repairWrites;
++#endif
++bool shortWrite, foreign, foreignLand, extraRecord, failAfterRepair, misSeek;
++std::string bytes(){
++    auto pos=std::ftell(disk);
++    CHECK(pos>=0 && !std::fseek(disk,0,SEEK_END));
++    std::string data(std::ftell(disk),0);
++    std::rewind(disk);
++    CHECK(std::fread(data.data(),1,data.size(),disk)==data.size());
++    CHECK(!std::fseek(disk,pos,SEEK_SET));return data;
++}
++}
++extern "C" {
++void __wrap__Z18GetMapTempFileNamejPcssa(UINT32,STR name,INT16,INT16,INT8){std::strcpy(name,wrongName?"other":"map");}
++BOOLEAN __wrap__Z10FileExistsPKc(const char*){return disk!=nullptr;}
++HWFILE __wrap__Z8FileOpenPcjhS_(STR name,UINT32 mode,BOOLEAN,STR){
++    CHECK(!active && !std::strcmp(name,"map"));
++    writable=(mode&FILE_ACCESS_WRITE)!=0;
++    if(!disk){CHECK(writable);disk=std::tmpfile();CHECK(disk);}
++    std::rewind(disk);
++    return active=++serial;
++}
++INT32 __wrap__Z10FileGetPosj(HWFILE f){CHECK(f && f==active);return std::ftell(disk);}
++UINT32 __wrap__Z11FileGetSizej(HWFILE f){
++    CHECK(f && f==active);return bytes().size();
++}
++BOOLEAN __wrap__Z8FileReadjPvjPj(HWFILE f,void* p,UINT32 n,UINT32* out){
++    CHECK(f && f==active && !writable);
++    *out=std::fread(p,1,n,disk);CHECK(*out==n);return TRUE;
++}
++void __wrap__Z9FileClosej(HWFILE f){if(active==f)active=0;}
++BOOLEAN __wrap__Z10FileDeletePKc(const char*){CHECK(!active && !watch && !std::fclose(disk));disk=nullptr;return TRUE;}
++BOOLEAN __wrap__Z8FileSeekjjh(HWFILE f,UINT32 n,UINT8 origin){
++    CHECK(f && f==active);
++    if(misSeek && writable && origin==FILE_SEEK_FROM_START){
++        misSeek=false;return TRUE; // A reported success without moving the cursor.
++    }
++    if(origin==FILE_SEEK_FROM_START)return !std::fseek(disk,n,SEEK_SET);
++    CHECK(!n && origin==FILE_SEEK_FROM_END);return !std::fseek(disk,0,SEEK_END);
++}
++BOOLEAN __wrap__Z9FileWritejPKvjPj(HWFILE f,const void* p,UINT32 n,UINT32* out){
++    CHECK(f && f==active && writable);
++    if(watch && !reservation){
++#ifdef POOL_INSERT_RUST_TEST
++        ++repairWrites;
++#endif
++        auto pos=std::ftell(disk);
++        CHECK(pos>=24 && pos+n<=36 && (pos==long(bytes().size()) || (pos==32 && n==1)));
++        if(repairFailures){--repairFailures;active=0;throw 'R';}
++        *out=std::fwrite(p,1,n,disk);CHECK(*out==n);
++        if(failAfterRepair){failAfterRepair=false;active=0;throw 'R';}
++        return TRUE;
++    }
++    CHECK(n==sizeof(MODIFY_MAP));auto& m=*static_cast<const MODIFY_MAP*>(p);
++    CHECK(m.usGridNo==1 && m.ubType==SLM_STRUCT && m.usImageType==90);
++    if(cut>=0){
++        CHECK(inGraphic && reservation && records==2 && m.usSubImageIndex==1);
++        auto copy=m;
++        if(foreign)copy.usSubImageIndex=2;
++        if(foreignLand)copy.ubType=SLM_LAND;
++        CHECK(std::fwrite(&copy,1,cut,disk)==size_t(cut));
++        if(extraRecord)CHECK(std::fwrite(&copy,1,n,disk)==n);
++        if(shortWrite){*out=cut;return FALSE;}
++        active=0;throw '!';
++    }
++    ++records;*out=std::fwrite(p,1,n,disk);CHECK(*out==n);return TRUE;
++}
++BOOLEAN __wrap__Z13SetSectorFlagsshj(INT16,INT16,UINT8,UINT32){return TRUE;}
++BOOLEAN __wrap__Z15ReSetSectorFlagsshj(INT16,INT16,UINT8,UINT32){return TRUE;}
++BOOLEAN __wrap__Z28GetTileIndexFromTypeSubIndexjtPt(UINT32 type,UINT16 sub,UINT16* out){
++    CHECK(type==90 && sub>=1 && sub<=3);*out=sub;return TRUE;
++}
++BOOLEAN __wrap__Z24GetSubIndexFromTileIndextPt(UINT16 idx,UINT16* sub){*sub=idx;return TRUE;}
++BOOLEAN __wrap__Z11GetTileTypetPj(UINT16,UINT32* type){*type=90;return TRUE;}
++}
++#ifdef POOL_INSERT_RUST_TEST
++extern BOOLEAN EnableModifiedFileSetCache(BOOLEAN);
++enum class Failure { None, Pool, Write, Short, Render, Retry, LateRetry, Foreign, Extra, Name, Twice, Land, Seek };
++std::string persisted(bool cache,Failure mode,int prefix=12){
++    reset();recording=true;records=0;auto obj=make(3);INT32 idx=-7;
++    const bool fail=mode!=Failure::None;
++    const bool conflict=mode==Failure::Foreign || mode==Failure::Extra || mode==Failure::Name;
++    const bool unrepaired=conflict || mode==Failure::Twice;
++    CHECK(!EnableModifiedFileSetCache(cache));
++    std::string result;
++    auto order=[&](){
++        for(auto* n=tiles[1].pStructHead;n;n=n->pNext)result+=char('A'+n->usIndex-1);
++        result+=' ';
++    };
++    auto clear=[](){while(auto* n=tiles[1].pStructHead)CHECK(RemoveStruct(1,n->usIndex));};
++    ApplyMapChangesToMapTempFile(TRUE);
++    CHECK(AddStructToTail(1,1) && AddStructToTail(1,2));order();
++    auto original=bytes();CHECK(original.size()==24);
++    if(mode==Failure::Pool){
++        failPool=true;
++        try{AddItemToPoolAndGetIndex(1,&obj,1,0,0,0,0,&idx);CHECK(false);}
++        catch(const std::bad_alloc&){}
++        CHECK(!failPool && idx==-7 && gWorldItems[0].fExists && records==2);
++    }else if(fail){
++        watch=true;released=repairWrites=0;
++        if(mode==Failure::Render || mode==Failure::Name)fault='M';
++        else cut=prefix;
++        foreign=mode==Failure::Foreign;
++        foreignLand=mode==Failure::Land;
++        misSeek=mode==Failure::Seek;
++        changeName=mode==Failure::Name;
++        extraRecord=mode==Failure::Extra;
++        shortWrite=mode==Failure::Short;
++        repairFailures=mode==Failure::Twice?2:int(mode==Failure::Retry);
++        failAfterRepair=mode==Failure::LateRetry;
++        try{AddItemToPoolAndGetIndex(1,&obj,1,0,0,0,0,&idx);CHECK(false);}
++        catch(char e){
++            CHECK(e==(mode==Failure::Twice?'R':fault?'M':'!') && !conflict && !shortWrite && !foreignLand);
++        }catch(const std::runtime_error&){CHECK(shortWrite || conflict || foreignLand);}
++        CHECK(!reservation && released==1 && idx==-7 && gWorldItems[0].fExists);
++        CHECK(!repairFailures && !failAfterRepair && !active && !misSeek);
++        CHECK(bytes().substr(0,24)==original);
++        if(foreignLand)CHECK(!repairWrites);
++        watch=shortWrite=foreign=foreignLand=extraRecord=changeName=wrongName=false;cut=-1;fault=0;
++        if(unrepaired){
++            auto expected=original+original.substr(mode==Failure::Foreign?12:0,12);
++            if(mode==Failure::Extra)expected+=original.substr(0,12);
++            CHECK(bytes()==expected && repairWrites==(conflict?0:2));
++            ApplyMapChangesToMapTempFile(FALSE);EnableModifiedFileSetCache(FALSE);
++            clear();CHECK(!std::fclose(disk));disk=nullptr;recording=false;return {};
++        }
++        auto expected=original;
++        if(prefix){expected+=original.substr(0,12);expected[32]=SLM_LAND;}
++        CHECK(bytes()==expected);
++        if(!prefix)CHECK(!repairWrites);
++        if(mode==Failure::Render)CHECK(repairWrites==1);
++    }
++    order();graphicTile=3;
++    CHECK(AddItemToPoolAndGetIndex(1,&obj,1,0,0,0,0,&idx) && idx==int(fail));
++    ITEM_POOL* p=nullptr;CHECK(GetItemPool(1,&p,0) && p && p->iItemIndex==idx);
++    order();ApplyMapChangesToMapTempFile(FALSE);EnableModifiedFileSetCache(FALSE);
++    CHECK(!active && bytes().substr(0,24)==original);
++    RemoveItemPool(1,0);clear();
++    for(int i=0;i<2;++i){
++        CHECK(LoadAllMapChangesFromMapTempFileAndApplyThem());order();clear();
++        CHECK(!active && bytes().size()==36 && bytes().substr(0,24)==original);
++    }
++    CHECK(records==unsigned(mode==Failure::Render?10:9) && !std::fclose(disk));
++    disk=nullptr;graphicTile=1;recording=false;
++    return result;
++}
++#endif
++int main(){
++    gpWorldLevelData=tiles;guiWorldCols=4;guiWorldRows=1;
++    gWorldItems.resize(12);guiNumWorldItems=gWorldItems.size();
++    for(int mode=0;mode<6;++mode)drop(mode);
++    stacks();boundaries();
++#ifdef POOL_INSERT_RUST_TEST
++    for(int level:{0,1})for(bool existing:{false,true})allocationFailure(level,existing);
++    partialReservation();
++    for(int level:{0,1})for(char at:{'G','M'})graphicFailure(level,at);
++    for(int level:{0,1})for(bool existing:{false,true})nodeFailure(level,existing);
++    for(bool cache:{false,true}){
++        auto control=persisted(cache,Failure::None);
++        CHECK(control=="AB AB ABC ABC ABC " && persisted(cache,Failure::Pool)==control);
++        for(int i=0;i<=12;++i){
++            CHECK(persisted(cache,Failure::Write,i)==control);
++            if(i<12)CHECK(persisted(cache,Failure::Short,i)==control);
++        }
++        for(auto mode:{Failure::Render,Failure::Retry,Failure::LateRetry,Failure::Land,Failure::Seek})
++            CHECK(persisted(cache,mode)==control);
++        for(int i:{4,9,11})CHECK(persisted(cache,Failure::LateRetry,i)==control);
++        for(auto mode:{Failure::Foreign,Failure::Extra,Failure::Name,Failure::Twice})
++            CHECK(persisted(cache,mode).empty());
++    }
++#endif
++    gpWorldLevelData=nullptr;
++    std::puts("PASS: pool insert profiles: 1024, drops: 6");
++}

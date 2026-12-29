@@ -1,0 +1,341 @@
+diff --git a/Ja2/SaveEntry.inc b/Ja2/SaveEntry.inc
+new file mode 100644
+--- /dev/null
++++ b/Ja2/SaveEntry.inc
+@@ -0,0 +1,84 @@
++    {
++        static_assert(INT_MIN == INT32_MIN && INT_MAX == INT32_MAX && UINT8_MAX == 255);
++        static_assert(NUM_SAVE_GAMES == 255 && EARLIST_SPECIAL_SAVE == 247 && SAVE__END_TURN_NUM == 248);
++        static_assert(SAVE__TIMED_AUTOSAVE_SLOT1 == 1 && SAVE__TIMED_AUTOSAVE_SLOT5 == 5);
++        static_assert(GAME_SCREEN == 5 && MAP_SCREEN == 9 && SAVE_LOAD_SCREEN == 17);
++        Ja2SaveEntryPlan plan{};
++        bool confirmed = false;
++        for (unsigned attempt = 0; attempt < 2 && !confirmed; ++attempt) {
++            plan = ja2_save_entry_plan(ubSaveGameID);
++            confirmed = ja2_save_entry_plan_confirm(ubSaveGameID, plan) == 1;
++        }
++        if (!confirmed) return FALSE;
++
++        STR16 message = zString;
++        unsigned edge = 0;
++        while (const unsigned action = plan.next[edge]) {
++            edge = action;
++            switch (action) {
++            case 1: return FALSE;
++            case 2: alreadySaving = true; break;
++            case 3:
++#ifdef LOADSAVEGAME_LOGTIME
++                TimingLogInitialize("TimeLog_LoadSavedGame.txt");
++#endif
++                break;
++            case 4: memset(&SaveGameHeader, 0, sizeof(SAVED_GAME_HEADER)); break;
++            case 5:
++                if (GamePaused()) edge = 25;
++                break;
++            case 6:
++                PauseBeforeSaveGame();
++                fWePausedIt = TRUE;
++                break;
++            case 7:
++#ifdef JA2BETAVERSION
++                InitShutDownMapTempFileTest(TRUE, "SaveMapTempFile", ubSaveGameID);
++#endif
++                break;
++            case 8:
++                swprintf(zString, L"%s%d", pMessageStrings[MSG_SAVE_AUTOSAVE_SAVING_TEXT], ubSaveGameID);
++                break;
++            case 9:
++                swprintf(zString, L"%s", pMessageStrings[MSG_SAVE_END_TURN_SAVE_SAVING_TEXT]);
++                break;
++            case 10: message = zSaveLoadText[SLG_SAVING_GAME_MESSAGE]; break;
++            case 11:
++                iSaveLoadGameMessageBoxID = PrepareMercPopupBox(iSaveLoadGameMessageBoxID,
++                    BASIC_MERC_POPUP_BACKGROUND, BASIC_MERC_POPUP_BORDER, message,
++                    300, 0, 0, 0, &usActualWidth, &usActualHeight);
++                break;
++            case 12:
++                usPosX = (SCREEN_WIDTH - usActualWidth) / 2;
++                RenderMercPopUpBoxFromIndex(iSaveLoadGameMessageBoxID, usPosX, iScreenHeightOffset + 160, FRAME_BUFFER);
++                break;
++            case 13: InvalidateRegion(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT); break;
++            case 14: ExecuteBaseDirtyRectQueue(); break;
++            case 15: EndFrameBufferRender(); break;
++            case 16: RefreshScreen(NULL); break;
++            case 17:
++                if (RemoveMercPopupBoxFromIndex(iSaveLoadGameMessageBoxID)) iSaveLoadGameMessageBoxID = -1;
++                break;
++            case 18: {
++                // Popup callbacks can change the screen. Event 44 covers all larger IDs.
++                const UINT32 screen = guiCurrentScreen;
++                edge = 26 + (screen < 18 ? screen : 18);
++                break;
++            }
++            case 19: SetRenderFlags(RENDER_FLAG_FULL); break;
++            case 20:
++                fMapPanelDirty = TRUE;
++                fTeamPanelDirty = TRUE;
++                fCharacterInfoPanelDirty = TRUE;
++                break;
++            case 21: gfRedrawSaveLoadScreen = TRUE; break;
++            case 22: gubSaveGameLoc = ubSaveGameID; break;
++            case 23:
++#ifdef JA2BETAVERSION
++                InitSaveGameFilePosition();
++#endif
++                break;
++            case 24: gTacticalStatus.uiFlags |= LOADING_SAVED_GAME; break;
++            }
++        }
++    }
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -5719,6 +5719,9 @@
+ 	
+ 	CHAR16	zString[128];
+ 
++#ifdef P710_RUST_SAVE
++#include "SaveEntry.inc"
++#else
+ 	if( ubSaveGameID > NUM_SAVE_GAMES || ubSaveGameID == EARLIST_SPECIAL_SAVE )
+ 		return( FALSE );
+ 	alreadySaving = true;
+@@ -5802,6 +5805,7 @@
+ 
+ 	//Set the fact that we are saving a game
+ 	gTacticalStatus.uiFlags |= LOADING_SAVED_GAME;
++#endif
+ 
+ 
+ 	//ADB this has been moved ahead of SaveCurrentSectorsInformationToTempItemFile
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1341,6 +1341,16 @@
+   "LINKER:--wrap=_Z21TacticalRemoveSoldier9SoldierID" "LINKER:--wrap=_Z17RenderProgressBarhj"
+   "LINKER:--wrap=_Z10FileExistsPKc" "LINKER:--wrap=_Z30LoadStrategicInfoFromSavedFilePPc")
+ target_link_options(p710_native_save_input_tests PRIVATE
++  "LINKER:--wrap=_Z9PauseGamev"
++  "LINKER:--wrap=_Z19PrepareMercPopupBoxihhPwttttPtS0_h"
++  "LINKER:--wrap=_Z27RenderMercPopUpBoxFromIndexissj"
++  "LINKER:--wrap=_Z16InvalidateRegioniiii"
++  "LINKER:--wrap=_Z25ExecuteBaseDirtyRectQueuev"
++  "LINKER:--wrap=_Z20EndFrameBufferRenderv"
++  "LINKER:--wrap=_Z13RefreshScreenPv"
++  "LINKER:--wrap=_Z27RemoveMercPopupBoxFromIndexj"
++  "LINKER:--wrap=_Z14SetRenderFlagsj"
++  "LINKER:--wrap=_Z11GetWorldDayv"
+   "LINKER:--wrap=_Z21SetCurrentWorldSectorssa"
+   "LINKER:--wrap=_Z46LoadCurrentSectorsInformationFromTempItemsFilev"
+   "LINKER:--wrap=_Z41InitExitGameDialogBecauseFileHackDetectedv"
+@@ -1405,6 +1415,7 @@
+   "LINKER:--wrap=_Z38LoadUnderGroundSectorInfoFromSavedGamePPc" "LINKER:--wrap=_Z33UpdateFortificationPossibleAmountv"
+   "LINKER:--wrap=_Z30LoadSquadInfoFromSavedGameFilePPc" "LINKER:--wrap=_Z44LoadStrategicMovementGroupsFromSavedGameFilePPc"
+   "LINKER:--wrap=_Z33LoadMapTempFilesFromSavedGameFilePPc")
++add_test(NAME save.save_entry COMMAND p710_native_save_input_tests --save-entry)
+ add_test(NAME save.load_return COMMAND p710_native_save_input_tests --load-return)
+ add_test(NAME save.section_final COMMAND p710_native_save_input_tests --section-final)
+ add_test(NAME save.key_mines COMMAND p710_native_save_input_tests --key-mines)
+@@ -1441,6 +1452,7 @@
+   add_test(NAME save.chain_dispatch COMMAND p710_native_save_input_tests --chain-dispatch)
+   add_test(NAME save.gate_effects COMMAND p710_native_save_input_tests --gate-effects)
+   add_test(NAME save.prefix_effects COMMAND p710_native_save_input_tests --prefix-effects)
++  add_test(NAME save.save_entry_effects COMMAND p710_native_save_input_tests --save-entry-effects)
+   add_test(NAME save.load_return_effects COMMAND p710_native_save_input_tests --load-return-effects)
+   add_test(NAME save.section_final_effects COMMAND p710_native_save_input_tests --section-final-effects)
+   add_test(NAME save.key_mines_effects COMMAND p710_native_save_input_tests --key-mines-effects)
+@@ -1464,6 +1476,7 @@
+     "LINKER:--wrap=ja2_save_refuel_sites_confirm"
+     "LINKER:--wrap=ja2_save_resume_plan_confirm"
+     "LINKER:--wrap=ja2_save_inventory_load_confirm"
++    "LINKER:--wrap=ja2_save_entry_plan" "LINKER:--wrap=ja2_save_entry_plan_confirm"
+     "LINKER:--wrap=ja2_save_load_return_plan" "LINKER:--wrap=ja2_save_load_return_plan_confirm"
+     "LINKER:--wrap=ja2_save_section_final_plan" "LINKER:--wrap=ja2_save_section_final_plan_confirm"
+     "LINKER:--wrap=ja2_save_key_mines_plan" "LINKER:--wrap=ja2_save_key_mines_plan_confirm"
+diff --git a/tests/native-core/native_save_input_tests.cpp b/tests/native-core/native_save_input_tests.cpp
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -2949,8 +2949,172 @@
+ };
+ ResumeEffects resumed;
+ }
++extern UINT32 guiCurrentScreen;
++extern BOOLEAN fMapPanelDirty, fTeamPanelDirty, fCharacterInfoPanelDirty, gfRedrawSaveLoadScreen;
++namespace {
++struct EntryStop {};
++struct SaveProbe {
++    bool active, paused;
++    int id;
++    UINT32 target;
++    unsigned step, stop, fault, plans, checks;
++    const wchar_t* text;
++} saving;
++void entryCheck(bool ok) {
++    if (!ok) throw std::runtime_error("unexpected SaveGame entry effect");
++}
++void entryStep(unsigned step) {
++    entryCheck(alreadySaving && saving.step + 1 == step);
++    saving.step = step;
++    if (step == saving.stop) throw EntryStop{};
++}
++}
++#ifdef P710_RUST_SAVE
++extern "C" decltype(ja2_save_entry_plan) __real_ja2_save_entry_plan;
++extern "C" Ja2SaveEntryPlan __wrap_ja2_save_entry_plan(int32_t id) {
++    entryCheck(!alreadySaving && !saving.step && saving.id == id && saving.plans == saving.checks);
++    auto plan = __real_ja2_save_entry_plan(id);
++    ++saving.plans;
++    if (saving.fault == 2 || (saving.fault == 1 && saving.plans == 1)) plan.next[43] ^= 1;
++    return plan;
++}
++extern "C" decltype(ja2_save_entry_plan_confirm) __real_ja2_save_entry_plan_confirm;
++extern "C" uint8_t __wrap_ja2_save_entry_plan_confirm(int32_t id, Ja2SaveEntryPlan plan) {
++    entryCheck(!alreadySaving && !saving.step && saving.id == id && saving.plans == ++saving.checks);
++    const auto status = __real_ja2_save_entry_plan_confirm(id, plan);
++    return saving.fault == 4 || (saving.fault == 3 && saving.checks == 1) ? 2 : status;
++}
++#endif
++extern "C" void __real__Z9PauseGamev();
++extern "C" void __wrap__Z9PauseGamev() {
++    if (!saving.active) return __real__Z9PauseGamev();
++    entryCheck(!saving.paused && guiCurrentScreen != SAVE_LOAD_SCREEN);
++    entryStep(2);
++}
++extern "C" INT32 __real__Z19PrepareMercPopupBoxihhPwttttPtS0_h(INT32, UINT8, UINT8, STR16, UINT16, UINT16, UINT16, UINT16, UINT16*, UINT16*, BOOLEAN);
++extern "C" INT32 __wrap__Z19PrepareMercPopupBoxihhPwttttPtS0_h(INT32 box, UINT8 bg, UINT8 border, STR16 text,
++    UINT16 width, UINT16 x, UINT16 y, UINT16 z, UINT16* w, UINT16* h, BOOLEAN fixed) {
++    if (!saving.active) return __real__Z19PrepareMercPopupBoxihhPwttttPtS0_h(box,bg,border,text,width,x,y,z,w,h,fixed);
++    entryCheck(box == -1 && !bg && !border && !std::wcscmp(text, saving.text) &&
++               width == 300 && !x && !y && !z && !fixed);
++    entryStep(3);
++    *w = 301;
++    *h = 70;
++    return 42;
++}
++extern "C" BOOLEAN __real__Z27RenderMercPopUpBoxFromIndexissj(INT32, INT16, INT16, UINT32);
++extern "C" BOOLEAN __wrap__Z27RenderMercPopUpBoxFromIndexissj(INT32 box, INT16 x, INT16 y, UINT32 buffer) {
++    if (!saving.active) return __real__Z27RenderMercPopUpBoxFromIndexissj(box,x,y,buffer);
++    entryCheck(box == 42 && x == 249 && y == 183 && buffer == 0xfffffff2u);
++    entryStep(4);
++    return FALSE;
++}
++extern "C" void __real__Z16InvalidateRegioniiii(INT32, INT32, INT32, INT32);
++extern "C" void __wrap__Z16InvalidateRegioniiii(INT32 a, INT32 b, INT32 c, INT32 d) {
++    if (!saving.active) return __real__Z16InvalidateRegioniiii(a,b,c,d);
++    entryCheck(!a && !b && c == 800 && d == 600);
++    entryStep(5);
++}
++extern "C" BOOLEAN __real__Z25ExecuteBaseDirtyRectQueuev();
++extern "C" BOOLEAN __wrap__Z25ExecuteBaseDirtyRectQueuev() {
++    if (!saving.active) return __real__Z25ExecuteBaseDirtyRectQueuev();
++    entryStep(6);
++    return FALSE;
++}
++extern "C" void __real__Z20EndFrameBufferRenderv();
++extern "C" void __wrap__Z20EndFrameBufferRenderv() {
++    if (!saving.active) return __real__Z20EndFrameBufferRenderv();
++    entryStep(7);
++}
++extern "C" void __real__Z13RefreshScreenPv(void*);
++extern "C" void __wrap__Z13RefreshScreenPv(void* arg) {
++    if (!saving.active) return __real__Z13RefreshScreenPv(arg);
++    entryCheck(!arg);
++    entryStep(8);
++}
++extern "C" BOOLEAN __real__Z27RemoveMercPopupBoxFromIndexj(UINT32);
++extern "C" BOOLEAN __wrap__Z27RemoveMercPopupBoxFromIndexj(UINT32 box) {
++    if (!saving.active) return __real__Z27RemoveMercPopupBoxFromIndexj(box);
++    entryCheck(box == 42);
++    entryStep(9);
++    guiCurrentScreen = saving.target;
++    if (saving.target != GAME_SCREEN) saving.step = 10;
++    return saving.paused;
++}
++extern "C" void __real__Z14SetRenderFlagsj(UINT32);
++extern "C" void __wrap__Z14SetRenderFlagsj(UINT32 flags) {
++    if (!saving.active) return __real__Z14SetRenderFlagsj(flags);
++    entryCheck(flags == 1 && saving.target == GAME_SCREEN);
++    entryStep(10);
++}
++extern "C" UINT32 __real__Z11GetWorldDayv();
++extern "C" UINT32 __wrap__Z11GetWorldDayv() {
++    if (!saving.active) return __real__Z11GetWorldDayv();
++    entryStep(11);
++    throw EntryStop{}; // Never enter the writer.
++}
++static int saveEntryMatrix(bool effects) {
++    static STR16 messages[MSG_SAVE_END_TURN_SAVE_SAVING_TEXT + 1]{}, texts[SLG_SAVING_GAME_MESSAGE + 1]{};
++    static CHAR16 timed[] = L"Auto", turn[] = L"Turn", normal[] = L"Normal", desc[] = L"Fixture";
++    messages[MSG_SAVE_AUTOSAVE_SAVING_TEXT] = timed;
++    messages[MSG_SAVE_END_TURN_SAVE_SAVING_TEXT] = turn;
++    texts[SLG_SAVING_GAME_MESSAGE] = normal;
++    pMessageStrings = messages;
++    zSaveLoadText = texts;
++    SCREEN_WIDTH = 800;
++    SCREEN_HEIGHT = 600;
++    iScreenHeightOffset = 23;
++    auto run = [&](int id, const wchar_t* text, UINT32 before, UINT32 after, bool paused, unsigned stop, unsigned fault) {
++        saving = {true, paused, id, after, 0, stop, fault, 0, 0, text};
++        guiCurrentScreen = before;
++        gubSaveGameLoc = 88;
++        gTacticalStatus.uiFlags = tacticalSentinel;
++        alreadySaving = false;
++        fMapPanelDirty = fTeamPanelDirty = fCharacterInfoPanelDirty = gfRedrawSaveLoadScreen = FALSE;
++        bool stopped = false;
++        try { entryCheck(!SaveGame(id, desc)); }
++        catch (EntryStop&) { stopped = true; }
++        const bool accept = id != 247 && id <= 255 && fault != 2 && fault != 4;
++        const bool complete = accept && stop == 11;
++        entryCheck(stopped == accept && alreadySaving == accept && saving.step == (accept ? stop : 0u));
++        entryCheck(gubSaveGameLoc == (complete ? id : 88) &&
++                   gTacticalStatus.uiFlags == (tacticalSentinel | (complete ? LOADING_SAVED_GAME : 0)) &&
++                   fMapPanelDirty == (complete && after == MAP_SCREEN) && fTeamPanelDirty == fMapPanelDirty &&
++                   fCharacterInfoPanelDirty == fMapPanelDirty && gfRedrawSaveLoadScreen == (complete && after == SAVE_LOAD_SCREEN));
++#ifdef P710_RUST_SAVE
++        entryCheck(saving.plans == saving.checks && saving.plans == (fault ? 2u : 1u));
++#endif
++    };
++    auto follow = [&] { run(0, normal, GAME_SCREEN, MAP_SCREEN, true, 11, 0); };
++    if (effects) {
++        for (unsigned fault = 1; fault <= 4; ++fault) {
++            run(1, L"Auto1", MAP_SCREEN, SAVE_LOAD_SCREEN, false, 11, fault);
++            follow();
++        }
++        std::puts("PASS: save entry retries before alreadySaving and clean followup");
++    } else {
++        for (int id : {0, 1, 5, 6, 246, 247, 248, 249, 255, 256, INT_MAX}) {
++            const auto text = id == 1 ? L"Auto1" : id == 5 ? L"Auto5" : id == 248 ? L"Turn" : L"Normal";
++            run(id, text, MAP_SCREEN, GAME_SCREEN, false, 11, 0);
++            follow();
++        }
++        run(6, normal, SAVE_LOAD_SCREEN, UINT32_MAX, false, 11, 0);
++        run(6, normal, GAME_SCREEN, SAVE_LOAD_SCREEN, true, 11, 0);
++        for (unsigned stop = 1; stop <= 10; ++stop) {
++            run(248, turn, MAP_SCREEN, GAME_SCREEN, false, stop, 0);
++            follow();
++        }
++        std::puts("PASS: signed save gate, pause, popup, late screen and clean followup");
++    }
++    return 0;
++}
+ extern "C" BOOLEAN __real__Z10GamePausedv();
+ extern "C" BOOLEAN __wrap__Z10GamePausedv() {
++    if (saving.active) {
++        entryStep(1);
++        if (saving.paused || guiCurrentScreen == SAVE_LOAD_SCREEN) saving.step = 2;
++        return saving.paused;
++    }
+     if (!resumed.active) return __real__Z10GamePausedv();
+     ++resumed.queries;
+     resumed.actions = 10 * resumed.actions + 1;
+@@ -3181,6 +3345,10 @@
+ void chainCallerStart(unsigned fault, bool current);
+ unsigned chainCallerCount();
+ int main(int argc, char** argv) {
++    if (argc == 2 && !std::strcmp(argv[1], "--save-entry")) return saveEntryMatrix(false);
++#ifdef P710_RUST_SAVE
++    if (argc == 2 && !std::strcmp(argv[1], "--save-entry-effects")) return saveEntryMatrix(true);
++#endif
+     if (argc == 2 && !std::strcmp(argv[1], "--handoff")) return handoffMatrix();
+     if (argc == 2 && !std::strcmp(argv[1], "--chain")) return chainMatrix(false);
+     if (argc == 2 && !std::strcmp(argv[1], "--prefix")) return prefixMatrix(false);

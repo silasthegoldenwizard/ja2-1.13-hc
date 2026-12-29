@@ -1,0 +1,462 @@
+diff --git a/Tactical/Keys.cpp b/Tactical/Keys.cpp
+--- a/Tactical/Keys.cpp
++++ b/Tactical/Keys.cpp
+@@ -36,6 +36,7 @@
+ #include "SaveTableLayout.h"
+ #ifdef P710_RUST_SAVE
+ #include "SaveBlockRead.h"
++#include "ObjectWriteHost.h"
+ #endif
+ 
+ DOOR_STATUS		*gpDoorStatus = NULL;
+@@ -983,15 +984,106 @@
+ 	return NULL;
+ }
+ 
++#ifdef P710_RUST_SAVE
++namespace {
++// One synchronous invocation. Raw staging storage follows the original explicit
++// release/transfer points, including when a native operation throws.
++struct DoorFileHost {
++    INT16 x, y;
++    INT8 z;
++    CHAR8 name[128]{};
++    HWFILE file = 0;
++    UINT32 transferred = 0;
++    UINT8 loaded = 0;
++    void* records = nullptr;
++    BOOLEAN readOK = FALSE;
++    bool writing = false;
++
++    UINT32 operator()(UINT8 action, UINT32 value, bool status) {
++        auto& count = status ? gubNumDoorStatus : gubNumDoors;
++        const UINT32 flag = status ? SF_DOOR_STATUS_TEMP_FILE_EXISTS : SF_DOOR_TABLE_TEMP_FILES_EXISTS;
++        auto current = [status]() { return status ? static_cast<void*>(gpDoorStatus) : static_cast<void*>(DoorTable); };
++        switch (action) {
++        case 0: return count;
++        case 1: gpDoorStatus[value].ubFlags &= ~DOOR_BUSY; break;
++        case 2: GetMapTempFileName(flag, name, x, y, z); break;
++        case 3: return FileExists(name);
++        case 4: return FileDelete(name);
++        case 5:
++            writing = value != 0;
++            file = FileOpen(name, writing ? FILE_ACCESS_WRITE | FILE_OPEN_ALWAYS
++                                          : FILE_ACCESS_READ | FILE_OPEN_EXISTING, FALSE);
++            return file != 0;
++        case 6:
++            if (writing) FileWrite(file, &count, sizeof(count), &transferred);
++            else readOK = FileRead(file, &loaded, sizeof(loaded), &transferred);
++            return transferred;
++        case 7:
++            if (writing) FileWrite(file, current(), value, &transferred);
++            else readOK = FileRead(file, records, value, &transferred);
++            return transferred;
++        case 8: FileClose(file); break;
++        case 9:
++            if (status) SetSectorFlag(x, y, z, flag);
++            else SetSectorFlag(gWorldSectorX, gWorldSectorY, gbWorldSectorZ, flag);
++            break;
++        case 10: return status ? sizeof(DOOR_STATUS) : sizeof(DOOR);
++        case 11: return loaded;
++        case 12:
++            records = MemAlloc(value);
++            if (records && status) memset(records, 0, value);
++            return records != nullptr;
++        case 13: MemFree(records); break;
++        case 14: return status ? static_cast<DOOR_STATUS*>(records)[value].sGridNo
++                               : static_cast<DOOR*>(records)[value].sGridNo;
++        case 15: return WORLD_MAX;
++        case 16: return gpWorldLevelData != nullptr;
++        case 17:
++            if (status) TrashDoorStatusArray();
++            else TrashDoorTable();
++            break;
++        case 18:
++            if (status) gpDoorStatus = static_cast<DOOR_STATUS*>(records);
++            else DoorTable = static_cast<DOOR*>(records);
++            count = loaded;
++            if (!status) gubMaxDoors = loaded;
++            break;
++        case 19:
++            gpWorldLevelData[gpDoorStatus[value].sGridNo].ubExtFlags[0] |= MAPELEMENT_EXT_DOOR_STATUS_PRESENT;
++            break;
++        case 20: UpdateDoorGraphicsFromStatus(TRUE, FALSE); break;
++        case 21: return current() != nullptr;
++        case 22: MemFree(current()); break;
++        case 23:
++            if (status) gpDoorStatus = nullptr;
++            else DoorTable = nullptr;
++            break;
++        case 24:
++            count = 0;
++            if (!status) gubMaxDoors = 0;
++            break;
++        case 25: return readOK;
++        }
++        return 0;
++    }
++};
++}
++#endif
++
+ //Upon world deallocation, the door table needs to be deallocated.	Remember, this function
+ //resets the values, so make sure you do this before you change gubNumDoors or gubMaxDoors.
+ void TrashDoorTable()
+ {
++#ifdef P710_RUST_SAVE
++	DoorFileHost host{ gWorldSectorX, gWorldSectorY, gbWorldSectorZ };
++	RunHostedWrite( host, ja2_save_map_doors_trash_table );
++#else
+ 	if( DoorTable )
+ 		MemFree( DoorTable );
+ 	DoorTable = NULL;
+ 	gubNumDoors = 0;
+ 	gubMaxDoors = 0;
++#endif
+ }
+ 
+ void UpdateDoorPerceivedValue( DOOR *pDoor )
+@@ -1022,6 +1114,10 @@
+ 
+ BOOLEAN	SaveDoorTableToDoorTableTempFile( INT16 sSectorX, INT16 sSectorY, INT8 bSectorZ )
+ {
++#ifdef P710_RUST_SAVE
++	DoorFileHost host{ sSectorX, sSectorY, bSectorZ };
++	return RunHostedWrite( host, ja2_save_map_doors_save_table );
++#else
+ 	UINT32	uiNumBytesWritten;
+ 	UINT32	uiSizeToSave=0;
+ 	CHAR8		zMapName[ 128 ];
+@@ -1089,12 +1185,17 @@
+ 	FileClose( hFile );
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ 
+ 
+ BOOLEAN LoadDoorTableFromDoorTableTempFile( )
+ {
++#ifdef P710_RUST_SAVE
++	DoorFileHost host{ gWorldSectorX, gWorldSectorY, gbWorldSectorZ };
++	return RunHostedWrite( host, ja2_save_map_doors_load_table );
++#else
+ 	UINT32	uiNumBytesRead;
+ 	HWFILE	hFile;
+ 	CHAR8		zMapName[ 128 ];
+@@ -1177,6 +1278,7 @@
+ 	gubMaxDoors = loadedDoorCount;
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ 
+@@ -1302,6 +1404,10 @@
+ 
+ void TrashDoorStatusArray( )
+ {
++#ifdef P710_RUST_SAVE
++	DoorFileHost host{ gWorldSectorX, gWorldSectorY, gbWorldSectorZ };
++	RunHostedWrite( host, ja2_save_map_doors_trash_status );
++#else
+ 	if( gpDoorStatus )
+ 	{
+ 		MemFree( gpDoorStatus );
+@@ -1309,6 +1415,7 @@
+ 	}
+ 
+ 	gubNumDoorStatus = 0;
++#endif
+ }
+ 
+ 
+@@ -1905,6 +2012,10 @@
+ 
+ BOOLEAN SaveDoorStatusArrayToDoorStatusTempFile( INT16 sSectorX, INT16 sSectorY, INT8 bSectorZ )
+ {
++#ifdef P710_RUST_SAVE
++	DoorFileHost host{ sSectorX, sSectorY, bSectorZ };
++	return RunHostedWrite( host, ja2_save_map_doors_save_status );
++#else
+ 	CHAR8		zMapName[ 128 ];
+ 	HWFILE	hFile;
+ 	UINT32	uiNumBytesWritten;
+@@ -1963,11 +2074,16 @@
+ 	SetSectorFlag( sSectorX, sSectorY, bSectorZ, SF_DOOR_STATUS_TEMP_FILE_EXISTS );
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ 
+ BOOLEAN LoadDoorStatusArrayFromDoorStatusTempFile()
+ {
++#ifdef P710_RUST_SAVE
++	DoorFileHost host{ gWorldSectorX, gWorldSectorY, gbWorldSectorZ };
++	return RunHostedWrite( host, ja2_save_map_doors_load_status );
++#else
+ 	CHAR8		zMapName[ 128 ];
+ 	HWFILE	hFile;
+ 	UINT32	uiNumBytesRead;
+@@ -2061,6 +2177,7 @@
+ 	UpdateDoorGraphicsFromStatus( TRUE, FALSE );
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -773,6 +773,21 @@
+   "${P710_ENGINE_ROOT}/tests/native-core/native_door_temp_load_tests.cpp")
+ target_link_libraries(p710_native_door_temp_load_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++foreach(symbol IN ITEMS
++    malloc
++    free
++    _Z18GetMapTempFileNamejPcssa
++    _Z10FileExistsPKc
++    _Z10FileDeletePKc
++    _Z8FileOpenPcjhS_
++    _Z9FileClosej
++    _Z13SetSectorFlagsshj
++    _Z9FileWritejPKvjPj
++    _Z8FileReadjPvjPj
++    _Z13FindStructureij)
++  target_link_options(p710_native_door_temp_load_tests PRIVATE "LINKER:--wrap=${symbol}")
++endforeach()
++add_test(NAME save.map_doors_matrix COMMAND p710_native_door_temp_load_tests --doors)
+ add_test(NAME saves.original_door_temp_load_boundaries
+   COMMAND p710_native_door_temp_load_tests)
+ add_executable(p710_native_strategic_ai_save_tests
+diff --git a/tests/native-core/native_door_temp_load_tests.cpp b/tests/native-core/native_door_temp_load_tests.cpp
+--- a/tests/native-core/native_door_temp_load_tests.cpp
++++ b/tests/native-core/native_door_temp_load_tests.cpp
+@@ -163,7 +163,222 @@
+ }
+ }
+ 
+-int main() {
++// Exercise the real Keys.cpp entry points. Outside this matrix the original
++// FileMan/VFS test below uses the real dependencies, including the allocator.
++namespace {
++struct Thrown {};
++struct Scenario {
++    bool status, write;
++    int count;
++    char fault, throwing;
++    std::string events;
++    void* staged = nullptr;
++    bool allocate = false;
++    int graphics = 0;
++    void event(char c) {
++        events += c;
++        if (throwing == c) throw Thrown{};
++    }
++    UINT8& size() { return status ? gubNumDoorStatus : gubNumDoors; }
++    UINT32 width() const { return status ? sizeof(DOOR_STATUS) : sizeof(DOOR); }
++    UINT32 flag() const { return status ? SF_DOOR_STATUS_TEMP_FILE_EXISTS : SF_DOOR_TABLE_TEMP_FILES_EXISTS; }
++};
++Scenario* active = nullptr;
++DOOR table[255];
++DOOR_STATUS states[255];
++MAP_ELEMENT tiles[256];
++}
++extern "C" void* __real_malloc(size_t);
++extern "C" void* __wrap_malloc(size_t n) {
++    if (!active || !active->allocate) return __real_malloc(n);
++    auto& s = *active;
++    s.allocate = false;
++    if (n != s.count * s.width()) std::abort();
++    s.events += 'A';
++    if (s.fault == 'A') return nullptr;
++    s.staged = __real_malloc(n);
++    std::memset(s.staged, 0x55, n);
++    return s.staged;
++}
++extern "C" void __real_free(void*);
++extern "C" void __wrap_free(void* p) {
++    if (active && p) {
++        if (p == table || p == states) { active->events += 'F'; return; }
++        if (p == active->staged) { active->events += 'R'; active->staged = nullptr; }
++    }
++    __real_free(p);
++}
++extern "C" void __real__Z18GetMapTempFileNamejPcssa(UINT32, char*, INT16, INT16, INT8);
++extern "C" void __wrap__Z18GetMapTempFileNamejPcssa(UINT32 f, char* p, INT16 x, INT16 y, INT8 z) {
++    if (!active) return __real__Z18GetMapTempFileNamejPcssa(f,p,x,y,z);
++    auto& s = *active;
++    check(f == s.flag() && x == (s.write ? 4 : 9) && y == (s.write ? 5 : 1) && z == (s.write ? 2 : 0), "name coordinates");
++    if (s.write && s.status) for (int i=0; i<s.count; ++i) check(states[i].ubFlags == (255 ^ DOOR_BUSY), "BUSY before naming");
++    s.event('N');
++    if (s.fault == 'L') s.size() = 1;
++    std::strcpy(p, "door");
++}
++extern "C" BOOLEAN __real__Z10FileExistsPKc(const char*);
++extern "C" BOOLEAN __wrap__Z10FileExistsPKc(const char* p) {
++    if (!active) return __real__Z10FileExistsPKc(p);
++    active->event('E'); return active->fault != 'E';
++}
++extern "C" BOOLEAN __real__Z10FileDeletePKc(const char*);
++extern "C" BOOLEAN __wrap__Z10FileDeletePKc(const char* p) {
++    if (!active) return __real__Z10FileDeletePKc(p);
++    active->event('D'); return active->fault != 'D';
++}
++extern "C" HWFILE __real__Z8FileOpenPcjhS_(char*,UINT32,BOOLEAN,char*);
++extern "C" HWFILE __wrap__Z8FileOpenPcjhS_(char* p,UINT32 mode,BOOLEAN del,char* profile) {
++    if (!active) return __real__Z8FileOpenPcjhS_(p,mode,del,profile);
++    check(!std::strcmp(p,"door") && !del && !profile && mode == UINT32(active->write ? FILE_ACCESS_WRITE | FILE_OPEN_ALWAYS : FILE_ACCESS_READ | FILE_OPEN_EXISTING), "open mode");
++    active->event('O'); return active->fault == 'O' ? 0 : 17;
++}
++extern "C" void __real__Z9FileClosej(HWFILE);
++extern "C" void __wrap__Z9FileClosej(HWFILE h) {
++    if (!active) return __real__Z9FileClosej(h);
++    check(h == 17, "close handle"); active->event('C');
++}
++extern "C" BOOLEAN __real__Z13SetSectorFlagsshj(INT16,INT16,UINT8,UINT32);
++extern "C" BOOLEAN __wrap__Z13SetSectorFlagsshj(INT16 x,INT16 y,UINT8 z,UINT32 f) {
++    if (!active) return __real__Z13SetSectorFlagsshj(x,y,z,f);
++    check(f == active->flag() && x == (active->status ? 4 : 9) && y == (active->status ? 5 : 1) && z == (active->status ? 2 : 0), "flag coordinates");
++    active->event('S'); return FALSE;
++}
++extern "C" BOOLEAN __real__Z9FileWritejPKvjPj(HWFILE,const void*,UINT32,UINT32*);
++extern "C" BOOLEAN __wrap__Z9FileWritejPKvjPj(HWFILE h,const void* p,UINT32 n,UINT32* out) {
++    if (!active) return __real__Z9FileWritejPKvjPj(h,p,n,out);
++    auto& s = *active;
++    const char op = n == 1 ? 'H' : 'B';
++    check(h == 17 && s.write, "write handle");
++    if (n == 1) check(p == &s.size(), "live count address");
++    else {
++        check(p == (s.status ? static_cast<void*>(states) : static_cast<void*>(table)), "live records");
++        check(n == s.width() * (s.status ? s.size() : s.count), "body length");
++    }
++    s.event(op);
++    if (s.fault == 'M' && n != 1) s.size() = 1;
++    *out = n - (s.fault == op) + (s.fault == op + 32);
++    return FALSE; // ignored, including on exact writes
++}
++extern "C" BOOLEAN __real__Z8FileReadjPvjPj(HWFILE,void*,UINT32,UINT32*);
++extern "C" BOOLEAN __wrap__Z8FileReadjPvjPj(HWFILE h,void* p,UINT32 n,UINT32* out) {
++    if (!active) return __real__Z8FileReadjPvjPj(h,p,n,out);
++    auto& s = *active;
++    const char op = n == 1 ? 'H' : 'B';
++    check(h == 17 && !s.write, "read handle");
++    s.event(op);
++    *out = n - (s.fault == op) + (s.fault == op + 32);
++    if (n == 1) {
++        *static_cast<UINT8*>(p) = s.count;
++        s.allocate = s.count && *out == 1 && s.fault != 'I';
++        return s.fault != 'I';
++    }
++    check(p == s.staged && n == s.width() * s.count, "private record buffer");
++    if (s.status) for (UINT32 i=0; i<n; ++i) check(static_cast<UINT8*>(p)[i] == 0, "status zero fill");
++    std::memset(p, 0x42, n);
++    for (int i=0; i<s.count; ++i) {
++        INT32 grid = i == s.count-1 ? (s.fault == '-' ? -1 : s.fault == '+' ? WORLD_MAX : WORLD_MAX-1) : i;
++        std::memcpy(static_cast<char*>(p)+s.width()*i, &grid, sizeof(grid));
++    }
++    return s.fault != 'J';
++}
++extern "C" STRUCTURE* __real__Z13FindStructureij(INT32,UINT32);
++extern "C" STRUCTURE* __wrap__Z13FindStructureij(INT32 grid,UINT32 type) {
++    if (!active) return __real__Z13FindStructureij(grid,type);
++    auto& s = *active;
++    check(s.graphics >= 0 && s.graphics < 2 * s.count, "unexpected extra door graphics lookup");
++    check(gpDoorStatus && gpDoorStatus == s.staged && gubNumDoorStatus == s.count, "graphics after publication");
++    check(gpDoorStatus[s.graphics/2].sGridNo == grid, "graphics grid");
++    check(tiles[WORLD_MAX-1].ubExtFlags[0] == (1 | MAPELEMENT_EXT_DOOR_STATUS_PRESENT), "mark all before graphics");
++    if (!s.graphics++) s.event('G');
++    return nullptr;
++}
++namespace {
++void matrix(bool record) {
++    gWorldSectorX = 9; gWorldSectorY = 1; gbWorldSectorZ = 0;
++    guiWorldCols = guiWorldRows = 16;
++    int cases = 0;
++    auto run = [&](bool status, bool write, int count, char fault, char throwing, std::string expected, bool ok) {
++        Scenario s{status,write,count,fault,throwing,{}};
++        s.events.reserve(64);
++        DoorTable = table; gpDoorStatus = states;
++        gubMaxDoors = 255; gubNumDoors = gubNumDoorStatus = count;
++        for (auto& r : states) r.ubFlags = 255;
++        for (auto& tile : tiles) tile.ubExtFlags[0] = 1;
++        gpWorldLevelData = fault == 'W' ? nullptr : tiles;
++        bool caught = false, result = false;
++        active = &s;
++        try {
++            if (fault == 'T') {
++                if (status) { TrashDoorStatusArray(); TrashDoorStatusArray(); }
++                else { TrashDoorTable(); TrashDoorTable(); }
++                result = true;
++            } else if (write) result = status ? SaveDoorStatusArrayToDoorStatusTempFile(4,5,2) : SaveDoorTableToDoorTableTempFile(4,5,2);
++            else result = status ? LoadDoorStatusArrayFromDoorStatusTempFile() : LoadDoorTableFromDoorTableTempFile();
++        } catch (Thrown&) { caught = true; }
++        active = nullptr;
++        if (throwing) expected.resize(expected.find(throwing)+1);
++        if (record) std::cout << cases << ':' << status << write << ':' << count << ':' << int(fault) << ':' << int(throwing) << ':' << s.events << ':' << caught << result << ':' << int(s.size()) << ':' << s.graphics << '\n';
++        ++cases;
++        check(s.events == expected && caught == bool(throwing) && result == (ok && !throwing), "door sequence and return");
++        const bool changed = expected.find('F') != std::string::npos;
++        const int adopted = fault == 'T' ? 0 : count;
++        if (!write) {
++            check(s.size() == (changed ? adopted : count), "count after rejection/adoption");
++            if (status) check(gpDoorStatus == (changed ? s.staged : states), "status owner");
++            else check(DoorTable == (changed ? s.staged : table) && gubMaxDoors == (changed ? adopted : 255), "table owner and capacity");
++            if (changed && adopted) {
++                check(static_cast<UINT8*>(s.staged)[4] == 0x42, "record retained");
++                if (status) check(s.graphics == (caught ? 1 : count*2), "graphics visits");
++            }
++            for (int i=0; i<WORLD_MAX; ++i) {
++                bool marked = changed && status && adopted && (i < adopted-1 || i == WORLD_MAX-1);
++                check(tiles[i].ubExtFlags[0] == (1 | (marked ? MAPELEMENT_EXT_DOOR_STATUS_PRESENT : 0)), "world flags");
++            }
++        }
++        DoorTable = nullptr; gpDoorStatus = nullptr; gpWorldLevelData = nullptr;
++        std::free(s.staged); // test owns abandoned storage after a simulated throw
++    };
++    for (bool status : {false,true}) {
++        run(status,false,2,'T',0,"F",true);
++        for (bool write : {false,true}) {
++            const std::string start = status ? "N" : write ? "NED" : "NE";
++            const std::string end = write ? (status ? "CS" : "SC") : (status ? "CFG" : "CF");
++            const auto body = start + (write ? "OHB" : "OHAB");
++            const auto full = body + end;
++            auto good = [&]{ run(status,write,2,0,0,full,true); };
++            for (char c : full) if (c != 'F' && c != 'A') { run(status,write,2,0,c,full,true); good(); }
++            for (int count : {1,255}) run(status,write,count,0,0,full,true);
++            run(status,write,0,0,0,start+"OH"+(write ? end : "CF"),true);
++            if (!status) run(false,write,2,'E',0,write ? "NEOHBSC" : "NE",true);
++            if (!status && write) run(false,true,2,'D',0,"NED",false);
++            run(status,write,2,'O',0,start+"O",false); good();
++            for (char c : std::string("HhBb")) {
++                run(status,write,2,c,0,c=='H'||c=='h' ? start+"OHC" : body+(write ? "C" : "RC"),false); good();
++            }
++            if (write) {
++                run(status,true,2,'L',0,full,true);
++                run(status,true,2,'M',0,status ? body+"C" : full,!status);
++            } else {
++                run(status,false,2,'I',0,start+"OHC",false);
++                run(status,false,2,'A',0,start+"OHAC",false);
++                for (char c : std::string("J+-")) { run(status,false,2,c,0,body+"RC",false); good(); }
++                run(status,false,2,'W',0,status ? body+"RC" : full,!status);
++                run(status,false,0,'W',0,start+"OHCF",true);
++            }
++            good();
++        }
++    }
++    std::cout << "PASS: door table and status sequences: " << cases << '\n';
++}
++}
++
++int main(int argc, char** argv) {
++    if (argc == 2) {
++        try { matrix(std::strcmp(argv[1], "--doors-record") == 0); return 0; }
++        catch (const std::exception& e) { std::cerr << e.what() << std::endl; return 1; }
++    }
+     try {
+         Temporary temporary;
+         mount(temporary.root);

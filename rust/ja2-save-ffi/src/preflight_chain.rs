@@ -1,7 +1,413 @@
 use ja2_core::save::preflight_chain::{
-    confirm_load_slot, event_prefix_plan, gate, handoff, header_flow, input_flow,
-    inventory_init_plan, pool_route, prefix, step, tactical_clock_plan, teardown_plan,
+    confirm_load_slot, description_plan, event_prefix_plan, gate, group_maps_plan, handoff,
+    header_flow, header_sector_plan, header_state_plan, input_flow, inventory_init_plan,
+    key_mines_plan, load_return_plan, pool_route, prefix, quest_npc_plan, save_entry_plan,
+    save_return_plan, section_final_plan, soldier_mail_plan, step, tactical_clock_plan,
+    teardown_plan, writer_campaign_plan, writer_combat_plan, writer_fixed_plan, writer_laptop_plan,
+    writer_militia_plan, writer_postal_plan, writer_prefix_plan, writer_quest_plan,
+    writer_tables_plan, writer_tail_plan,
 };
+
+/// Five source/length triples, confirmed before SaveGame effects.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Ja2WriterTablesPlan {
+    pub pieces: [u8; 15],
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_writer_tables_plan() -> Ja2WriterTablesPlan {
+    Ja2WriterTablesPlan {
+        pieces: writer_tables_plan(),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_writer_tables_plan_confirm(candidate: Ja2WriterTablesPlan) -> u8 {
+    u8::from(candidate.pieces == writer_tables_plan())
+}
+
+/// Nine source/length triples, confirmed before SaveGame effects.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Ja2WriterFixedPlan {
+    pub pieces: [u8; 27],
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_writer_fixed_plan() -> Ja2WriterFixedPlan {
+    Ja2WriterFixedPlan {
+        pieces: writer_fixed_plan(),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_writer_fixed_plan_confirm(candidate: Ja2WriterFixedPlan) -> u8 {
+    u8::from(candidate.pieces == writer_fixed_plan())
+}
+
+/// Header through clock, confirmed before SaveGame effects.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Ja2WriterPrefixPlan {
+    pub next: [u8; 13],
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_writer_prefix_plan() -> Ja2WriterPrefixPlan {
+    Ja2WriterPrefixPlan {
+        next: writer_prefix_plan(),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_writer_prefix_plan_confirm(candidate: Ja2WriterPrefixPlan) -> u8 {
+    u8::from(candidate.next == writer_prefix_plan())
+}
+
+/// Strategic events through strategic map, confirmed before SaveGame effects.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Ja2WriterLaptopPlan {
+    pub next: [u8; 31],
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_writer_laptop_plan() -> Ja2WriterLaptopPlan {
+    Ja2WriterLaptopPlan {
+        next: writer_laptop_plan(),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_writer_laptop_plan_confirm(candidate: Ja2WriterLaptopPlan) -> u8 {
+    u8::from(candidate.next == writer_laptop_plan())
+}
+
+/// Underground sectors through NPCs, confirmed before SaveGame effects.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Ja2WriterQuestPlan {
+    pub next: [u8; 30],
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_writer_quest_plan() -> Ja2WriterQuestPlan {
+    Ja2WriterQuestPlan {
+        next: writer_quest_plan(),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_writer_quest_plan_confirm(candidate: Ja2WriterQuestPlan) -> u8 {
+    u8::from(candidate.next == writer_quest_plan())
+}
+
+/// Key table through militia movement, confirmed before SaveGame effects.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Ja2WriterMilitiaPlan {
+    pub next: [u8; 32],
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_writer_militia_plan() -> Ja2WriterMilitiaPlan {
+    Ja2WriterMilitiaPlan {
+        next: writer_militia_plan(),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_writer_militia_plan_confirm(candidate: Ja2WriterMilitiaPlan) -> u8 {
+    u8::from(candidate.next == writer_militia_plan())
+}
+
+/// Bullets through watched locations, confirmed before SaveGame effects.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Ja2WriterCombatPlan {
+    pub next: [u8; 31],
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_writer_combat_plan() -> Ja2WriterCombatPlan {
+    Ja2WriterCombatPlan {
+        next: writer_combat_plan(),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_writer_combat_plan_confirm(candidate: Ja2WriterCombatPlan) -> u8 {
+    u8::from(candidate.next == writer_combat_plan())
+}
+
+/// Cursor through shipment list, confirmed before SaveGame effects.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Ja2WriterPostalPlan {
+    pub next: [u8; 30],
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_writer_postal_plan() -> Ja2WriterPostalPlan {
+    Ja2WriterPostalPlan {
+        next: writer_postal_plan(),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_writer_postal_plan_confirm(candidate: Ja2WriterPostalPlan) -> u8 {
+    u8::from(candidate.next == writer_postal_plan())
+}
+
+/// Confirm all actions before the first SaveGame effect.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Ja2WriterCampaignPlan {
+    pub next: [u8; 22],
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_writer_campaign_plan() -> Ja2WriterCampaignPlan {
+    Ja2WriterCampaignPlan {
+        next: writer_campaign_plan(),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_writer_campaign_plan_confirm(candidate: Ja2WriterCampaignPlan) -> u8 {
+    u8::from(candidate.next == writer_campaign_plan())
+}
+
+/// Value-only writer actions. No file or callback crosses this interface.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Ja2WriterTailPlan {
+    pub next: [u8; 11],
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_writer_tail_plan() -> Ja2WriterTailPlan {
+    Ja2WriterTailPlan {
+        next: writer_tail_plan(),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_writer_tail_plan_confirm(candidate: Ja2WriterTailPlan) -> u8 {
+    u8::from(candidate.next == writer_tail_plan())
+}
+
+/// Both exits are confirmed together before SaveGame has side effects.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Ja2SaveReturnPlan {
+    /// Terminal slots 10 and 22 hold the excluded resume screen for success and failure.
+    pub next: [u8; 25],
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_return_plan() -> Ja2SaveReturnPlan {
+    Ja2SaveReturnPlan {
+        next: save_return_plan(),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_return_plan_confirm(candidate: Ja2SaveReturnPlan) -> u8 {
+    u8::from(candidate.next == save_return_plan())
+}
+
+/// All sector choices are confirmed before native state is read.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Ja2HeaderSectorPlan {
+    pub next: [u8; 27],
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_header_sector_plan() -> Ja2HeaderSectorPlan {
+    Ja2HeaderSectorPlan {
+        next: header_sector_plan(),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_header_sector_plan_confirm(candidate: Ja2HeaderSectorPlan) -> u8 {
+    u8::from(candidate.next == header_sector_plan())
+}
+
+/// The caller's text and capacity stay native.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Ja2DescriptionPlan {
+    pub next: [u8; 9],
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_description_plan(id: i32) -> Ja2DescriptionPlan {
+    Ja2DescriptionPlan {
+        next: description_plan(id),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_description_plan_confirm(id: i32, candidate: Ja2DescriptionPlan) -> u8 {
+    u8::from(candidate.next == description_plan(id))
+}
+
+/// Fully initialized value graph. No engine state crosses this boundary.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Ja2HeaderStatePlan {
+    pub next: [u8; 24],
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_header_state_plan() -> Ja2HeaderStatePlan {
+    Ja2HeaderStatePlan {
+        next: header_state_plan(),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_header_state_plan_confirm(candidate: Ja2HeaderStatePlan) -> u8 {
+    u8::from(candidate.next == header_state_plan())
+}
+
+/// Value-only SaveGame graph, including every late screen choice.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Ja2SaveEntryPlan {
+    /// Terminal slot 1 holds the excluded pause screen.
+    pub next: [u8; 45],
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_entry_plan(id: i32) -> Ja2SaveEntryPlan {
+    Ja2SaveEntryPlan {
+        next: save_entry_plan(id),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_entry_plan_confirm(id: i32, candidate: Ja2SaveEntryPlan) -> u8 {
+    u8::from(candidate.next == save_entry_plan(id))
+}
+
+/// Complete graph passed by value. No pointers or padding.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Ja2LoadReturnPlan {
+    pub next: [u8; 18],
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_load_return_plan() -> Ja2LoadReturnPlan {
+    Ja2LoadReturnPlan {
+        next: load_return_plan(),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_load_return_plan_confirm(candidate: Ja2LoadReturnPlan) -> u8 {
+    u8::from(candidate.next == load_return_plan())
+}
+
+/// Complete graph passed by value. No pointers or padding.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Ja2SectionFinalPlan {
+    pub next: [u8; 21],
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_section_final_plan() -> Ja2SectionFinalPlan {
+    Ja2SectionFinalPlan {
+        next: section_final_plan(),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_section_final_plan_confirm(candidate: Ja2SectionFinalPlan) -> u8 {
+    u8::from(candidate.next == section_final_plan())
+}
+
+/// Complete graph passed by value. No pointers or padding.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Ja2KeyMinesPlan {
+    pub next: [u8; 41],
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_key_mines_plan() -> Ja2KeyMinesPlan {
+    Ja2KeyMinesPlan {
+        next: key_mines_plan(),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_key_mines_plan_confirm(candidate: Ja2KeyMinesPlan) -> u8 {
+    u8::from(candidate.next == key_mines_plan())
+}
+
+/// Complete graph passed by value. No pointers or padding.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Ja2QuestNpcPlan {
+    pub next: [u8; 35],
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_quest_npc_plan() -> Ja2QuestNpcPlan {
+    Ja2QuestNpcPlan {
+        next: quest_npc_plan(),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_quest_npc_plan_confirm(candidate: Ja2QuestNpcPlan) -> u8 {
+    u8::from(candidate.next == quest_npc_plan())
+}
+
+/// Complete graph passed by value. No pointers or padding.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Ja2GroupMapsPlan {
+    pub next: [u8; 30],
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_group_maps_plan() -> Ja2GroupMapsPlan {
+    Ja2GroupMapsPlan {
+        next: group_maps_plan(),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_group_maps_plan_confirm(candidate: Ja2GroupMapsPlan) -> u8 {
+    u8::from(candidate.next == group_maps_plan())
+}
+
+/// Complete graph passed by value. No pointers or padding.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Ja2SoldierMailPlan {
+    pub next: [u8; 24],
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_soldier_mail_plan() -> Ja2SoldierMailPlan {
+    Ja2SoldierMailPlan {
+        next: soldier_mail_plan(),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ja2_save_soldier_mail_plan_confirm(candidate: Ja2SoldierMailPlan) -> u8 {
+    u8::from(candidate.next == soldier_mail_plan())
+}
 
 /// Owned value with byte alignment and no padding or borrowed storage.
 #[repr(C)]
@@ -151,6 +557,295 @@ pub extern "C" fn ja2_save_chain_step_confirm(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn writer_tables_confirms_sources_and_both_length_bytes() {
+        let plan = ja2_save_writer_tables_plan();
+        assert_eq!(core::mem::size_of::<Ja2WriterTablesPlan>(), 15);
+        assert_eq!(core::mem::align_of::<Ja2WriterTablesPlan>(), 1);
+        assert_eq!(ja2_save_writer_tables_plan_confirm(plan), 1);
+        for i in 0..plan.pieces.len() {
+            for change in 1..=u8::MAX {
+                let mut changed = plan;
+                changed.pieces[i] ^= change;
+                assert_eq!(ja2_save_writer_tables_plan_confirm(changed), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn writer_fixed_confirms_sources_and_both_length_bytes() {
+        let plan = ja2_save_writer_fixed_plan();
+        assert_eq!(core::mem::size_of::<Ja2WriterFixedPlan>(), 27);
+        assert_eq!(core::mem::align_of::<Ja2WriterFixedPlan>(), 1);
+        assert_eq!(ja2_save_writer_fixed_plan_confirm(plan), 1);
+        for i in 0..plan.pieces.len() {
+            for change in 1..=u8::MAX {
+                let mut changed = plan;
+                changed.pieces[i] ^= change;
+                assert_eq!(ja2_save_writer_fixed_plan_confirm(changed), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn writer_prefix_plan_confirms_every_edge() {
+        let plan = ja2_save_writer_prefix_plan();
+        assert_eq!(core::mem::size_of::<Ja2WriterPrefixPlan>(), 13);
+        assert_eq!(ja2_save_writer_prefix_plan_confirm(plan), 1);
+        for i in 0..plan.next.len() {
+            for change in 1..=u8::MAX {
+                let mut changed = plan;
+                changed.next[i] ^= change;
+                assert_eq!(ja2_save_writer_prefix_plan_confirm(changed), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn writer_laptop_plan_confirms_every_edge() {
+        let plan = ja2_save_writer_laptop_plan();
+        assert_eq!(core::mem::size_of::<Ja2WriterLaptopPlan>(), 31);
+        assert_eq!(ja2_save_writer_laptop_plan_confirm(plan), 1);
+        for i in 0..plan.next.len() {
+            for change in 1..=u8::MAX {
+                let mut changed = plan;
+                changed.next[i] ^= change;
+                assert_eq!(ja2_save_writer_laptop_plan_confirm(changed), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn writer_quest_plan_confirms_every_edge() {
+        let plan = ja2_save_writer_quest_plan();
+        assert_eq!(core::mem::size_of::<Ja2WriterQuestPlan>(), 30);
+        assert_eq!(ja2_save_writer_quest_plan_confirm(plan), 1);
+        for i in 0..plan.next.len() {
+            for change in 1..=u8::MAX {
+                let mut changed = plan;
+                changed.next[i] ^= change;
+                assert_eq!(ja2_save_writer_quest_plan_confirm(changed), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn writer_militia_plan_confirms_every_edge() {
+        let plan = ja2_save_writer_militia_plan();
+        assert_eq!(core::mem::size_of::<Ja2WriterMilitiaPlan>(), 32);
+        assert_eq!(ja2_save_writer_militia_plan_confirm(plan), 1);
+        for i in 0..plan.next.len() {
+            for change in 1..=u8::MAX {
+                let mut changed = plan;
+                changed.next[i] ^= change;
+                assert_eq!(ja2_save_writer_militia_plan_confirm(changed), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn writer_combat_plan_confirms_every_edge() {
+        let plan = ja2_save_writer_combat_plan();
+        assert_eq!(core::mem::size_of::<Ja2WriterCombatPlan>(), 31);
+        assert_eq!(ja2_save_writer_combat_plan_confirm(plan), 1);
+        for i in 0..plan.next.len() {
+            for change in 1..=u8::MAX {
+                let mut changed = plan;
+                changed.next[i] ^= change;
+                assert_eq!(ja2_save_writer_combat_plan_confirm(changed), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn writer_postal_plan_confirms_every_edge() {
+        let plan = ja2_save_writer_postal_plan();
+        assert_eq!(core::mem::size_of::<Ja2WriterPostalPlan>(), 30);
+        assert_eq!(ja2_save_writer_postal_plan_confirm(plan), 1);
+        for i in 0..plan.next.len() {
+            for change in 1..=u8::MAX {
+                let mut changed = plan;
+                changed.next[i] ^= change;
+                assert_eq!(ja2_save_writer_postal_plan_confirm(changed), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn writer_campaign_plan_confirms_every_edge() {
+        let plan = ja2_save_writer_campaign_plan();
+        assert_eq!(core::mem::size_of::<Ja2WriterCampaignPlan>(), 22);
+        assert_eq!(ja2_save_writer_campaign_plan_confirm(plan), 1);
+        for i in 0..plan.next.len() {
+            for change in 1..=u8::MAX {
+                let mut changed = plan;
+                changed.next[i] ^= change;
+                assert_eq!(ja2_save_writer_campaign_plan_confirm(changed), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn writer_tail_plan_confirms_every_edge() {
+        let plan = ja2_save_writer_tail_plan();
+        assert_eq!(core::mem::size_of::<Ja2WriterTailPlan>(), 11);
+        assert_eq!(ja2_save_writer_tail_plan_confirm(plan), 1);
+        for i in 0..plan.next.len() {
+            for change in 1..=u8::MAX {
+                let mut changed = plan;
+                changed.next[i] ^= change;
+                assert_eq!(ja2_save_writer_tail_plan_confirm(changed), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn save_return_plan_confirms_every_edge() {
+        let plan = ja2_save_return_plan();
+        assert_eq!(ja2_save_return_plan_confirm(plan), 1);
+        for i in 0..plan.next.len() {
+            for change in 1..=u8::MAX {
+                let mut changed = plan;
+                changed.next[i] ^= change;
+                assert_eq!(ja2_save_return_plan_confirm(changed), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn header_sector_plan_confirms_every_edge() {
+        let plan = ja2_save_header_sector_plan();
+        assert_eq!(ja2_save_header_sector_plan_confirm(plan), 1);
+        for i in 0..plan.next.len() {
+            for change in 1..=u8::MAX {
+                let mut changed = plan;
+                changed.next[i] ^= change;
+                assert_eq!(ja2_save_header_sector_plan_confirm(changed), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn description_plan_confirms_every_edge() {
+        for id in [-256, 0, 1, 248, 255] {
+            let plan = ja2_save_description_plan(id);
+            assert_eq!(ja2_save_description_plan_confirm(id, plan), 1);
+            for i in 0..plan.next.len() {
+                for change in 1..=u8::MAX {
+                    let mut changed = plan;
+                    changed.next[i] ^= change;
+                    assert_eq!(ja2_save_description_plan_confirm(id, changed), 0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn header_state_plan_confirms_every_edge() {
+        let plan = ja2_save_header_state_plan();
+        assert_eq!(ja2_save_header_state_plan_confirm(plan), 1);
+        for i in 0..plan.next.len() {
+            for change in 1..=u8::MAX {
+                let mut changed = plan;
+                changed.next[i] ^= change;
+                assert_eq!(ja2_save_header_state_plan_confirm(changed), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn save_entry_plan_confirms_every_edge() {
+        for id in [i32::MIN, -1, 0, 1, 5, 6, 247, 248, 255, 256, i32::MAX] {
+            let plan = ja2_save_entry_plan(id);
+            assert_eq!(ja2_save_entry_plan_confirm(id, plan), 1);
+            for i in 0..plan.next.len() {
+                for change in 1..=u8::MAX {
+                    let mut changed = plan;
+                    changed.next[i] ^= change;
+                    assert_eq!(ja2_save_entry_plan_confirm(id, changed), 0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn load_return_plan_confirms_every_edge() {
+        let plan = ja2_save_load_return_plan();
+        assert_eq!(ja2_save_load_return_plan_confirm(plan), 1);
+        for i in 0..plan.next.len() {
+            for change in 1..=u8::MAX {
+                let mut changed = plan;
+                changed.next[i] ^= change;
+                assert_eq!(ja2_save_load_return_plan_confirm(changed), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn section_final_plan_confirms_every_edge() {
+        let plan = ja2_save_section_final_plan();
+        assert_eq!(ja2_save_section_final_plan_confirm(plan), 1);
+        for i in 0..plan.next.len() {
+            for change in 1..=u8::MAX {
+                let mut changed = plan;
+                changed.next[i] ^= change;
+                assert_eq!(ja2_save_section_final_plan_confirm(changed), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn key_mines_plan_confirms_every_edge() {
+        let plan = ja2_save_key_mines_plan();
+        assert_eq!(ja2_save_key_mines_plan_confirm(plan), 1);
+        for i in 0..plan.next.len() {
+            for change in 1..=u8::MAX {
+                let mut changed = plan;
+                changed.next[i] ^= change;
+                assert_eq!(ja2_save_key_mines_plan_confirm(changed), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn quest_npc_plan_confirms_every_edge() {
+        let plan = ja2_save_quest_npc_plan();
+        assert_eq!(ja2_save_quest_npc_plan_confirm(plan), 1);
+        for i in 0..plan.next.len() {
+            for change in 1..=u8::MAX {
+                let mut changed = plan;
+                changed.next[i] ^= change;
+                assert_eq!(ja2_save_quest_npc_plan_confirm(changed), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn group_maps_plan_confirms_every_edge() {
+        let plan = ja2_save_group_maps_plan();
+        assert_eq!(ja2_save_group_maps_plan_confirm(plan), 1);
+        for i in 0..plan.next.len() {
+            for change in 1..=u8::MAX {
+                let mut changed = plan;
+                changed.next[i] ^= change;
+                assert_eq!(ja2_save_group_maps_plan_confirm(changed), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn soldier_mail_plan_confirms_every_edge() {
+        let plan = ja2_save_soldier_mail_plan();
+        assert_eq!(ja2_save_soldier_mail_plan_confirm(plan), 1);
+        for i in 0..plan.next.len() {
+            for change in 1..=u8::MAX {
+                let mut changed = plan;
+                changed.next[i] ^= change;
+                assert_eq!(ja2_save_soldier_mail_plan_confirm(changed), 0);
+            }
+        }
+    }
 
     #[test]
     fn event_prefix_plan_confirms_every_edge() {

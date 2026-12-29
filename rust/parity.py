@@ -55,13 +55,82 @@ AUDIO_AMBIENT = {"ja2_audio_ambient_file", "ja2_audio_ambient_record", "ja2_audi
 FILE_IO = {"ja2_file_open", "ja2_file_begin_io", "ja2_file_finish_io", "ja2_file_query", "ja2_file_query_result",
            "ja2_file_publish", "ja2_file_remove", "ja2_file_contains", "ja2_file_invalidate", "ja2_file_pop"}
 FILE_PATHS = {"ja2_file_size", "ja2_file_find", "ja2_file_sound_search", "ja2_file_join", "ja2_file_date"}
-SAVE_MINES = {"ja2_save_mine_records", "ja2_save_mine_records_confirm"}
+SAVE_MINES = {"ja2_save_mine_records", "ja2_save_mine_records_confirm", "ja2_save_mines_write"}
+SAVE_DIVISION_WRITERS = {"ja2_save_asd_write", "ja2_save_individual_militia_write", "ja2_save_militia_record_write"}
+SAVE_ARCHIVE_WRITERS = {"DynamicDialogue.cpp": "ja2_save_dynamic_dialogue_write", "PMC.cpp": "ja2_save_pmc_write"}
+SAVE_MAPSTATE_READERS = {"ja2_save_strategic_info_read", "ja2_save_underground_read", "ja2_save_mine_list_read",
+                         "ja2_save_mines_read", "ja2_save_map_messages_read"}
+SAVE_MISSION_READERS = {"ja2_save_strategic_events_read", "ja2_save_militia_record_read", "ja2_save_individual_militia_read",
+                        "ja2_save_refresh_missions_read", "ja2_save_rebel_read"}
+SAVE_HISTORY_READERS = {"ja2_save_campaign_stats_read", "ja2_save_incident_stats_read",
+                        "ja2_save_asd_read", "ja2_save_dynamic_dialogue_read", "ja2_save_pmc_read"}
+SAVE_STATS_WRITERS = {"ja2_save_campaign_stats_write", "ja2_save_incident_stats_write"}
+SAVE_CAMPAIGN_WRITERS = {
+    "mercs.cpp": "ja2_save_merc_availability_write",
+    "LuaInitNPCs.cpp": "ja2_save_lua_globals_write",
+    "SaveLoadScreen.cpp": "ja2_save_autosave_slots_write",
+    "email.cpp": "ja2_save_email_data_write",
+    "Map Screen Interface Map.cpp": "ja2_save_hidden_towns_write",
+    "BriefingRoom_Data.cpp": "ja2_save_briefing_write",
+    "Encyclopedia_new.cpp": "ja2_save_encyclopedia_write",
+    "Rebel Command.cpp": "ja2_save_rebel_write",
+}
+SAVE_CAMPAIGN_READERS = {
+    "mercs.cpp": "ja2_save_merc_availability_read",
+    "Soldier Profile.cpp": "ja2_save_profile_types_read",
+    "LuaInitNPCs.cpp": "ja2_save_lua_globals_read",
+    "Vehicles.cpp": "ja2_save_obsolete_vehicles_read",
+    "SaveLoadScreen.cpp": "ja2_save_autosave_slots_read",
+    "email.cpp": "ja2_save_email_versions_read",
+    "Map Screen Interface Map.cpp": "ja2_save_hidden_towns_read",
+    "BriefingRoom_Data.cpp": "ja2_save_briefing_read",
+    "Encyclopedia_new.cpp": "ja2_save_encyclopedia_read",
+}
+SAVE_COMBAT_READERS = {
+    "bullets.cpp": "ja2_save_bullets_read",
+    "physics.cpp": "ja2_save_physics_read",
+    "Air Raid.cpp": "ja2_save_air_raid_read",
+    "TeamTurns.cpp": "ja2_save_team_turns_read",
+    "Explosion Control.cpp": "ja2_save_explosions_read",
+}
+SAVE_STRATEGIC_READERS = {
+    "Strategic Town Loyalty.cpp": "ja2_save_town_loyalty_read",
+    "Creature Spreading.cpp": "ja2_save_creatures_read",
+    "LightEffects.cpp": "ja2_save_light_effects_read",
+    "Interface Items.cpp": "ja2_save_item_cursor_read",
+    "Civ Quotes.cpp": "ja2_save_civ_quotes_read",
+}
 SAVE_CURSOR = {"ja2_save_cursor_source"}
-SAVE_PHYSICS = {"ja2_save_physics_step"}
+SAVE_PHYSICS = {"ja2_save_physics_step", "ja2_save_physics_write"}
+SAVE_CORPSES = {"ja2_save_map_corpses_" + op for op in ("save", "load", "append", "sector_save", "sector_load")}
+SAVE_REVEALED = {"ja2_save_map_revealed_" + op for op in ("save", "load", "set_bit", "apply", "capture")}
+SAVE_REPLAY = {"ja2_save_map_replay_load"}
+SAVE_ROOFS = {"ja2_save_map_replay_roof", "ja2_save_map_replay_on_roof"}
+SAVE_REWRITE = {"ja2_save_map_rewrite_graphic", "ja2_save_map_rewrite_openable"}
+SAVE_RECORD = {"ja2_save_map_record_" + op for op in (
+    "add_struct", "add_object", "remove_object", "remove_struct", "remove_roof", "remove_on_roof",
+    "mines", "remove_mine", "sector_add_struct", "sector_add_object",
+    "sector_remove_struct", "sector_remove_object", "exit_grid", "openable", "window")}
+SAVE_APPLY = {"ja2_save_map_apply_" + op for op in (
+    "blood", "add_mine", "remove_mine", "damage", "decal", "window", "openable")}
+SAVE_CACHE = {"ja2_save_map_cache_" + op for op in ("enable", "get", "open", "write", "close", "save")}
+SAVE_DOORS = {"ja2_save_map_doors_" + op for op in (
+    "trash_table", "save_table", "load_table", "trash_status", "save_status", "load_status")}
 SAVE_TABLES = {"ja2_save_table_layout", "ja2_save_table_layout_confirm"}
+SAVE_SMOKE = {"ja2_save_legacy_smoke", "ja2_save_write_map_smoke", "ja2_save_read_map_smoke"}
+SAVE_LIGHT = {"ja2_save_write_map_light", "ja2_save_read_map_light"}
 SAVE_NPC = {"ja2_save_npc_replacement", "ja2_save_npc_replacement_confirm",
-            "ja2_save_npc_quotes", "ja2_save_npc_quotes_confirm", "ja2_save_expand_npc_script"}
-SAVE_IO = {"ja2_save_filename", "ja2_save_field", "ja2_save_read",
+            "ja2_save_npc_quotes", "ja2_save_npc_quotes_confirm", "ja2_save_expand_npc_script",
+            "ja2_save_npc_quotes_write", "ja2_save_backup_quotes_write",
+            "ja2_save_quote_block_read", "ja2_save_quote_slot_read", "ja2_save_replace_quotes_read", "ja2_save_main_quotes_read", "ja2_save_backup_quotes_read"}
+SAVE_DEALER_READERS = {"ja2_save_dealer_count_read", "ja2_save_dealer_restore_read",
+                       "ja2_save_dealer_special_read", "ja2_save_dealer_inventory_read"}
+SAVE_CLOCK = {"ja2_save_clock_write", "ja2_save_clock_read"}
+SAVE_LAPTOP = {"ja2_save_laptop_write", "ja2_save_laptop_read"}
+SAVE_IO = SAVE_DEALER_READERS | {"ja2_save_restore_file", "ja2_save_load_mail",
+    "ja2_save_soldier_table_read", "ja2_save_tactical_read", "ja2_save_profile_table_read", "ja2_save_profile_inventory_read",
+                                  "ja2_save_profile_opinions_read", "ja2_save_object_shell_read",
+                                  "ja2_save_filename", "ja2_save_field", "ja2_save_read",
            "ja2_save_delivery_action",
            "ja2_save_campaign_block", "ja2_save_campaign_block_confirm",
            "ja2_save_merc_intro", "ja2_save_merc_intro_confirm",
@@ -79,6 +148,27 @@ SAVE_IO = {"ja2_save_filename", "ja2_save_field", "ja2_save_read",
            "ja2_save_teardown_plan", "ja2_save_teardown_plan_confirm",
            "ja2_save_inventory_init_plan", "ja2_save_inventory_init_plan_confirm",
            "ja2_save_tactical_clock_plan", "ja2_save_tactical_clock_plan_confirm",
+           "ja2_save_writer_tail_plan", "ja2_save_writer_tail_plan_confirm",
+           "ja2_save_writer_campaign_plan", "ja2_save_writer_campaign_plan_confirm",
+           "ja2_save_writer_postal_plan", "ja2_save_writer_postal_plan_confirm",
+           "ja2_save_writer_combat_plan", "ja2_save_writer_combat_plan_confirm",
+           "ja2_save_writer_militia_plan", "ja2_save_writer_militia_plan_confirm",
+           "ja2_save_writer_quest_plan", "ja2_save_writer_quest_plan_confirm",
+           "ja2_save_writer_laptop_plan", "ja2_save_writer_laptop_plan_confirm",
+           "ja2_save_writer_prefix_plan", "ja2_save_writer_prefix_plan_confirm",
+           "ja2_save_writer_fixed_plan", "ja2_save_writer_fixed_plan_confirm",
+           "ja2_save_writer_tables_plan", "ja2_save_writer_tables_plan_confirm",
+           "ja2_save_return_plan", "ja2_save_return_plan_confirm",
+           "ja2_save_header_sector_plan", "ja2_save_header_sector_plan_confirm",
+           "ja2_save_description_plan", "ja2_save_description_plan_confirm",
+           "ja2_save_header_state_plan", "ja2_save_header_state_plan_confirm",
+           "ja2_save_entry_plan", "ja2_save_entry_plan_confirm",
+           "ja2_save_load_return_plan", "ja2_save_load_return_plan_confirm",
+           "ja2_save_section_final_plan", "ja2_save_section_final_plan_confirm",
+           "ja2_save_key_mines_plan", "ja2_save_key_mines_plan_confirm",
+           "ja2_save_quest_npc_plan", "ja2_save_quest_npc_plan_confirm",
+           "ja2_save_group_maps_plan", "ja2_save_group_maps_plan_confirm",
+           "ja2_save_soldier_mail_plan", "ja2_save_soldier_mail_plan_confirm",
            "ja2_save_event_prefix_plan", "ja2_save_event_prefix_plan_confirm",
            "ja2_save_pool_step", "ja2_save_pool_step_confirm",
            "ja2_save_entry_alternate", "ja2_save_entry_alternate_confirm",
@@ -105,9 +195,14 @@ SAVE_IO = {"ja2_save_filename", "ja2_save_field", "ja2_save_read",
            "ja2_save_drop_disguise", "ja2_save_drop_disguise_confirm",
            "ja2_save_final_action", "ja2_save_final_action_confirm",
            "ja2_save_section_action", "ja2_save_section_action_confirm",
-           "ja2_save_general_layout", "ja2_save_general_restore",
+           "ja2_save_general_write", "ja2_save_general_layout", "ja2_save_general_restore",
            "ja2_save_general_layout_confirm", "ja2_save_general_restore_confirm",
            "ja2_save_knowledge_bytes", "ja2_save_knowledge_bytes_confirm", "ja2_save_dealer_status_count",
+           "ja2_save_opponent_write",
+           "ja2_save_opponents_read", "ja2_save_watched_read", "ja2_save_prerandom_read", "ja2_save_meanwhile_read",
+           "ja2_save_merc_profiles_write", "ja2_save_merc_profile_write",
+           "ja2_save_soldiers_write", "ja2_save_soldier_write", "ja2_save_merc_path_write",
+           "ja2_save_embedded_write",
            "ja2_save_file_next", "ja2_save_file_next_confirm", "ja2_save_restore_next", "ja2_save_embedded_step",
            "ja2_save_restore_next_checked", "ja2_save_embedded_step_checked",
            "ja2_save_soldier_body_187", "ja2_save_soldier_body_prefix_187",
@@ -137,7 +232,7 @@ SAVE_IO = {"ja2_save_filename", "ja2_save_field", "ja2_save_read",
            "ja2_save_pool_span_187", "ja2_save_pool_prefix_checked_187",
            "ja2_save_rebel_events_187", "ja2_save_rebel_events_prefix_checked_187",
            "ja2_save_rebel_span_187", "ja2_save_rebel_prefix_checked_187",
-           "ja2_save_soldier_path_count", "ja2_save_soldier_waypoint",
+           "ja2_save_soldier_path_count", "ja2_save_soldier_waypoint", "ja2_save_merc_path_read",
            "ja2_save_soldier_slot", "ja2_save_soldier_keys",
            "ja2_save_soldier_slot_checked", "ja2_save_soldier_keys_checked",
            "ja2_save_nested_minimum", "ja2_save_profile_items", "ja2_save_profile_item",
@@ -157,8 +252,10 @@ SAVE_IO = {"ja2_save_filename", "ja2_save_field", "ja2_save_read",
            "ja2_save_laptop_span_checked",
            "ja2_save_load_preflight", "ja2_save_load_failure_message", "ja2_save_tactical_teams", "ja2_save_tactical_teams_confirm",
            "ja2_save_mail_count", "ja2_save_mail_subject",
-           "ja2_save_mail_decode", "ja2_save_mail_body", "ja2_save_world_item_encode", "ja2_save_world_item_decode", "ja2_save_world_io", "ja2_save_object_write", "ja2_save_object_read"}
-SAVE_LEAVE = {"ja2_save_leave_action"}
+           "ja2_save_mail_decode", "ja2_save_mail_body", "ja2_save_world_item_encode", "ja2_save_world_item_decode", "ja2_save_world_io", "ja2_save_object_write", "ja2_save_object_read",
+           "ja2_save_cursor_write",
+           "ja2_save_dealer_item_write", "ja2_save_real_object_write"}
+SAVE_LEAVE = {"ja2_save_leave_action", "ja2_save_leave_write", "ja2_save_leave_fields_read", "ja2_save_leave_list_read"}
 SAVE_INVENTORY = {"ja2_save_pool_write", "ja2_save_pool_read", "ja2_save_pool_extent", "ja2_save_late_pool", "ja2_save_held_pool", "ja2_save_pool_capture", "ja2_save_inventory_slots", "ja2_save_pool_read_plan",
                   "ja2_save_pool_pages_encode", "ja2_save_pool_pages_decode",
                   "ja2_save_pool_count_encode"}
@@ -166,20 +263,55 @@ SAVE_CANDIDATE = {"ja2_save_candidate_" + op for op in (
     "begin", "open", "write", "seek", "prepare_close", "sync", "close", "review", "pair", "abort")}
 SAVE_BUFFER = {"ja2_save_read", "ja2_save_elements"}
 SAVE_MESSAGES = {"ja2_save_message_" + op for op in (
-    "plan", "length", "decode", "encode", "range", "push",
+    "plan", "length", "decode", "encode", "write", "range", "push",
     "age_line", "start_y", "count_begin", "line_y", "resume", "quote_expired", "display",
 )}
 SAVE_SCROLL = {"ja2_save_message_scroll"}
-SAVE_SECTOR_LIST = {"ja2_save_sector_" + op for op in ("encode", "decode", "search")}
-SAVE_SECTOR_FLAGS = {"ja2_save_sector_" + op for op in ("index", "search", "flags", "visit", "file", "file_confirm")}
+SAVE_SECTOR_LIST = {"ja2_save_sector_" + op for op in ("encode", "decode", "search", "write")}
+SAVE_KNOWLEDGE_WRITERS = {"ja2_save_knowledge_write", "ja2_save_lua_write"}
+SAVE_SECTOR_FLAGS = {"ja2_save_sector_" + op for op in ("index", "search", "flags", "visit", "file", "file_confirm")} | {"ja2_save_map_temp_write"}
+SAVE_SECTOR_FLAGS.update("ja2_save_map_" + op for op in ("next", "visit", "load", "add", "retrieve"))
+SAVE_FLOW = {"ja2_save_sector_flow_" + op for op in ("save", "load", "get", "get_at", "set", "set_at")}
+SAVE_SECTOR_TRANSFER = {"ja2_save_sector_transfer_" + op for op in ("movable", "world", "objects", "reach", "load")}
+SAVE_NPC_TEMP = {"ja2_save_npc_temp_" + op for op in ("profiles", "init", "save", "load", "change")}
+SAVE_WORLD_MAP = {"ja2_save_world_map_" + op for op in ("panic", "save", "terrorists", "queen", "refresh", "load", "item")}
+SAVE_MAP_NESTED = {"ja2_save_map_nested_" + op for op in ("lbe", "placement", "stack", "object", "inventory")}
+SAVE_PLACEMENT = {"ja2_save_placement_" + op for op in ("init", "kill", "add", "remove", "basic", "load")}
+SAVE_ORDER = {"ja2_save_order_" + op for op in ("count", "sort", "original", "alternate", "profile16", "profile8")}
+SAVE_LINKS = {"ja2_save_links_" + op for op in ("save", "legacy", "enemy", "civilian", "look")}
+SAVE_PRESERVED = {"ja2_save_preserved_" + op for op in ("enemy", "civilian", "count")}
+SAVE_POOL_GRAPHIC = {"ja2_save_pool_graphic_" + op for op in ("add", "remove", "loop", "handle", "toggle")}
+SAVE_POOL_MOVE = {"ja2_save_pool_move_" + op for op in ("clear", "unburied", "remove", "transfer", "drag")}
+SAVE_POOL_INSERT = {"ja2_save_pool_insert_" + op for op in ("start", "finish", "add", "indexed", "internal")}
+SAVE_POOL_LOCATOR = {"ja2_save_pool_locator_" + op for op in
+                     ("set", "callback", "free", "recount", "add", "remove", "handle")}
+SAVE_POOL_VISIBILITY = {"ja2_save_pool_visibility_" + op for op in
+                     ("look", "reveal", "loop", "obscured", "on", "hidden", "adjust")}
+SAVE_POOL_ACCESS = {"ja2_save_pool_access_" + op for op in
+                    ("exists", "type", "marbles", "count", "visible", "display", "pickup")}
+SAVE_POOL_QUERY = {"ja2_save_pool_query_" + op for op in
+                   ("class", "index", "any", "all", "structure", "height", "lookup", "ground", "roof")}
+SAVE_SECTOR_FLAGS.update(SAVE_CORPSES | SAVE_FLOW | SAVE_SECTOR_TRANSFER | SAVE_NPC_TEMP)
+SAVE_WORLD_SLOTS = {"ja2_save_world_slots_" + op for op in ("free", "used", "resize", "add", "remove")}
+SAVE_WORLD_BOMBS = {"ja2_save_world_bombs_" + op for op in
+                    ("free", "used", "add", "remove", "remove_item", "find", "buried", "tripwire")}
+SAVE_WORLD_STORE = {"ja2_save_world_store_" + op for op in
+                    ("find", "contains", "add", "remove", "update", "clear", "amount", "prune")}
+SAVE_SECTOR_FLAGS.update("ja2_save_map_items_" + op for op in ("save", "load", "count", "restore", "flush"))
 SAVE_SCHEDULE = {"ja2_save_schedule_" + op for op in (
-    "load", "load_retry", "load_confirm", "publication", "publication_confirm",
-    "count", "order", "pair", "morning", "awake", "empty")}
-SAVE_PATROL = {"ja2_save_patrol_" + op for op in ("slots", "encode", "count", "group", "node")}
-SAVE_VEHICLE = {"ja2_save_vehicle_" + op for op in ("encode", "decode", "count", "slot", "groups")}
+    "list_read", "load", "load_retry", "load_confirm", "publication", "publication_confirm",
+    "write", "order", "pair", "morning", "awake", "empty")}
+SAVE_PATROL = {"ja2_save_patrol_" + op for op in ("slots", "encode", "count", "group", "node", "write")}
+SAVE_PATROL.add("ja2_save_militia_paths_read")
+SAVE_VEHICLE = {"ja2_save_vehicle_" + op for op in (
+    "encode", "decode", "count", "slot", "groups", "write", "movement_write")}
+SAVE_VEHICLE.update({"ja2_save_vehicles_read", "ja2_save_legacy_vehicle_groups_read",
+                     "ja2_save_pending_vehicle_groups_read"})
 SAVE_ROSTER = {"ja2_save_roster_slots", "ja2_save_roster_rows", "ja2_save_roster_sector"}
-SAVE_SQUADS = {"ja2_save_squad_encode", "ja2_save_squad_decode", "ja2_save_squad_order"}
-SAVE_MOVEMENT = {"ja2_save_movement_encode", "ja2_save_movement_decode", "ja2_save_movement_layout"}
+SAVE_SQUADS = {"ja2_save_squad_encode", "ja2_save_squad_decode", "ja2_save_squad_order", "ja2_save_squads_read"}
+SAVE_MOVEMENT = {"ja2_save_movement_encode", "ja2_save_movement_decode", "ja2_save_movement_layout",
+                 "ja2_save_movement_write", "ja2_save_movement_groups_read", "ja2_save_player_group_read",
+                 "ja2_save_enemy_group_read", "ja2_save_waypoints_read"}
 SAVE_GROUPS = {"ja2_save_group_capacity", "ja2_save_group_allocate", "ja2_save_group_mark"}
 SAVE_DOSSIER = {"ja2_save_dossier_encode", "ja2_save_dossier_decode", "ja2_save_dossier_unread"}
 SAVE_LEDGER = {"ja2_save_ledger_count", "ja2_save_ledger_last"}
@@ -538,32 +670,84 @@ PROFILES = {
         "switch": "SAVE",
         "target": "p710_native_save_header_tests",
         "adapters": ("SaveLoadGame.cpp", "SaveLoadScreen.cpp", "BufferMan.cpp", "message.cpp",
+                     "Game Clock.cpp", "laptop.cpp",
+                     "Game Events.cpp", "Rebel Command.cpp", "ASD.cpp", "MilitiaIndividual.cpp", "DynamicDialogue.cpp", "PMC.cpp", "CampaignStats.cpp", "mercs.cpp", "LuaInitNPCs.cpp", "email.cpp", "Map Screen Interface Map.cpp", "BriefingRoom_Data.cpp", "Encyclopedia_new.cpp",
                      "Map Screen Interface.cpp", "Map Screen Interface Bottom.cpp", "history.cpp", "finances.cpp", "files.cpp",
-                     "Strategic Movement.cpp", "Squads.cpp", "Vehicles.cpp", "MilitiaSquads.cpp", "Scheduling.cpp",
-                     "Queen Command.cpp", "Quests.cpp", "Strategic Mines LUA.cpp", "NPC.cpp", "Keys.cpp",
-                     "Interface Items.cpp", "physics.cpp", "SmokeEffects.cpp", "LightEffects.cpp", "Tactical Save.cpp", "Map Screen Interface Map Inventory.cpp"),
+                     "Strategic Movement.cpp", "Squads.cpp", "Vehicles.cpp", "MilitiaSquads.cpp", "Scheduling.cpp", "Soldier Profile.cpp",
+                     "strategicmap.cpp", "Queen Command.cpp", "Quests.cpp", "Strategic Status.cpp", "Strategic Mines LUA.cpp", "NPC.cpp", "Keys.cpp", "Arms Dealer Init.cpp", "bullets.cpp",
+                     "TeamTurns.cpp", "Strategic Town Loyalty.cpp", "Air Raid.cpp", "Creature Spreading.cpp", "Strategic AI.cpp", "Merc Contract.cpp",
+                     "BobbyRMailOrder.cpp", "PostalService.cpp", "Civ Quotes.cpp",
+                     "Interface Items.cpp", "physics.cpp", "Explosion Control.cpp", "SmokeEffects.cpp", "LightEffects.cpp",
+                     "SaveLoadMap.cpp", "worldman.cpp", "Tactical Save.cpp", "World Items.cpp", "Handle Items.cpp",
+                     "Soldier Init List.cpp", "Enemy Soldier Save.cpp",
+                     "Map Screen Interface Map Inventory.cpp"),
         "engine_targets": {"SaveLoadGame.cpp": "p710_engine_Ja2", "SaveLoadScreen.cpp": "p710_engine_Ja2",
+                           "Game Clock.cpp": "p710_engine_Strategic", "laptop.cpp": "p710_engine_Laptop",
+                           "ASD.cpp": "p710_engine_Strategic", "MilitiaIndividual.cpp": "p710_engine_Strategic",
+                           "Game Events.cpp": "p710_engine_Strategic", "Rebel Command.cpp": "p710_engine_Strategic",
+                           "DynamicDialogue.cpp": "p710_engine_Tactical", "PMC.cpp": "p710_engine_Laptop",
+                           "CampaignStats.cpp": "p710_engine_Laptop",
+                           "mercs.cpp": "p710_engine_Laptop",
+                           "LuaInitNPCs.cpp": "p710_engine_Strategic",
+                           "email.cpp": "p710_engine_Laptop",
+                           "Map Screen Interface Map.cpp": "p710_engine_Strategic",
+                           "BriefingRoom_Data.cpp": "p710_engine_Laptop",
+                           "Encyclopedia_new.cpp": "p710_engine_Laptop",
                            "BufferMan.cpp": "p710_engine_sgp", "message.cpp": "p710_engine_Utils",
                            "history.cpp": "p710_engine_Laptop", "finances.cpp": "p710_engine_Laptop",
                            "files.cpp": "p710_engine_Laptop",
+                           "BobbyRMailOrder.cpp": "p710_engine_Laptop", "PostalService.cpp": "p710_engine_Laptop",
                            "Strategic Movement.cpp": "p710_engine_Strategic", "Squads.cpp": "p710_engine_Tactical",
                            "Vehicles.cpp": "p710_engine_Tactical",
+                           "Soldier Profile.cpp": "p710_engine_Tactical",
                            "MilitiaSquads.cpp": "p710_engine_Strategic",
                            "Scheduling.cpp": "p710_engine_Strategic",
                            "Keys.cpp": "p710_engine_Tactical",
+                           "bullets.cpp": "p710_engine_Tactical",
+                           "Arms Dealer Init.cpp": "p710_engine_Tactical",
                            "SmokeEffects.cpp": "p710_engine_TileEngine",
                            "Interface Items.cpp": "p710_engine_Tactical",
                            "physics.cpp": "p710_engine_TileEngine",
+                           "Explosion Control.cpp": "p710_engine_TileEngine",
+                           "TeamTurns.cpp": "p710_engine_Tactical",
+                           "Air Raid.cpp": "p710_engine_Tactical",
+                           "Strategic Town Loyalty.cpp": "p710_engine_Strategic",
+                           "Creature Spreading.cpp": "p710_engine_Strategic",
+                           "Strategic AI.cpp": "p710_engine_Strategic",
+                           "Merc Contract.cpp": "p710_engine_Strategic",
                            "LightEffects.cpp": "p710_engine_TileEngine",
                            "NPC.cpp": "p710_engine_TacticalAI",
+                           "Civ Quotes.cpp": "p710_engine_Tactical",
                            "Strategic Mines LUA.cpp": "p710_engine_Strategic",
                            "Quests.cpp": "p710_engine_Strategic",
-                           "Queen Command.cpp": "p710_engine_Strategic",
+                           "Strategic Status.cpp": "p710_engine_Strategic",
+                           "strategicmap.cpp": "p710_engine_Strategic", "Queen Command.cpp": "p710_engine_Strategic",
                            "Tactical Save.cpp": "p710_engine_Tactical",
+                           "Soldier Init List.cpp": "p710_engine_Tactical",
+                           "Enemy Soldier Save.cpp": "p710_engine_Tactical",
+                           "World Items.cpp": "p710_engine_Tactical",
+                           "Handle Items.cpp": "p710_engine_Tactical",
+                           "worldman.cpp": "p710_engine_TileEngine",
+                           "SaveLoadMap.cpp": "p710_engine_TileEngine",
                            "Map Screen Interface.cpp": "p710_engine_Strategic",
                            "Map Screen Interface Map Inventory.cpp": "p710_engine_Strategic",
                            "Map Screen Interface Bottom.cpp": "p710_engine_Strategic"},
         "test": "native_save_header_tests.cpp",
+        "additional_targets": ("p710_native_effect_map_temp_tests", "p710_native_legacy_effect_save_tests",
+                               "p710_native_door_temp_load_tests", "p710_native_map_corpse_tests",
+                               "p710_native_map_revealed_tests", "p710_native_map_cache_tests",
+                               "p710_native_map_apply_tests", "p710_native_map_record_tests",
+                               "p710_native_map_rewrite_tests", "p710_native_map_replay_tests",
+                               "p710_native_sector_flow_tests", "p710_native_world_store_tests",
+                               "p710_native_world_bombs_tests", "p710_native_world_slots_tests",
+                               "p710_native_sector_transfer_tests", "p710_native_npc_temp_tests", "p710_native_world_map_tests",
+                               "p710_native_pool_query_tests", "p710_native_pool_access_tests",
+                               "p710_native_pool_visibility_tests",
+                               "p710_native_pool_locator_tests", "p710_native_pool_graphic_tests",
+                               "p710_native_pool_move_tests", "p710_native_pool_insert_tests", "p710_native_world_map_load_tests",
+                               "p710_native_map_nested_tests", "p710_native_placement_list_tests",
+                               "p710_native_placement_order_tests", "p710_native_placement_links_tests",
+                               "p710_native_preserved_count_tests"),
         "extra_tests": {"native_soldier_save_tests.cpp": "p710_native_soldier_save_tests",
                         "native_campaign_save_tests.cpp": "p710_native_campaign_save_tests",
                         "native_postload_save_tests.cpp": "p710_native_postload_save_tests",
@@ -584,6 +768,31 @@ PROFILES = {
                         "native_leave_item_save_tests.cpp": "p710_native_leave_item_save_tests",
                         "native_general_save_tests.cpp": "p710_native_general_save_tests",
                         "native_dealer_layout_save_tests.cpp": "p710_native_dealer_layout_save_tests",
+                        "native_dealer_write_tests.cpp": "p710_native_dealer_write_tests",
+                        "native_flight_write_tests.cpp": "p710_native_flight_write_tests",
+                        "native_explosion_write_tests.cpp": "p710_native_explosion_write_tests",
+                        "native_turn_write_tests.cpp": "p710_native_turn_write_tests",
+                        "native_strategic_ai_write_tests.cpp": "p710_native_strategic_ai_write_tests",
+                        "native_leave_write_tests.cpp": "p710_native_leave_write_tests",
+                        "native_shipping_write_tests.cpp": "p710_native_shipping_write_tests",
+                        "native_quotes_write_tests.cpp": "p710_native_quotes_write_tests",
+                        "native_schedule_write_tests.cpp": "p710_native_schedule_write_tests",
+                        "native_vehicle_write_tests.cpp": "p710_native_vehicle_write_tests",
+                        "native_asd_militia_write_tests.cpp": "p710_native_asd_militia_write_tests",
+                        "native_rebel_write_tests.cpp": "p710_native_rebel_write_tests",
+                        "native_general_write_tests.cpp": "p710_native_general_write_tests",
+                        "native_mines_write_tests.cpp": "p710_native_mines_write_tests",
+                        "native_patrol_write_tests.cpp": "p710_native_patrol_write_tests",
+                        "native_movement_write_tests.cpp": "p710_native_movement_write_tests",
+                        "native_sector_write_tests.cpp": "p710_native_sector_write_tests",
+                        "native_knowledge_write_tests.cpp": "p710_native_knowledge_write_tests",
+                        "native_opponent_write_tests.cpp": "p710_native_opponent_write_tests",
+                        "native_message_write_tests.cpp": "p710_native_message_write_tests",
+                        "native_embedded_write_tests.cpp": "p710_native_embedded_write_tests",
+                        "native_history_write_tests.cpp": "p710_native_history_write_tests",
+                        "native_stats_write_tests.cpp": "p710_native_stats_write_tests",
+                        "native_campaign_tables_tests.cpp": "p710_native_campaign_tables_tests",
+                        "native_cursor_write_tests.cpp": "p710_native_cursor_write_tests",
                         "native_table_save_tests.cpp": "p710_native_table_save_tests",
                         "native_npc_script_save_tests.cpp": "p710_native_npc_script_save_tests",
                         "native_npc_save_tests.cpp": "p710_native_npc_save_tests",
@@ -609,28 +818,65 @@ PROFILES = {
         "enabled_only": ("native_save_candidate_tests.cpp",),
         "crate": "ja2_save_ffi",
         "exclusive_header": "ja2_save",
-        "symbols": SAVE_MINES | SAVE_TABLES | SAVE_PHYSICS | SAVE_CURSOR | SAVE_NPC | SAVE_IO | SAVE_LEAVE | SAVE_INVENTORY | SAVE_CANDIDATE | SAVE_HEADERS | SAVE_BUFFER | SAVE_MESSAGES | SAVE_SCROLL | SAVE_HISTORY | SAVE_FINANCE | SAVE_DOSSIER | SAVE_GROUPS | SAVE_MOVEMENT | SAVE_SQUADS | SAVE_ROSTER | SAVE_VEHICLE | SAVE_PATROL | SAVE_SCHEDULE
-                   | SAVE_SECTOR_LIST | SAVE_SECTOR_FLAGS,
-        "symbols_by_adapter": {"SaveLoadGame.cpp": (SAVE_IO - {"ja2_save_strategic_ai_span_187"}) | SAVE_CANDIDATE, "SaveLoadScreen.cpp": SAVE_HEADERS,
+        "symbols": SAVE_SMOKE | SAVE_LIGHT | set(SAVE_STRATEGIC_READERS.values()) | set(SAVE_COMBAT_READERS.values()) | set(SAVE_CAMPAIGN_READERS.values()) | SAVE_DIVISION_WRITERS | set(SAVE_ARCHIVE_WRITERS.values()) | SAVE_STATS_WRITERS | SAVE_HISTORY_READERS | SAVE_MISSION_READERS | SAVE_MAPSTATE_READERS | {"ja2_save_keys_read"} | set(SAVE_CAMPAIGN_WRITERS.values()) | {"ja2_save_dealer_write", "ja2_save_bullet_write", "ja2_save_explosion_write"} | SAVE_MINES | SAVE_TABLES | SAVE_PHYSICS | SAVE_CURSOR | SAVE_NPC | SAVE_IO | SAVE_LEAVE | SAVE_INVENTORY | SAVE_CANDIDATE | SAVE_HEADERS | SAVE_BUFFER | SAVE_MESSAGES | SAVE_SCROLL | SAVE_HISTORY | SAVE_FINANCE | SAVE_DOSSIER | SAVE_GROUPS | SAVE_MOVEMENT | SAVE_SQUADS | SAVE_ROSTER | SAVE_VEHICLE | SAVE_PATROL | SAVE_SCHEDULE
+                   | SAVE_CLOCK | SAVE_LAPTOP | SAVE_REVEALED | SAVE_CACHE | SAVE_APPLY | SAVE_REWRITE | SAVE_REPLAY | SAVE_ROOFS | SAVE_RECORD | {"ja2_save_quests_read", "ja2_save_strategic_status_read"}
+                   | SAVE_PRESERVED | SAVE_LINKS | SAVE_ORDER | SAVE_PLACEMENT | SAVE_MAP_NESTED | SAVE_WORLD_BOMBS | SAVE_WORLD_STORE | SAVE_WORLD_SLOTS | SAVE_WORLD_MAP | SAVE_POOL_QUERY | SAVE_POOL_ACCESS | SAVE_POOL_VISIBILITY | SAVE_POOL_LOCATOR | SAVE_POOL_GRAPHIC | SAVE_POOL_MOVE | SAVE_POOL_INSERT
+                   | SAVE_KNOWLEDGE_WRITERS | SAVE_SECTOR_LIST | SAVE_SECTOR_FLAGS | SAVE_DOORS | {"ja2_save_team_turn_write", "ja2_save_creature_write", "ja2_save_strategic_ai_write", "ja2_save_renewal_write",
+                                                             "ja2_save_orders_write", "ja2_save_shipping_write", "ja2_save_civ_quotes_write",
+                                                             "ja2_save_renewals_read", "ja2_save_bobby_orders_read", "ja2_save_postal_list_read"},
+        "symbols_by_adapter": {"SaveLoadGame.cpp": (SAVE_IO - {"ja2_save_strategic_ai_span_187"}) | SAVE_CANDIDATE | {"ja2_save_world_map_item"} | SAVE_MAP_NESTED,
+                               "Game Clock.cpp": SAVE_CLOCK, "laptop.cpp": SAVE_LAPTOP,
+                               "ASD.cpp": {"ja2_save_asd_write", "ja2_save_asd_read"},
+                               "MilitiaIndividual.cpp": {"ja2_save_individual_militia_write", "ja2_save_militia_record_write", "ja2_save_individual_militia_read", "ja2_save_militia_record_read"},
+                               "DynamicDialogue.cpp": {"ja2_save_dynamic_dialogue_write", "ja2_save_dynamic_dialogue_read"},
+                               "PMC.cpp": {"ja2_save_pmc_write", "ja2_save_pmc_read"},
+                               "CampaignStats.cpp": SAVE_STATS_WRITERS | {"ja2_save_campaign_stats_read", "ja2_save_incident_stats_read"},
+                               **{n: {s, SAVE_CAMPAIGN_READERS[n]} for n, s in SAVE_CAMPAIGN_WRITERS.items()
+                                  if n not in ("SaveLoadScreen.cpp", "Rebel Command.cpp")},
+                               "Game Events.cpp": {"ja2_save_strategic_events_read"},
+                               "Rebel Command.cpp": {SAVE_CAMPAIGN_WRITERS["Rebel Command.cpp"], "ja2_save_refresh_missions_read", "ja2_save_rebel_read"},
+                               "Soldier Profile.cpp": {SAVE_CAMPAIGN_READERS["Soldier Profile.cpp"]},
+                               "SaveLoadScreen.cpp": SAVE_HEADERS | {SAVE_CAMPAIGN_WRITERS["SaveLoadScreen.cpp"], SAVE_CAMPAIGN_READERS["SaveLoadScreen.cpp"]},
                                "Map Screen Interface.cpp": SAVE_LEAVE,
                                "Map Screen Interface Map Inventory.cpp": SAVE_INVENTORY,
-                               "BufferMan.cpp": SAVE_BUFFER, "message.cpp": SAVE_MESSAGES,
+                               "BufferMan.cpp": SAVE_BUFFER, "message.cpp": SAVE_MESSAGES | {"ja2_save_map_messages_read"},
                                "Map Screen Interface Bottom.cpp": SAVE_SCROLL,
                                "history.cpp": SAVE_HISTORY, "finances.cpp": SAVE_FINANCE,
                                "files.cpp": SAVE_DOSSIER, "Strategic Movement.cpp": SAVE_GROUPS | SAVE_MOVEMENT,
-                               "Squads.cpp": SAVE_SQUADS | SAVE_ROSTER, "Vehicles.cpp": SAVE_VEHICLE,
+                               "Squads.cpp": SAVE_SQUADS | SAVE_ROSTER, "Vehicles.cpp": SAVE_VEHICLE | {SAVE_CAMPAIGN_READERS["Vehicles.cpp"]},
                                "MilitiaSquads.cpp": SAVE_PATROL,
                                "Scheduling.cpp": SAVE_SCHEDULE,
-                               "Keys.cpp": SAVE_TABLES, "SmokeEffects.cpp": SAVE_TABLES,
-                               "Interface Items.cpp": SAVE_CURSOR,
-                               "physics.cpp": SAVE_PHYSICS,
-                               "LightEffects.cpp": SAVE_TABLES,
+                               "Keys.cpp": SAVE_TABLES | SAVE_DOORS | {"ja2_save_keys_read"}, "SmokeEffects.cpp": SAVE_TABLES | SAVE_SMOKE,
+                               "Arms Dealer Init.cpp": {"ja2_save_dealer_write"},
+                               "bullets.cpp": {"ja2_save_bullet_write"} | {SAVE_COMBAT_READERS["bullets.cpp"]},
+                               "Strategic Town Loyalty.cpp": {SAVE_STRATEGIC_READERS["Strategic Town Loyalty.cpp"]},
+                               "Interface Items.cpp": SAVE_CURSOR | {SAVE_STRATEGIC_READERS["Interface Items.cpp"]},
+                               "Air Raid.cpp": {SAVE_COMBAT_READERS["Air Raid.cpp"]},
+                               "physics.cpp": SAVE_PHYSICS | {SAVE_COMBAT_READERS["physics.cpp"]},
+                               "Explosion Control.cpp": {"ja2_save_explosion_write"} | {SAVE_COMBAT_READERS["Explosion Control.cpp"]},
+                               "TeamTurns.cpp": {"ja2_save_team_turn_write"} | {SAVE_COMBAT_READERS["TeamTurns.cpp"]},
+                               "Creature Spreading.cpp": {"ja2_save_creature_write"} | {SAVE_STRATEGIC_READERS["Creature Spreading.cpp"]},
+                               "Strategic AI.cpp": {"ja2_save_strategic_ai_write"},
+                               "Merc Contract.cpp": {"ja2_save_renewal_write", "ja2_save_renewals_read"},
+                               "BobbyRMailOrder.cpp": {"ja2_save_orders_write", "ja2_save_bobby_orders_read"},
+                               "PostalService.cpp": {"ja2_save_shipping_write", "ja2_save_postal_list_read"},
+                               "LightEffects.cpp": SAVE_TABLES | SAVE_LIGHT | {SAVE_STRATEGIC_READERS["LightEffects.cpp"]},
                                "NPC.cpp": SAVE_NPC,
-                               "Strategic Mines LUA.cpp": SAVE_MINES,
-                               "Quests.cpp": {"ja2_save_knowledge_bytes", "ja2_save_knowledge_bytes_confirm"},
-                               "Queen Command.cpp": SAVE_SECTOR_LIST,
-                               "Tactical Save.cpp": SAVE_SECTOR_FLAGS},
+                               "Civ Quotes.cpp": {"ja2_save_civ_quotes_write"} | {SAVE_STRATEGIC_READERS["Civ Quotes.cpp"]},
+                               "Strategic Mines LUA.cpp": SAVE_MINES | {"ja2_save_mine_list_read", "ja2_save_mines_read"},
+                               "Quests.cpp": SAVE_KNOWLEDGE_WRITERS | {"ja2_save_knowledge_bytes", "ja2_save_knowledge_bytes_confirm", "ja2_save_quests_read"},
+                               "Strategic Status.cpp": {"ja2_save_strategic_status_read"},
+                               "strategicmap.cpp": {"ja2_save_strategic_info_read"},
+                               "Queen Command.cpp": SAVE_SECTOR_LIST | {"ja2_save_underground_read"},
+                               "SaveLoadMap.cpp": SAVE_REVEALED | SAVE_CACHE | SAVE_APPLY | SAVE_RECORD | SAVE_REWRITE | SAVE_REPLAY,
+                               "worldman.cpp": SAVE_ROOFS, "Tactical Save.cpp": SAVE_SECTOR_FLAGS,
+                               "Soldier Init List.cpp": SAVE_PLACEMENT | SAVE_ORDER | SAVE_LINKS,
+                               "Enemy Soldier Save.cpp": SAVE_PRESERVED,
+                               "World Items.cpp": SAVE_WORLD_STORE | SAVE_WORLD_BOMBS | SAVE_WORLD_SLOTS | (SAVE_WORLD_MAP - {"ja2_save_world_map_item"}),
+                               "Handle Items.cpp": SAVE_POOL_QUERY | SAVE_POOL_ACCESS | SAVE_POOL_VISIBILITY | SAVE_POOL_LOCATOR | SAVE_POOL_GRAPHIC | SAVE_POOL_MOVE | SAVE_POOL_INSERT},
         "common": {"save.nested_bounds": "PASS: nested save counts, cursor queries and retries",
+                   "save.map_effects_matrix": "PASS: 1342 map effect checks",
+                   "save.legacy_smoke_matrix": "PASS: 7920 legacy smoke checks",
                    "save.campaign_matrix": "PASS: 813 campaign sequences",
                    "save.postload_matrix": "PASS: 1118 postload sequences",
                    "save.input_flow_matrix": "PASS: input flow boundaries, exceptions and followups",
@@ -657,13 +903,72 @@ PROFILES = {
                    "save.mines_matrix": "PASS: 400 mine sequences",
                    "save.general_matrix": "PASS: 121 general sequences",
                    "save.dealers_matrix": "PASS: 175 dealer sequences",
+                   "save.dealer_write_matrix": "PASS: live dealer lists, nested objects and first failure",
+                   "save.flight_write_matrix": "PASS: 1050 live flight writes and followups",
+                   "save.explosion_write_matrix": "PASS: 2421 explosion writes, live slots and local close",
+                   "save.turn_write_matrix": "PASS: 794 team turn and creature writes, live fields and music",
+                   "save.strategic_ai_write_matrix": "PASS: 2366 strategic AI writes, live counts and clamp",
+                   "save.leave_write_matrix": "PASS: 676 renewal and leave writes, live links and owners",
+                   "save.shipping_write_matrix": "PASS: 484 mail orders and shipments, live packages and close",
+                   "save.quotes_write_matrix": "PASS: 769 NPC, backup and civilian quote writes, live sources",
                    "save.tables_matrix": "PASS: 704 saved table sequences",
                    "save.scripts_matrix": "PASS: 336 NPC script sequences",
                    "save.quote_replace_matrix": "PASS: NPC quote replacement and retries",
                    "save.npc_matrix": "PASS: 560 NPC quote sequences",
                    "save.quests_matrix": "PASS: 114 quest and opponent sequences",
+                   "save.map_temp_write_matrix": "PASS: 259 map transfers, failures, throws and clean follow-ups",
+                   "save.map_transfers_matrix": "PASS: 198 map transfer and legacy sequences",
                    "save.mapfiles_matrix": "PASS: 2240 map file sequences",
                    "save.world_item_matrix": "PASS: 132 world item cases and map/sector compatibility",
+                   "save.map_corpses_matrix": "PASS: corpse file sequences: 234, throws: 52",
+                   "save.map_revealed_matrix": (
+                       "mod 0 reveal 0:000000000c00220011000000\n"
+                       "mod 1 reveal 1:000000000800110012830000\n"
+                       "mod 2 reveal 1:0000000008000000188b0000\n"
+                       "mod 3 reveal 1:000000000100000014000000\n"
+                       "structure +noswcfDnoswcfnoswcf.noswcf...............NOWCF-NEO+RC[G]- flags 1090519040 reveal 0100\n"
+                       "PASS: reveal file sequences: 328, throws: 39"),
+                   "save.map_replay_matrix": "PASS: map replay sequences: 708, throws: 71",
+                   "save.sector_flow_matrix": "PASS: sector flow sequences: 1111, failures: 23, throws: 48",
+                   "save.world_store_matrix": "PASS: world store sequences: 525, throws: 12",
+                   "save.world_bombs_matrix": "PASS: world bombs sequences: 3338, throws: 5",
+                   "save.world_slots_matrix": "PASS: world slots sequences: 7525, throws: 3, sends: 38",
+                   "save.npc_temp_matrix": "PASS: npc temp sequences: 526, throws: 5",
+                   "save.world_map_matrix": "PASS: world map sequences: 3080, throws: 9",
+                   "save.world_map_load_matrix": "PASS: world map load profiles: 1024",
+                   "save.map_nested_matrix": "PASS: nested map readers, rollback, depth and retries",
+                   "save.placement_list_matrix": "PASS: soldier placement lists, sound and retries",
+                   "save.placement_order_matrix": "PASS: placement order, identity, profiles and list switches",
+                   "save.placement_links_matrix": "PASS: placement link transfers, team bounds and partial effects",
+                   "save.preserved_count_matrix": "PASS: preserved counts, link effects and removal order",
+                   "save.pool_query_matrix": "PASS: pool query sequences: 2048",
+                   "save.pool_insert_matrix": "PASS: pool insert profiles: 1024, drops: 6",
+                   "save.pool_move_matrix": ("split 3 2 3 GMFWAMAMGMFSIWAM\n"
+                                             "same 1 2 3 GMFWAM\n"
+                                             "partial 0 W 2 GMFWAMGMFW 4352 17408 17408 5\n"
+                                             "partial 0 A 2 GMFWAMGMFWA 4352 17408 17408 7\n"
+                                             "partial 0 W 3 GMFWAMGMFWAMGMFSIW 256 1024 17408 3\n"
+                                             "partial 1 W 2 GMFWAMGMFW 4352 17408 17408 5\n"
+                                             "partial 1 A 2 GMFWAMGMFWA 4352 17408 17408 7\n"
+                                             "partial 1 W 3 GMFWAMGMFWAMGMFSIW 256 1024 17408 3\n"
+                                             "fault G GMFDWG 1\nfault M GMFDWGM 1\nfault F GMFDWGMF 1\n"
+                                             "fault C GMFDWGMFC 1\nfault S GMFDWGMFCS 1\n"
+                                             "fault I GMFDWGMFCSI 1\nfault W GMFDWGMFCSIDW 12\n"
+                                             "fault A GMFDWGMFCSIDWA 12\nPASS: pool move sequences: 2048"),
+                   "save.pool_graphic_matrix": ("fault T TF 0 0\nfault A TAF 0 0\nfault B TBF 0 0\n"
+                                                "fault R RF 2 1024\nfault S SF 2 1024\n"
+                                                "fault M TAMF 2 1024\nfault F RMFF 2 1024\n"
+                                                "PASS: pool graphic sequences: 2048"),
+                   "save.pool_locator_matrix": "PASS: pool locator sequences: 2048",
+                   "save.pool_visibility_matrix": "PASS: pool visibility sequences: 2048",
+                   "save.pool_access_matrix": "PASS: pool access sequences: 2048",
+                   "save.sector_transfer_matrix": "PASS: sector transfer sequences: 864, throws: 9",
+                   "save.map_rewrite_matrix": "PASS: map rewrite sequences: 530, throws: 37",
+                   "save.map_record_matrix": "PASS: map record sequences: 752, throws: 111",
+                   "save.map_apply_matrix": "PASS: map apply sequences: 4662, throws: 18",
+                   "save.map_cache_matrix": "PASS: modified map cache sequences: 86, throws: 16",
+                   "save.map_doors_matrix": "PASS: door table and status sequences: 137",
+                   "save.map_items_matrix": "PASS: sector item files and partial adoption",
                    "save.inventory_writer": "PASS: Schreibfolge, VFS und Datei (5061 Prüfungen)",
                    "save.inventory_pool_wire": "PASS: 109 inventory lengths, 108 short files",
                    "save.pool_span_matrix": "PASS: IPQ snapshots",
@@ -673,6 +978,14 @@ PROFILES = {
                    "save.inventory_pool_first_modern": "PASS: version 102, 26 bytes rejected before header, 27 accepted",
                    "save.inventory_pool_legacy": "PASS: 3 inventory files with version 101",
                    "save.input_matrix": "input: 36 cases verified",
+                   "save.merc_writers": "PASS: merc profiles, soldiers, paths, live data, failures, throws and followups",
+                   "save.load_combat": "PASS: 332 combat reads, exceptions and retries",
+                   "save.load_delivery": "PASS: delivery reader failures and retries",
+                   "save.load_paths": "PASS: 1387 path reads, failures and retries",
+                   "save.load_groups": "PASS: 146 group reads, failures and retries",
+                   "save.load_strategic": "PASS: 171 strategic reads, exceptions and retries",
+                   "save.load_campaign": "PASS: 285 campaign reads, partial states, throws and followups",
+                   "save.load_blocks": "PASS: 364 block reads, partial transfers, throws and followups",
                    "save.input_return": "input: short header returned and released",
                    "save.input_preflight": "input: invalid game options preserve current state",
                    "save.input_commit": "input: destructive state starts after valid game options",
@@ -685,6 +998,18 @@ PROFILES = {
                    "save.input_option_commit": "input: options committed at 101/102 and 119/120; short block rejected before retry",
                    "save.inventory_init": "PASS: inventory mode after map, four effects, exceptions and screen ID",
                    "save.tactical_clock": "PASS: tactical flags, clock buffer over return value, entry exception and followup",
+                   "save.save_pause": "PASS: late pause screens, noncanonical flags, exceptions and clean followup",
+                   "save.save_return": "PASS: failed save close, pause, message, space and clean followup",
+                   "save.header_sector": "PASS: late world, squad, both team passes and clean followup",
+                   "save.description": "PASS: quick description, late fallback, caller capacity and clean followup",
+                   "save.header_state": "PASS: header clock, network, late world, single draw and clean followup",
+                   "save.save_entry": "PASS: signed save gate, pause, popup, late screen and clean followup",
+                   "save.load_return": "PASS: load return, exit dialog, single pool callback and clean followup",
+                   "save.section_final": "PASS: strategic, delivery, campaign and final groups through repairs",
+                   "save.key_mines": "PASS: keys, quotes, random, smoke, dealers, general and mines through loyalty progress",
+                   "save.quest_npc": "PASS: quests, Lua, opponents, messages and NPCs through key table progress",
+                   "save.group_maps": "PASS: underground, fortifications, squads, groups and maps through quest progress",
+                   "save.soldier_mail": "PASS: soldiers, transfers, mail and strategy through underground progress",
                    "save.event_prefix": "PASS: event and laptop failures, progress through profiles and followup",
                    "save.input_fixed_span": "input: 65545 tactical and clock spans",
                    "save.input_tactical_span": "input: tactical status spans verified without global effects",
@@ -705,6 +1030,23 @@ PROFILES = {
                    "save.vehicle_matrix": "PASS: 29438 vehicle checks digest=0xfee7666ebe1a197f",
                    "save.patrol_matrix": "PASS: 7246 patrol checks digest=0x88b293254a756a36",
                    "save.schedule_matrix": "PASS: 72480 schedule checks digest=0x7acb1b3bd39b628c",
+                   "save.schedule_write_matrix": "PASS: 2688 schedule writes, live links and versions",
+                   "save.vehicle_write_matrix": "PASS: 812 vehicle writes, live seats, paths and groups",
+                   "save.asd_militia_write_matrix": "PASS: 6801 division writes, fixed helicopter count and live militia iterators",
+                   "save.rebel_write_matrix": "PASS: 5120 rebel writes, live bytes and status only",
+                   "save.general_write_matrix": "PASS: 7168 general writes, hidden flags and local close",
+                   "save.mines_write_matrix": "PASS: 5771 mines cases, live tables and length only",
+                   "save.patrol_write_matrix": "PASS: 9684 patrol cases, live links and late IDs",
+                   "save.movement_write_matrix": "PASS: 1524 movement cases, live lists and subsection failures",
+                   "save.sector_write_matrix": "PASS: 5204 sector cases, live head and links",
+                   "save.knowledge_write_matrix": "PASS: 240 knowledge cases, live facts and separate Lua",
+                   "save.opponent_write_matrix": "PASS: 640 common opponent cases, 64 additional on Rust builds, live byte prefixes",
+                   "save.message_write_matrix": "PASS: 2592 message cases per build, 256 slots, live headers and late metadata",
+                   "save.embedded_write_matrix": "PASS: 146 common embedded cases, 16 additional on Rust builds, source ownership and checked steps",
+                   "save.history_write_matrix": "PASS: 2962 history writes, live markers and fixed counts",
+                   "save.stats_write_matrix": "PASS: 1921 stats writes, live history and current incident",
+                   "save.campaign_tables_matrix": "PASS: 800 campaign table writes, live sources and mission bytes",
+                   "save.cursor_write_matrix": "PASS: 1600 cursor writes, live object and status",
                    "save.sector_matrix": "PASS: 1744092 sector checks digest=0xd6dc6d94cce6ffbb",
                    "save.groups_matrix": "PASS: 18557 groups checks digest=0x2cc539d743d37b06",
                    "save.dossier_matrix": "PASS: 233603 dossier checks digest=0x43a5364519aec41f",
@@ -732,6 +1074,7 @@ PROFILES = {
                    "save.dealer_replace_matrix": "PASS: dealer stock and bag replacements",
                    "save.dealer_span_matrix": "PASS: dealer span boundaries before teardown",
                    "save.general_span_matrix": "PASS: general span boundaries before teardown",
+                   "save.object_shell_matrix": "PASS: object shells and retries",
                    "save.physics_replace_matrix": "PASS: physics slot and bag replacements",
                    "save.flight_span_matrix": "PASS: flight span boundaries before teardown",
                    "save.turn_span_matrix": "PASS: turn span boundaries before teardown",
@@ -892,6 +1235,28 @@ PROFILES = {
                      "save.teardown_effects": "PASS: teardown confirmed before first effect, bounded retry and clean followup",
                      "save.inventory_init_effects": "PASS: inventory plans confirmed before teardown, retries and clean followup",
                      "save.tactical_clock_effects": "PASS: tactical clock plan retries before teardown, entry failure and clean followup",
+                     "save.writer_tail_effects": "PASS: writer tail retries and rejection before effects with clean followup",
+                     "save.writer_campaign_effects": "PASS: writer campaign retries and rejection before effects with clean followup",
+                     "save.writer_postal_effects": "PASS: writer postal retries and rejection before effects with clean followup",
+                     "save.writer_combat_effects": "PASS: writer combat retries and rejection before effects with clean followup",
+                     "save.writer_militia_effects": "PASS: writer militia retries and rejection before effects with clean followup",
+                     "save.writer_quest_effects": "PASS: writer quest retries and rejection before effects with clean followup",
+                     "save.writer_laptop_effects": "PASS: writer laptop retries and rejection before effects with clean followup",
+                     "save.writer_prefix_effects": "PASS: writer prefix retries and rejection before effects with clean followup",
+                     "save.writer_fixed_effects": "PASS: writer fixed retries and rejection before effects with clean followup",
+                     "save.writer_tables_effects": "PASS: writer tables retries and rejection before effects with clean followup",
+                     "save.save_pause_effects": "PASS: confirmed pause exclusions reject corruption before effects",
+                     "save.save_return_effects": "PASS: save return retries before alreadySaving and clean followup",
+                     "save.header_sector_effects": "PASS: header sector retries before alreadySaving and clean followup",
+                     "save.description_effects": "PASS: description retries before alreadySaving and clean followup",
+                     "save.header_state_effects": "PASS: header plan retries before alreadySaving and clean followup",
+                     "save.save_entry_effects": "PASS: save entry retries before alreadySaving and clean followup",
+                     "save.load_return_effects": "PASS: load return plan retries before teardown and clean followup",
+                     "save.section_final_effects": "PASS: section final plan retries before teardown and clean followup",
+                     "save.key_mines_effects": "PASS: key mines plan retries before teardown and clean followup",
+                     "save.quest_npc_effects": "PASS: quest NPC plan retries before teardown and clean followup",
+                     "save.group_maps_effects": "PASS: group maps plan retries before teardown and clean followup",
+                     "save.soldier_mail_effects": "PASS: soldier mail plan retries before teardown and clean followup",
                      "save.event_prefix_effects": "PASS: event prefix retries before teardown and clean followup",
                      "save.handoff_effects": "PASS: handoff caller preserves state, frees once and reaches teardown",
                      "save.pool_selection_dispatch": "PASS: bounded pool selection retries and clean followups",
@@ -967,6 +1332,7 @@ PROFILES = {
                      "save.dealer_replace_dispatch": "PASS: dealer condition substitutions and retries",
                      "save.dealer_span_dispatch": "PASS: dealer span substitutions and retries",
                      "save.general_span_dispatch": "PASS: general span substitutions and retries",
+                     "save.object_shell_dispatch": "PASS: shell substitutions and retries",
                      "save.physics_replace_dispatch": "PASS: physics substitutions and retries",
                      "save.flight_span_dispatch": "PASS: flight span substitutions and retries",
                      "save.turn_span_dispatch": "PASS: turn span substitutions and retries",
@@ -1808,6 +2174,8 @@ VIEWPORT_CONSUMERS = {
         "PASS: 4384 assertions; real X11 window; SDL-queue injection (not human input)"),
 }
 INPUT_CONSUMERS = {
+    "input.tactical_stance": ("p710_native_stance_tests",
+        "PASS: tactical stance release, cancellation and next action (TB/RT)"),
     "ui.generate_fixtures": (None,
         "Wrote seven authored UI fixtures, including inventory-panel buttons"),
     "ui.pointer_payload_and_cursor_dispatch": ("p710_native_ui_payload_tests",
@@ -1944,10 +2312,18 @@ class Run:
             raise RuntimeError(f"{label} endete mit Status {result.returncode}. Siehe {log.name}")
         return data
 
-    def finish(self, status, error="", formatter=None):
+    def finish(self, status, error="", formatter=None, *, discard_logs=False):
         self.info.update(status=status, fehler=error, sekunden=round(time.monotonic() - self.start, 3))
         write_atomic(self.path / "bericht.json", json.dumps(self.info, indent=2, ensure_ascii=False) + "\n")
-        write_atomic(self.path / "BERICHT.md", (formatter or report)(self.info))
+        markdown = (formatter or report)(self.info)
+        if discard_logs:
+            markdown = re.sub(r"\[([^\]\n]+)\]\([^()\n]+\.log\)", r"\1", markdown)
+            markdown += "\nRohlogs werden nach erfolgreichem Fokuslauf verworfen.\n"
+        write_atomic(self.path / "BERICHT.md", markdown)
+        if discard_logs:
+            for log in self.path.glob("*.log"):
+                if not log.is_symlink() and log.is_file():
+                    log.unlink()
         print(f"{status} in {self.info['sekunden']} s. {self.path}/BERICHT.md", flush=True)
 
 
@@ -2322,6 +2698,8 @@ SAVE_RECORDS = (
      "947d52d83f2e7a83b1a830b6d478a711ac49563e737c311431815b0ee8976338"),
     ("general-span", "general_save", "allgemeinumfang", 78328,
      "d10121f95bc3e3ef9d3dc7e8b024cad28dce866c8331ad0e9c697ca5a120c75c"),
+    ("object-shell", "physics_save", "objekthüllen", 497288,
+     "9dcd0f30d3850802810d9bba06e5e9fc596618f2c166591236dc0163e4432edd"),
     ("physics-replace", "physics_save", "physikwechsel", 18396,
      "7d0fccf022f88dc686d274806c536bdd828ef5faa9d0a55d50febbfe3d49f150"),
     ("flight-span", "physics_save", "flugumfang", 33560,
@@ -3542,6 +3920,8 @@ def report(info):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("profile", choices=PROFILES)
+    parser.add_argument("--keep-logs", action="store_true",
+                        help="Rohlogs auch nach erfolgreichem Fokuslauf behalten")
     parser.add_argument("--save-tests", action="store_true",
                         help="zusätzlich 27 Spielstandtests beider Varianten gegen die C++-Referenz prüfen")
     parser.add_argument("--vfs-reference", action="store_true",
@@ -3565,7 +3945,7 @@ def main():
         except (Exception, KeyboardInterrupt, SystemExit) as exc:
             run.finish("fehlgeschlagen", str(exc) or type(exc).__name__)
             raise
-        run.finish("bestanden")
+        run.finish("bestanden", discard_logs=args.mode == "fokus" and not args.keep_logs)
 
 
 if __name__ == "__main__":

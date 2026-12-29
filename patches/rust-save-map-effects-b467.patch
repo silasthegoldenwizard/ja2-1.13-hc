@@ -1,0 +1,406 @@
+diff --git a/TileEngine/LightEffects.cpp b/TileEngine/LightEffects.cpp
+--- a/TileEngine/LightEffects.cpp
++++ b/TileEngine/LightEffects.cpp
+@@ -419,8 +419,17 @@
+ }
+ 
+ 
++#ifdef P710_RUST_SAVE
++#include "MapEffects.h"
++static_assert(NUM_LIGHT_EFFECT_SLOTS == 500 && DYNAMIC_FLASHLIGHTS == 142 && LIGHTEFFECT_OLDSIZE == 20);
++#endif
++
+ BOOLEAN SaveLightEffectsToMapTempFile( INT16 sMapX, INT16 sMapY, INT8 bMapZ )
+ {
++#ifdef P710_RUST_SAVE
++	return map_effects::Write(sMapX, sMapY, bMapZ, SF_LIGHTING_EFFECTS_TEMP_FILE_EXISTS,
++		gLightEffectData, guiNumLightEffects, ja2_save_write_map_light);
++#else
+ 	UINT32	uiNumLightEffects=0;
+ 	HWFILE	hFile;
+ 	UINT32	uiNumBytesWritten=0;
+@@ -493,12 +502,21 @@
+ 	SetSectorFlag( sMapX, sMapY, bMapZ, SF_LIGHTING_EFFECTS_TEMP_FILE_EXISTS );
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ 
+ 
+ BOOLEAN LoadLightEffectsFromMapTempFile( INT16 sMapX, INT16 sMapY, INT8 bMapZ )
+ {
++#ifdef P710_RUST_SAVE
++	auto apply = [](uint8_t, uint32_t i) -> uint32_t {
++		UpdateLightingSprite(&gLightEffectData[i]);
++		return 0;
++	};
++	return map_effects::Read(sMapX, sMapY, bMapZ, SF_LIGHTING_EFFECTS_TEMP_FILE_EXISTS,
++		gLightEffectData, guiNumLightEffects, apply, ja2_save_read_map_light);
++#else
+ 	UINT32	uiNumBytesRead;
+ 	UINT32	uiCount;
+ 	UINT32	uiCnt=0;
+@@ -565,6 +583,7 @@
+ 	FileClose( hFile );
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ 
+diff --git a/TileEngine/MapEffects.h b/TileEngine/MapEffects.h
+new file mode 100644
+--- /dev/null
++++ b/TileEngine/MapEffects.h
+@@ -0,0 +1,72 @@
++#pragma once
++#include "SaveBlockRead.h"
++
++namespace map_effects {
++// The synchronous host lends only scalar results. FileClose is an explicit
++// action: the original functions never close during exception unwinding.
++template<class T, size_t N, class Run>
++bool Write(INT16 x, INT16 y, INT8 z, UINT32 flag, T (&slots)[N], UINT32& live, Run run)
++{
++    static_assert(sizeof(T) == 28 && sizeof(UINT32) == 4);
++    CHAR8 name[128];
++    HWFILE file;
++    UINT32 written = 0, count = 0;
++    auto action = [&](uint8_t op, uint32_t i) -> uint32_t {
++        switch (op) {
++        case 0: return live;
++        case 1: return !!slots[i].fAllocated;
++        case 6: GetMapTempFileName(flag, name, x, y, z); break;
++        case 7: FileDelete(name); break;
++        case 8: ReSetSectorFlag(x, y, z, flag); break;
++        case 9:
++            file = FileOpen(name, FILE_ACCESS_WRITE | FILE_OPEN_ALWAYS, FALSE);
++            return file != 0;
++        case 10:
++            count = i;
++            FileWrite(file, &count, sizeof(count), &written);
++            return written;
++        case 11:
++            FileWrite(file, &slots[i], sizeof(T), &written);
++            return written;
++        case 12: FileClose(file); break;
++        case 13: SetSectorFlag(x, y, z, flag); break;
++        }
++        return 0;
++    };
++    return save_block::Run(action, run);
++}
++
++template<class T, size_t N, class Apply, class Run>
++bool Read(INT16 x, INT16 y, INT8 z, UINT32 flag, T (&slots)[N], UINT32& live, Apply apply, Run run)
++{
++    static_assert(sizeof(T) == 28 && sizeof(UINT32) == 4);
++    T loaded[N] = {};
++    CHAR8 name[128];
++    HWFILE file;
++    UINT32 count = 0, bytes = 0;
++    auto action = [&](uint8_t op, uint32_t i) -> uint32_t {
++        switch (op) {
++        case 0: return live;
++        case 1: return !!slots[i].fAllocated;
++        case 2:
++            memcpy(slots, loaded, sizeof(slots));
++            live = i;
++            break;
++        case 6: GetMapTempFileName(flag, name, x, y, z); break;
++        case 12: FileClose(file); break;
++        case 14:
++            file = FileOpen(name, FILE_ACCESS_READ | FILE_OPEN_EXISTING, FALSE);
++            return file != 0;
++        case 15: return FileRead(file, &count, sizeof(count), &bytes);
++        case 16: return bytes;
++        case 17: return count;
++        case 18: return guiCurrentSaveGameVersion;
++        case 19: return FileRead(file, &loaded[i], 20, &bytes);
++        case 20: return FileRead(file, &loaded[i], sizeof(T), &bytes);
++        default: return apply(op, i);
++        }
++        return 0;
++    };
++    return save_block::Run(action, run);
++}
++}
+diff --git a/TileEngine/SmokeEffects.cpp b/TileEngine/SmokeEffects.cpp
+--- a/TileEngine/SmokeEffects.cpp
++++ b/TileEngine/SmokeEffects.cpp
+@@ -883,8 +883,47 @@
+ }
+ 
+ 
++#ifdef P710_RUST_SAVE
++#include "MapEffects.h"
++static_assert(NUM_SMOKE_EFFECT_SLOTS == 25 && SMOKE_EFFECT_ON_ROOF == 2);
++
++static uint32_t ApplyLoadedSmoke(uint8_t op, uint32_t i)
++{
++	auto& smoke = gSmokeEffectData[i];
++	if (op == 3) return smoke.bFlags;
++	SpreadEffect(smoke.sGridNo, smoke.ubRadius, smoke.usItem, smoke.ubOwner, TRUE, INT8(op == 5), i);
++	return 0;
++}
++#endif
++
+ BOOLEAN LoadSmokeEffectsFromLoadGameFile(CHAR8** ppBuffer)
+ {
++#ifdef P710_RUST_SAVE
++	const auto version = guiCurrentSaveGameVersion;
++	save_table::Layout plan;
++	UINT32 count = 0;
++	SMOKEEFFECT loaded[NUM_SMOKE_EFFECT_SLOTS] = {};
++	auto action = [&](uint8_t op, uint32_t i) -> uint32_t {
++		switch (op) {
++		case 0: return guiNumSmokeEffects;
++		case 1: return !!gSmokeEffectData[i].fAllocated;
++		case 2:
++			memcpy(gSmokeEffectData, loaded, sizeof(loaded));
++			guiNumSmokeEffects = i;
++			break;
++		case 17: return count;
++		case 21: return save_table::Plan(version, save_table::Smoke, plan);
++		case 22: return plan.limit;
++		case 23: return plan.fixed;
++		case 24: return LoadDataFromBuffer(&count, *ppBuffer, sizeof(count), "guiNumSmokeEffects");
++		case 25: return LoadBufferContainsElements(*ppBuffer, i, sizeof(SMOKEEFFECT), 0, "gSmokeEffectData records");
++		case 26: return LoadDataFromBuffer(&loaded[i], *ppBuffer, sizeof(SMOKEEFFECT), "gSmokeEffectData");
++		default: return ApplyLoadedSmoke(op, i);
++		}
++		return 0;
++	};
++	return save_block::Run(action, ja2_save_legacy_smoke);
++#else
+ 	UINT32	uiCount;
+ 	UINT32	uiCnt = 0;
+ 	INT8 	bLevel;
+@@ -892,15 +931,8 @@
+ 	//no longer need to load smoke effects.	They are now in temp files
+ 	static_assert(NUM_SMOKE_EFFECT_SLOTS == 25);
+ 	const auto version = guiCurrentSaveGameVersion;
+-#ifdef P710_RUST_SAVE
+-	save_table::Layout plan;
+-	if (!save_table::Plan(version, save_table::Smoke, plan) ||
+-		plan.limit > NUM_SMOKE_EFFECT_SLOTS || plan.fixed > plan.limit)
+-		return FALSE;
+-#else
+ 	const auto plan = save_table::Plan(version, save_table::Smoke,
+ 		{UINT16(version < 75 ? NUM_SMOKE_EFFECT_SLOTS : 0), UINT16(version < 37)});
+-#endif
+ 	if ( plan.limit )
+ 	{
+ 		UINT32 loadedSmokeCount = 0;
+@@ -951,10 +983,15 @@
+ 	}
+ 
+ 	return(TRUE);
++#endif
+ }
+ 
+ BOOLEAN SaveSmokeEffectsToMapTempFile( INT16 sMapX, INT16 sMapY, INT8 bMapZ )
+ {
++#ifdef P710_RUST_SAVE
++	return map_effects::Write(sMapX, sMapY, bMapZ, SF_SMOKE_EFFECTS_TEMP_FILE_EXISTS,
++		gSmokeEffectData, guiNumSmokeEffects, ja2_save_write_map_smoke);
++#else
+ 	UINT32	uiNumSmokeEffects=0;
+ 	HWFILE	hFile;
+ 	UINT32	uiNumBytesWritten=0;
+@@ -1027,12 +1064,17 @@
+ 	SetSectorFlag( sMapX, sMapY, bMapZ, SF_SMOKE_EFFECTS_TEMP_FILE_EXISTS );
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ 
+ 
+ BOOLEAN LoadSmokeEffectsFromMapTempFile( INT16 sMapX, INT16 sMapY, INT8 bMapZ )
+ {
++#ifdef P710_RUST_SAVE
++	return map_effects::Read(sMapX, sMapY, bMapZ, SF_SMOKE_EFFECTS_TEMP_FILE_EXISTS,
++		gSmokeEffectData, guiNumSmokeEffects, ApplyLoadedSmoke, ja2_save_read_map_smoke);
++#else
+ 	UINT32	uiNumBytesRead;
+ 	UINT32	uiCount;
+ 	UINT32	uiCnt=0;
+@@ -1099,6 +1141,7 @@
+ 	FileClose( hFile );
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -767,6 +767,8 @@
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ add_test(NAME saves.original_effect_map_temp_counts
+   COMMAND p710_native_effect_map_temp_tests)
++add_test(NAME save.map_effects_matrix COMMAND p710_native_effect_map_temp_tests --effects)
++add_test(NAME save.legacy_smoke_matrix COMMAND p710_native_legacy_effect_save_tests --effects)
+ add_executable(p710_native_door_temp_load_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_door_temp_load_tests.cpp")
+ target_link_libraries(p710_native_door_temp_load_tests PRIVATE
+diff --git a/tests/native-core/native_effect_map_temp_tests.cpp b/tests/native-core/native_effect_map_temp_tests.cpp
+--- a/tests/native-core/native_effect_map_temp_tests.cpp
++++ b/tests/native-core/native_effect_map_temp_tests.cpp
+@@ -92,6 +92,14 @@
+     FileClose(file);
+ }
+ 
++void exactFixture(UINT32 type, const Bytes& bytes) {
++    char filename[128] = {};
++    GetMapTempFileName(type, filename, 9, 1, 0);
++    FileDelete(filename);
++    writeFixture(type, bytes);
++    check(FileSize(filename) == bytes.size(), "exact fixture length");
++}
++
+ void seedLights() {
+     std::memset(gLightEffectData, 0, sizeof(LIGHTEFFECT) * lightCapacity);
+     gLightEffectData[0].fAllocated = TRUE;
+@@ -175,13 +183,90 @@
+               gSmokeEffectData[0].ubDuration == 23,
+           "one map-temp smoke publishes exact decoded record");
+ }
+-}
+-
+-int main() {
++
++template<class T, class Save>
++void sparseWrite(UINT32 flag, T* slots, UINT32& live, UINT32 capacity, Save save) {
++    char name[128] = {};
++    GetMapTempFileName(flag, name, 9, 1, 0);
++    exactFixture(flag, Bytes(128, 99));
++    std::memset(slots, 0, capacity * sizeof(T));
++    live = capacity;
++    for (auto i : {1u, capacity - 1}) {
++        slots[i].fAllocated = TRUE;
++        slots[i].sGridNo = 1111 + i;
++        slots[i].ubDuration = 8;
++    }
++    ReSetSectorFlag(9, 1, 0, flag);
++    check(save(9, 1, 0) && GetSectorFlagStatus(9, 1, 0, flag), "sparse write sets sector flag");
++    auto expected = countHeader(2);
++    for (auto i : {1u, capacity - 1}) {
++        auto* p = reinterpret_cast<const UINT8*>(&slots[i]);
++        expected.insert(expected.end(), p, p + sizeof(T));
++    }
++    check(FileSize(name) == expected.size(), "old tail deleted");
++    auto file = FileOpen(name, FILE_ACCESS_READ | FILE_OPEN_EXISTING, FALSE);
++    Bytes actual(expected.size());
++    UINT32 n = 0;
++    check(file && FileRead(file, actual.data(), actual.size(), &n) &&
++          n == expected.size() && actual == expected, "compact native records in slot order");
++    FileClose(file);
++    live = 1;
++    check(save(9, 1, 0) && !GetSectorFlagStatus(9, 1, 0, flag) && !FileExists(name),
++          "no live allocation deletes file and resets sector flag");
++}
++
++template<class T, class Load>
++void readLimits(UINT32 flag, T* slots, UINT32& live, UINT32 capacity, Load load, UINT32 width) {
++    T entry = {};
++    entry.sGridNo = 1234;
++    entry.ubDuration = 42;
++    auto bytes = countHeader(2);
++    auto* p = reinterpret_cast<const UINT8*>(&entry);
++    for (unsigned i = 0; i < 2; ++i) bytes.insert(bytes.end(), p, p + width);
++    for (unsigned cut = 0; cut < bytes.size(); ++cut) {
++        exactFixture(flag, Bytes(bytes.begin(), bytes.begin() + cut));
++        slots[0].sGridNo = 987;
++        live = 3;
++        check(!load(9, 1, 0) && live == 3 && slots[0].sGridNo == 987, "short read preserves table");
++        exactFixture(flag, bytes);
++        check(load(9, 1, 0) && live == 2 && slots[1].sGridNo == 1234 && !slots[2].fAllocated,
++              "complete read after rejection");
++    }
++    bytes = countHeader(capacity);
++    for (unsigned i = 0; i < capacity; ++i) bytes.insert(bytes.end(), p, p + width);
++    bytes.push_back(123);
++    exactFixture(flag, bytes);
++    check(load(9, 1, 0) && live == capacity && slots[live - 1].ubDuration == 42,
++          "full table with trailing byte");
++}
++
++void mapEffects() {
++    constexpr auto smoke = SF_SMOKE_EFFECTS_TEMP_FILE_EXISTS;
++    constexpr auto light = SF_LIGHTING_EFFECTS_TEMP_FILE_EXISTS;
++    sparseWrite(smoke, gSmokeEffectData, guiNumSmokeEffects, NUM_SMOKE_EFFECT_SLOTS, SaveSmokeEffectsToMapTempFile);
++    sparseWrite(light, gLightEffectData, guiNumLightEffects, lightCapacity, SaveLightEffectsToMapTempFile);
++    readLimits(smoke, gSmokeEffectData, guiNumSmokeEffects, NUM_SMOKE_EFFECT_SLOTS,
++               LoadSmokeEffectsFromMapTempFile, sizeof(SMOKEEFFECT));
++    guiCurrentSaveGameVersion = 141;
++    readLimits(light, gLightEffectData, guiNumLightEffects, lightCapacity, LoadLightEffectsFromMapTempFile, 20);
++    check(gLightEffectData[499].flags == 0, "legacy light suffix initialized");
++    guiCurrentSaveGameVersion = 142;
++    readLimits(light, gLightEffectData, guiNumLightEffects, lightCapacity,
++               LoadLightEffectsFromMapTempFile, sizeof(LIGHTEFFECT));
++}
++}
++
++int main(int argc, char** argv) {
+     try {
+         Temporary temporary;
+         mount(temporary.root);
+         check(InitializeFileManager(nullptr), "original FileMan initialized");
++        if (argc == 2 && !std::strcmp(argv[1], "--effects")) {
++            mapEffects();
++            ShutdownFileManager();
++            std::cout << "PASS: " << checks << " map effect checks\n";
++            return 0;
++        }
+         rejectInvalidLights();
+         acceptLights();
+         rejectInvalidSmoke();
+diff --git a/tests/native-core/native_legacy_effect_save_tests.cpp b/tests/native-core/native_legacy_effect_save_tests.cpp
+--- a/tests/native-core/native_legacy_effect_save_tests.cpp
++++ b/tests/native-core/native_legacy_effect_save_tests.cpp
+@@ -140,10 +140,40 @@
+           guiNumSmokeEffects == 0 && gSmokeEffectData[0].sGridNo == 1234,
+           "pre-37 alignment record is consumed without publishing an active count");
+ }
++
++void smokeVersions() {
++    for (UINT32 version : {36u, 37u, 74u, 75u}) {
++        guiCurrentSaveGameVersion = version;
++        for (UINT32 count : {0u, 1u, 2u, 25u, 26u, 0xffffffffu}) {
++            auto bytes = countHeader(count);
++            const auto records = version < 37 ? 1u : count <= 25 ? count : 0u;
++            bytes.resize(4 + records * sizeof(SMOKEEFFECT), 0);
++            const auto size = bytes.size();
++            for (size_t cut = 0; cut <= size; ++cut) {
++                seedSmoke();
++                BufferBounds bounds(bytes);
++                giLoadBufferSize = static_cast<INT32>(cut);
++                auto* cursor = gpLoadBufferStart;
++                bool ok = LoadSmokeEffectsFromLoadGameFile(&cursor);
++                bool absent = version >= 75;
++                check(ok == (absent || (count <= 25 && cut == size)), "legacy smoke version and length");
++                check(cursor == gpLoadBufferStart + (absent || cut < 4 ? 0 : ok ? size : 4),
++                      "legacy smoke cursor");
++                if (absent || !ok) checkSmokeUnchanged("legacy smoke unchanged");
++                else check(guiNumSmokeEffects == count && !gSmokeEffectData[0].fAllocated, "legacy publication");
++            }
++        }
++    }
++}
+ }
+ 
+-int main() {
++int main(int argc, char** argv) {
+     try {
++        if (argc == 2 && !std::strcmp(argv[1], "--effects")) {
++            smokeVersions();
++            std::cout << "PASS: " << checks << " legacy smoke checks\n";
++            return 0;
++        }
+         rejectInvalidLights();
+         acceptEmptyLights();
+         rejectInvalidSmoke();

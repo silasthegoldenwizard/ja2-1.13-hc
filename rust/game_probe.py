@@ -10,7 +10,7 @@ from pathlib import Path
 
 from parity_cache import BASE, CACHE, ENGINE, RUST, require
 from playtest.backends import complete_exports, caller_paths, check_archives, check_trace
-from playtest.calls import compile_counters
+from playtest.calls import compile_counters, INSERT_NATIVE, MAP_RECORD_NATIVE
 
 
 DISPLAY = "-screen 0 1280x720x24 -nolisten tcp -noreset"
@@ -78,7 +78,8 @@ def link_inputs(command, build):
     inputs = []
     for arg in args:
         if arg.startswith("-"):
-            require(arg in ("-g", "-O3", "-DNDEBUG", "-rdynamic") or arg.startswith(("-l", "-Wl,-rpath,")),
+            require(arg in ("-g", "-O3", "-DNDEBUG", "-rdynamic", "-Wl,--compress-debug-sections=zstd")
+                    or arg.startswith(("-l", "-Wl,-rpath,")),
                     f"Unbekannte Linkoption {arg}")
             inputs.append(arg)
         else:
@@ -132,6 +133,7 @@ class GameLink:
         if counted:
             counter = compile_counters(self, set(symbols), imp_page=imp_page)
             wrappers = [*wrappers, *symbols]
+            wrappers.extend(native for name, native in MAP_RECORD_NATIVE.items() if name in symbols)
             if "ja2_audio_button" in symbols:
                 wrappers.extend(("_Z13PlayJA2Samplejjjjj", "_Z21PlayJA2SampleFromFilePKcjjjj"))
             traced = [*symbols, *("__wrap_" + name for name in symbols)]
@@ -277,6 +279,9 @@ def observer_link(run, build, temporary, *, adapters=None, counted=False, mail=F
     timer = link.one("/Utils/Timer_Control.cpp.o")
     flags = ["-DJA2_TEST_RUST_CALLS"] if counted else []
     wrappers = OBSERVERS
+    if counted and INSERT_NATIVE.keys() <= complete_exports(set().union(*(adapters or {}).values())):
+        flags.append("-DJA2_TEST_POOL_INSERT")
+        wrappers += tuple(INSERT_NATIVE.values())
     loop_guards = ("_ZN3sgp35DispatchQueuedNativeGameMouseEventsEh", "_ZN3sgp21NativeInputTerminatedEv")
     if counted:
         wrappers += loop_guards + ("_Z8FileOpenPcjhS_", "_Z9FileClosej",

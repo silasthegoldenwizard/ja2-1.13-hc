@@ -1,0 +1,402 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -10877,16 +10877,10 @@
+ enum class RestorePhase : UINT8 { Prefix, Payload, Write, Close };
+ enum class RestoreAction : UINT8 { Reject, ReadPayload, WritePayload, CloseTarget, Accept };
+ 
++#ifndef P710_RUST_SAVE
+ RestoreAction NextRestoreAction(RestorePhase phase, UINT32 size, bool success)
+ {
+ 	using Action = RestoreAction;
+-#ifdef P710_RUST_SAVE
+-	const auto id = static_cast<UINT8>(phase);
+-	const auto value = CheckedLoadDecision(ja2_save_restore_next_checked(id, size, success),
+-		[=] { return ja2_save_restore_next(id, size, success); },
+-		[](UINT32 action) { return action <= static_cast<UINT32>(Action::Accept); });
+-	return value == UINT32_MAX ? Action::Reject : static_cast<Action>(value);
+-#else
+ 	using Phase = RestorePhase;
+ 	Action expected = Action::Reject;
+ 	if (success)
+@@ -10900,8 +10894,8 @@
+ 		}
+ 	}
+ 	return expected;
+-#endif
+-}
++}
++#endif
+ 
+ // Only the destination belongs to the loader. Never turn an exception on
+ // the caller's save stream into a successful or retryable write.
+@@ -10917,6 +10911,55 @@
+ {
+ 	using Event = EmbeddedEvent;
+ 	using Step = EmbeddedStep;
++#ifdef P710_RUST_SAVE
++    HWFILE target{};
++    std::optional<SaveInputGuard> owner;
++    CHAR8* data = nullptr;
++    UINT32 size = 0, written = 0, retry = UINT32_MAX;
++    UINT8 phase = 0, success = 0;
++    Ja2SaveEmbeddedDecision answer{};
++    auto action = [&](uint8_t op, uint32_t arg) -> uint32_t {
++        switch (op) {
++        case 0: return FileExists(pSrcFileName);
++        case 1: return FileDelete(pSrcFileName);
++        case 2:
++#ifdef JA2BETAVERSION
++            ++guiNumberOfMapTempFiles;
++#endif
++            target = FileOpen(pSrcFileName, FILE_ACCESS_WRITE | FILE_CREATE_ALWAYS, FALSE);
++            if (target) owner.emplace(target);
++            return target != 0;
++        case 3: return LoadDataFromBuffer(&size, *ppBuffer, sizeof(size), "Temp file size");
++        case 4: return NextEmbeddedStep(Event::PrefixRead, size) != Step::Fail;
++        case 5: data = owner->Allocate(size); return data != nullptr;
++        case 6:
++            phase = arg >> 1;
++            success = arg & 1;
++            retry = UINT32_MAX;
++            answer = ja2_save_restore_next_checked(phase, size, success);
++            return answer.value;
++        case 7: return answer.complement;
++        case 8: return answer.copy;
++        case 9: return retry = ja2_save_restore_next(phase, size, success);
++        case 10:
++            return CheckedLoadDecision(answer, [&] { return retry; },
++                [](UINT32 value) { return value <= static_cast<UINT32>(RestoreAction::Accept); });
++        case 11: return LoadDataFromBuffer(data, *ppBuffer, static_cast<INT32>(size), "Temp file data");
++        case 12:
++            try { FileWrite(target, data, size, &written); }
++            catch (...) { return 0; }
++            return 1;
++        case 13: return NextEmbeddedStep(Event::DataWritten, size, written) == Step::Done;
++        case 14: return CloseRestoredFile(*owner);
++        case 15:
++            DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("FAILED to Write to the %s File", pSrcFileName));
++            return 1;
++        case 16: owner->FreeBuffer(); return 1;
++        default: return 0;
++        }
++    };
++    return save_block::Run(action, ja2_save_restore_file);
++#else
+ 	if (FileExists(pSrcFileName) && !FileDelete(pSrcFileName)) return FALSE;
+ #ifdef JA2BETAVERSION
+ 	++guiNumberOfMapTempFiles;
+@@ -10955,6 +10998,7 @@
+ 	if (action != Action::CloseTarget) return FALSE;
+ 	owner.FreeBuffer();
+ 	return NextRestoreAction(Phase::Close, size, CloseRestoredFile(owner)) == Action::Accept;
++#endif
+ }
+ 
+ 
+@@ -11093,7 +11137,9 @@
+ 	EmailPtr	pEmail = pEmailList;
+ 	EmailPtr	pTempEmail = NULL;
+ 	UINT8* pData = NULL;
++#ifndef P710_RUST_SAVE
+ 	UINT32		cnt;
++#endif
+ 	SavedEmailStruct SavedEmail;
+ 	UINT32		uiNumBytesRead = 0;
+ 	const auto rejectEmailLoad = [&]() -> BOOLEAN
+@@ -11119,6 +11165,165 @@
+ 		ShutDownEmailList();
+ 		return FALSE;
+ 	};
++#ifdef P710_RUST_SAVE
++    static_assert(NEW_EMAIL_SAVE_GAME == 127 && EMAIL_VAL == 4000 && BR_EMAIL_DATA_CHANGE == 118);
++    static_assert(BOBBYR_ORDER_CONFIRMED == 320 && BOBBYR_ORDER_EMAIL_DATA == 187);
++    static_assert(EMAIL_SUBJECT_LENGTH == 128 && sizeof(CHAR16) == 4);
++    static_assert(sizeof(SavedEmailStruct) == 52 && sizeof(Ja2MailWire) == 52);
++    static_assert(offsetof(SavedEmailStruct, usOffset) == 0);
++    static_assert(offsetof(SavedEmailStruct, usLength) == 2);
++    static_assert(offsetof(SavedEmailStruct, ubSender) == 4);
++    static_assert(offsetof(SavedEmailStruct, iDate) == 8);
++    static_assert(offsetof(SavedEmailStruct, iId) == 12);
++    static_assert(offsetof(SavedEmailStruct, iFirstData) == 16);
++    static_assert(offsetof(SavedEmailStruct, uiSecondData) == 20);
++    static_assert(offsetof(SavedEmailStruct, iThirdData) == 24);
++    static_assert(offsetof(SavedEmailStruct, iFourthData) == 28);
++    static_assert(offsetof(SavedEmailStruct, uiFifthData) == 32);
++    static_assert(offsetof(SavedEmailStruct, uiSixData) == 36);
++    static_assert(offsetof(SavedEmailStruct, fRead) == 40);
++    static_assert(offsetof(SavedEmailStruct, fNew) == 41);
++    static_assert(offsetof(SavedEmailStruct, iCurrentIMPPosition) == 44);
++    static_assert(offsetof(SavedEmailStruct, iCurrentShipmentDestinationID) == 48);
++    Ja2MailWire wire{};
++    Ja2MailBody body{};
++    UINT32 units = 0;
++    INT32 numBytesRead = 0, temp;
++    std::vector<UINT8> subjectWire;
++    std::wstring subject;
++    auto action = [&](uint8_t op, uint32_t arg) -> uint32_t {
++        switch (op) {
++        case 0: ShutDownEmailList(); pEmailList = nullptr; return 1;
++        case 1:
++            pEmailList = static_cast<EmailPtr>(MemAlloc(sizeof(Email)));
++            if (!pEmailList) return 0;
++            memset(pEmailList, 0, sizeof(Email));
++            pEmail = pEmailList;
++            return 1;
++        case 2: return LoadDataFromBuffer(&uiNumOfEmails, *ppBuffer, sizeof(UINT32), "Num of emails");
++        case 3: return ja2_save_mail_count(giLoadBufferSize, uiNumOfEmails);
++        case 4: return uiNumOfEmails;
++        case 5: return guiCurrentSaveGameVersion;
++        case 6: return LoadDataFromBuffer(&uiSizeOfSubject, *ppBuffer, sizeof(UINT32), "Email subject size");
++        case 7: return ja2_save_mail_subject(uiSizeOfSubject);
++        case 8:
++            subjectWire.resize(uiSizeOfSubject);
++            return LoadDataFromBuffer(subjectWire.data(), *ppBuffer, uiSizeOfSubject, "Email subject");
++        case 9: return sgp::Utf16LEToNativeWide(subjectWire.data(), subjectWire.size(), EMAIL_SUBJECT_LENGTH, subject);
++        case 10: {
++            const auto bytes = (subject.size() + 1) * sizeof(CHAR16);
++            pData = static_cast<UINT8*>(MemAlloc(bytes));
++            if (!pData) return 0;
++            memcpy(pData, subject.c_str(), bytes);
++            numBytesRead = 0;
++            return 1;
++        }
++        case 11: return ja2_save_read(reinterpret_cast<std::uintptr_t>(gpLoadBufferStart),
++            reinterpret_cast<std::uintptr_t>(*ppBuffer), giLoadBufferSize, sizeof(wire), 1);
++        case 12: return LoadDataFromBuffer(wire.bytes, *ppBuffer, sizeof(wire.bytes), "Email record");
++        case 13: {
++            const auto record = ja2_save_mail_decode(wire);
++            SavedEmail.usOffset = record.offset;
++            SavedEmail.usLength = record.length;
++            SavedEmail.ubSender = record.sender;
++            SavedEmail.iDate = record.date;
++            SavedEmail.iId = record.id;
++            SavedEmail.iFirstData = record.first;
++            SavedEmail.uiSecondData = record.second;
++            SavedEmail.iThirdData = record.third;
++            SavedEmail.iFourthData = record.fourth;
++            SavedEmail.uiFifthData = record.fifth;
++            SavedEmail.uiSixData = record.sixth;
++            SavedEmail.fRead = record.read;
++            SavedEmail.fNew = record.fresh;
++            SavedEmail.iCurrentIMPPosition = record.position;
++            SavedEmail.iCurrentShipmentDestinationID = record.destination;
++            numBytesRead = sizeof(wire.bytes);
++            return 1;
++        }
++        case 14:
++            switch (arg) {
++            case 0: numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &SavedEmail.usOffset, sizeof(SavedEmail.usOffset), sizeof(UINT16), numBytesRead); break;
++            case 1: numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &SavedEmail.usLength, sizeof(SavedEmail.usLength), sizeof(UINT16), numBytesRead); break;
++            case 2: numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &SavedEmail.ubSender, sizeof(SavedEmail.ubSender), sizeof(UINT8), numBytesRead); break;
++            case 3: numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &SavedEmail.iDate, sizeof(SavedEmail.iDate), sizeof(UINT32), numBytesRead); break;
++            case 4: numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &SavedEmail.iId, sizeof(SavedEmail.iId), sizeof(INT32), numBytesRead); break;
++            case 5: numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &SavedEmail.iFirstData, sizeof(SavedEmail.iFirstData), sizeof(INT32), numBytesRead); break;
++            case 6: numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &SavedEmail.uiSecondData, sizeof(SavedEmail.uiSecondData), sizeof(UINT32), numBytesRead); break;
++            case 7: numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &SavedEmail.iThirdData, sizeof(SavedEmail.iThirdData), sizeof(INT32), numBytesRead); break;
++            case 8: numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &SavedEmail.iFourthData, sizeof(SavedEmail.iFourthData), sizeof(INT32), numBytesRead); break;
++            case 9: numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &SavedEmail.uiFifthData, sizeof(SavedEmail.uiFifthData), sizeof(UINT32), numBytesRead); break;
++            case 10: numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &SavedEmail.uiSixData, sizeof(SavedEmail.uiSixData), sizeof(UINT32), numBytesRead); break;
++            case 11: numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &SavedEmail.fRead, sizeof(SavedEmail.fRead), sizeof(BOOLEAN), numBytesRead); break;
++            case 12: numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &SavedEmail.fNew, sizeof(SavedEmail.fNew), sizeof(BOOLEAN), numBytesRead); break;
++            case 13: numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &SavedEmail.iCurrentIMPPosition, sizeof(SavedEmail.iCurrentIMPPosition), sizeof(INT32), numBytesRead); break;
++            case 14: numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &SavedEmail.iCurrentShipmentDestinationID, sizeof(SavedEmail.iCurrentShipmentDestinationID), sizeof(INT16), numBytesRead); break;
++            case 15: numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &temp, sizeof(INT16), sizeof(INT16), numBytesRead); break;
++            default: return 0;
++            }
++            return 1;
++        case 15: numBytesRead += arg; return 1;
++        case 16: return !gfBufferLoadFailed && numBytesRead == static_cast<INT32>(arg);
++        case 17:
++            pTempEmail = static_cast<EmailPtr>(MemAlloc(sizeof(Email)));
++            if (!pTempEmail) return 0;
++            memset(pTempEmail, 0, sizeof(Email));
++            pTempEmail->usOffset = SavedEmail.usOffset;
++            pTempEmail->usLength = SavedEmail.usLength;
++            pTempEmail->ubSender = SavedEmail.ubSender;
++            pTempEmail->iDate = SavedEmail.iDate;
++            pTempEmail->iId = SavedEmail.iId;
++            pTempEmail->fRead = SavedEmail.fRead;
++            pTempEmail->fNew = SavedEmail.fNew;
++            pTempEmail->pSubject = (STR16)pData;
++            pTempEmail->iFirstData = SavedEmail.iFirstData;
++            pTempEmail->uiSecondData = SavedEmail.uiSecondData;
++            pTempEmail->iThirdData = SavedEmail.iThirdData;
++            pTempEmail->iFourthData = SavedEmail.iFourthData;
++            pTempEmail->uiFifthData = SavedEmail.uiFifthData;
++            pTempEmail->uiSixData = SavedEmail.uiSixData;
++            pTempEmail->iCurrentIMPPosition = SavedEmail.iCurrentIMPPosition;
++            pTempEmail->iCurrentShipmentDestinationID = SavedEmail.iCurrentShipmentDestinationID;
++            return 1;
++        case 18: return pTempEmail->usOffset;
++        case 19:
++            units = 0;
++            return LoadDataFromBuffer(&units, *ppBuffer, sizeof(units), "BobbyR order body len");
++        case 20: body = ja2_save_mail_body(giLoadBufferSize, units); return body.ok;
++        case 21:
++            pTempEmail->pOrderBody = static_cast<STR16>(MemAlloc(body.allocation));
++            if (!pTempEmail->pOrderBody) return 0;
++            memset(pTempEmail->pOrderBody, 0, body.allocation);
++            return 1;
++        case 22: return units;
++        case 23: return LoadDataFromBuffer(pTempEmail->pOrderBody, *ppBuffer, static_cast<INT32>(body.bytes), "BobbyR order body");
++        case 24: pTempEmail->uiOrderBodyLen = 0; return 1;
++        case 25: pTempEmail->uiOrderBodyLen = static_cast<UINT32>(wcslen(pTempEmail->pOrderBody)); return 1;
++        case 26:
++            pEmail->Next = pTempEmail;
++            pTempEmail->Prev = pEmail;
++            pEmail = pEmail->Next;
++            return 1;
++        case 27:
++            AddMessageToPages(pTempEmail->iId);
++            pTempEmail = nullptr;
++            pData = nullptr;
++            std::wstring{}.swap(subject);
++            std::vector<UINT8>{}.swap(subjectWire);
++            return 1;
++        case 28: MemFree(pEmailList); pEmailList = nullptr; return 1;
++        case 29:
++            pTempEmail = pEmailList;
++            pEmailList = pEmailList->Next;
++            pEmailList->Prev = nullptr;
++            MemFree(pTempEmail);
++            return 1;
++        case 30: return rejectEmailLoad();
++        default: return 0;
++        }
++    };
++    return save_block::Run(action, ja2_save_load_mail);
++#else
+ 
+ 	//Delete the existing list of emails
+ 	ShutDownEmailList();
+@@ -11134,12 +11339,8 @@
+ 	//read in the number of email messages
+ 	if ( !LoadDataFromBuffer(&uiNumOfEmails, *ppBuffer, sizeof(UINT32), "Num of emails") )
+ 		return rejectEmailLoad();
+-#ifdef P710_RUST_SAVE
+-	if (!ja2_save_mail_count(giLoadBufferSize, uiNumOfEmails))
+-#else
+ 	if ( giLoadBufferSize < 0 ||
+ 		uiNumOfEmails > static_cast<UINT32>(giLoadBufferSize) / 6 )
+-#endif
+ 		return rejectEmailLoad();
+ 
+ 	if (guiCurrentSaveGameVersion >= NEW_EMAIL_SAVE_GAME && uiNumOfEmails > EMAIL_VAL)
+@@ -11151,14 +11352,9 @@
+ 		//get the length of the email subject
+ 		if ( !LoadDataFromBuffer(&uiSizeOfSubject, *ppBuffer, sizeof(UINT32), "Email subject size") )
+ 			return rejectEmailLoad();
+-#ifdef P710_RUST_SAVE
+-		static_assert(EMAIL_SUBJECT_LENGTH == 128);
+-		if (!ja2_save_mail_subject(uiSizeOfSubject))
+-#else
+ 		if (uiSizeOfSubject < 2 ||
+ 			uiSizeOfSubject > EMAIL_SUBJECT_LENGTH * 2 ||
+ 			(uiSizeOfSubject % 2))
+-#endif
+ 			return rejectEmailLoad();
+ 
+ #ifdef _WIN32
+@@ -11188,51 +11384,6 @@
+ 		//CHRISL: Adjust this so we can change the SavedEmailStruct without hurting savegame compatability
+ 		//get the rest of the data from the email
+ 		INT32	numBytesRead = 0, temp;
+-#ifdef P710_RUST_SAVE
+-		static_assert(sizeof(SavedEmailStruct) == 52 && sizeof(Ja2MailWire) == 52);
+-		static_assert(offsetof(SavedEmailStruct, usOffset) == 0);
+-		static_assert(offsetof(SavedEmailStruct, usLength) == 2);
+-		static_assert(offsetof(SavedEmailStruct, ubSender) == 4);
+-		static_assert(offsetof(SavedEmailStruct, iDate) == 8);
+-		static_assert(offsetof(SavedEmailStruct, iId) == 12);
+-		static_assert(offsetof(SavedEmailStruct, iFirstData) == 16);
+-		static_assert(offsetof(SavedEmailStruct, uiSecondData) == 20);
+-		static_assert(offsetof(SavedEmailStruct, iThirdData) == 24);
+-		static_assert(offsetof(SavedEmailStruct, iFourthData) == 28);
+-		static_assert(offsetof(SavedEmailStruct, uiFifthData) == 32);
+-		static_assert(offsetof(SavedEmailStruct, uiSixData) == 36);
+-		static_assert(offsetof(SavedEmailStruct, fRead) == 40);
+-		static_assert(offsetof(SavedEmailStruct, fNew) == 41);
+-		static_assert(offsetof(SavedEmailStruct, iCurrentIMPPosition) == 44);
+-		static_assert(offsetof(SavedEmailStruct, iCurrentShipmentDestinationID) == 48);
+-		if (guiCurrentSaveGameVersion >= BR_EMAIL_DATA_CHANGE &&
+-		    ja2_save_read(reinterpret_cast<std::uintptr_t>(gpLoadBufferStart),
+-		                  reinterpret_cast<std::uintptr_t>(*ppBuffer), giLoadBufferSize, sizeof(Ja2MailWire), 1))
+-		{
+-			Ja2MailWire wire{};
+-			if (!LoadDataFromBuffer(wire.bytes, *ppBuffer, sizeof(wire.bytes), "Email record"))
+-				return rejectEmailLoad();
+-			const auto record = ja2_save_mail_decode(wire);
+-			SavedEmail.usOffset = record.offset;
+-			SavedEmail.usLength = record.length;
+-			SavedEmail.ubSender = record.sender;
+-			SavedEmail.iDate = record.date;
+-			SavedEmail.iId = record.id;
+-			SavedEmail.iFirstData = record.first;
+-			SavedEmail.uiSecondData = record.second;
+-			SavedEmail.iThirdData = record.third;
+-			SavedEmail.iFourthData = record.fourth;
+-			SavedEmail.uiFifthData = record.fifth;
+-			SavedEmail.uiSixData = record.sixth;
+-			SavedEmail.fRead = record.read;
+-			SavedEmail.fNew = record.fresh;
+-			SavedEmail.iCurrentIMPPosition = record.position;
+-			SavedEmail.iCurrentShipmentDestinationID = record.destination;
+-			numBytesRead = sizeof(wire.bytes);
+-		}
+-		else
+-		{
+-#endif
+ 		numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &SavedEmail.usOffset, sizeof(SavedEmail.usOffset), sizeof(UINT16), numBytesRead);
+ 		numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &SavedEmail.usLength, sizeof(SavedEmail.usLength), sizeof(UINT16), numBytesRead);
+ 		numBytesRead = ReadFieldByFieldFromBuffer(ppBuffer, &SavedEmail.ubSender, sizeof(SavedEmail.ubSender), sizeof(UINT8), numBytesRead);
+@@ -11257,9 +11408,6 @@
+ 			numBytesRead += sizeof(INT16);
+ 		}
+ 
+-#ifdef P710_RUST_SAVE
+-		}
+-#endif
+ 		if ( gfBufferLoadFailed || numBytesRead != sizeof(SavedEmailStruct) )
+ 		{
+ 			return rejectEmailLoad();
+@@ -11303,19 +11451,12 @@
+ 			{
+ 				return rejectEmailLoad();
+ 			}
+-#ifdef P710_RUST_SAVE
+-			static_assert(sizeof(CHAR16) == 4);
+-			const auto body = ja2_save_mail_body(giLoadBufferSize, uiBodyLen);
+-			if (!body.ok) return rejectEmailLoad();
+-			const size_t orderBodyBytes = body.allocation;
+-#else
+ 			if ( giLoadBufferSize < 0 ||
+ 				uiBodyLen > static_cast<UINT32>(INT_MAX / sizeof(CHAR16)) ||
+ 				uiBodyLen > static_cast<UINT32>(giLoadBufferSize) / sizeof(CHAR16) )
+ 				return rejectEmailLoad();
+ 
+ 			const size_t orderBodyBytes = (static_cast<size_t>(uiBodyLen) + 1) * sizeof(CHAR16);
+-#endif
+ 			pTempEmail->pOrderBody = ( STR16 ) MemAlloc( orderBodyBytes );
+ 			if( pTempEmail->pOrderBody == NULL )
+ 			{
+@@ -11325,11 +11466,7 @@
+ 			memset( pTempEmail->pOrderBody, 0, orderBodyBytes );
+ 			if( uiBodyLen > 0 )
+ 			{
+-#ifdef P710_RUST_SAVE
+-				if (!LoadDataFromBuffer(pTempEmail->pOrderBody, *ppBuffer, static_cast<INT32>(body.bytes), "BobbyR order body"))
+-#else
+ 				if( !LoadDataFromBuffer( pTempEmail->pOrderBody, *ppBuffer, ( INT32 )( uiBodyLen * sizeof( CHAR16 ) ), "BobbyR order body" ) )
+-#endif
+ 				{
+ 					pTempEmail->uiOrderBodyLen = 0;
+ 					return rejectEmailLoad();
+@@ -11367,6 +11504,7 @@
+ 	}
+ 
+ 	return(TRUE);
++#endif
+ }
+ 
+ #ifndef P710_RUST_SAVE

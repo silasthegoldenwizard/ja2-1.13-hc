@@ -54,10 +54,18 @@ def complete_exports(references):
 
 
 SHARED_ADAPTERS = {"NativeRuntime.cpp": {"ini", "viewport", "platform"},
+                   "Game Events.cpp": {"events", "save"},
+                   "Game Clock.cpp": {"events", "save"},
+                   "laptop.cpp": {"laptop", "save"},
+                   "Strategic Status.cpp": {"events", "save"},
                    "environment.cpp": {"events", "audio"},
                    "files.cpp": {"save", "laptop"},
+                   "email.cpp": {"save", "laptop"},
+                   "Soldier Profile.cpp": {"save", "laptop"},
+                   "Map Screen Interface Map.cpp": {"save", "map"},
                    "NativeMouseSystem.cpp": {"input", "font"},
                    "Map Screen Interface.cpp": {"events", "map", "save"},
+                   "Merc Contract.cpp": {"laptop", "save"},
                    "Map Screen Interface Bottom.cpp": {"save", "map"}}
 
 

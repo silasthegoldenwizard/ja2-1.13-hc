@@ -1,0 +1,380 @@
+diff --git a/Tactical/Handle UI.cpp b/Tactical/Handle UI.cpp
+--- a/Tactical/Handle UI.cpp
++++ b/Tactical/Handle UI.cpp
+@@ -557,6 +557,7 @@
+ 
+ 	// Set old event value
+ 	guiOldEvent							= uiNewEvent = guiCurrentEvent;
++	const bool viewportLeftDown = (gViewportRegion.ButtonState & MSYS_LEFT_BUTTON) != 0;
+ 
+ 	if ( gfUIInterfaceSetBusy )
+ 	{
+@@ -680,6 +681,30 @@
+ 		}
+ 	}
+ 
++	// A drag belongs to the soldier selected on entry, even when the pointer
++	// moves off that soldier. Never apply the old delta to a new selection.
++	static SoldierID stanceOwner = NOBODY;
++	if ( uiNewEvent == M_CHANGE_TO_ADJPOS_MODE && gCurrentUIMode != ADJUST_STANCE_MODE )
++	{
++		stanceOwner = gfUIFullTargetFound && (guiUIFullTargetFlags & SELECTED_MERC)
++			? gusUIFullTargetID : NOBODY;
++	}
++	if ( uiNewEvent == M_CHANGE_TO_ADJPOS_MODE || uiNewEvent == PADJ_ADJUST_STANCE )
++	{
++		// A queued up behind a key reached the viewport after button polling.
++		// Leave that edge for the normal release handler on the next frame.
++		const bool lateUp = viewportLeftDown && (gViewportRegion.uiFlags & MSYS_MOUSE_IN_AREA)
++			&& !(gViewportRegion.ButtonState & MSYS_LEFT_BUTTON);
++		const bool lost = uiNewEvent == M_CHANGE_TO_ADJPOS_MODE && (!fLeftButtonDown ||
++			(!_LeftButtonDown && !(gCurrentUIMode == ADJUST_STANCE_MODE && lateUp)));
++		if ( lost || stanceOwner == NOBODY || stanceOwner != gusSelectedSoldier )
++		{
++			fLeftButtonDown = fIgnoreLeftUp = FALSE;
++			gbAdjustStanceDiff = gbClimbID = 0;
++			gfIgnoreScrolling = FALSE;
++			guiCurrentEvent = uiNewEvent = M_ON_TERRAIN;
++		}
++	}
+ 	// Check if current event has changed and clear event if so, to prepare it for execution
+ 	// Clearing it does things like set first time flag, param variables, etc
+ 	if ( uiNewEvent != guiOldEvent )
+@@ -764,6 +789,11 @@
+ 			}
+ 		}
+ 	}
++
++	// A frame without a map position inherits guiCurrentEvent. A release
++	// is a command, not a persistent terrain event.
++	if ( guiCurrentEvent == PADJ_ADJUST_STANCE )
++		guiCurrentEvent = M_ON_TERRAIN;
+ 
+ 	// Donot display APs if not in combat
+ 	if ( !(gTacticalStatus.uiFlags & INCOMBAT ) || (gTacticalStatus.uiFlags & REALTIME ) )
+diff --git a/Tactical/Turn Based Input.cpp b/Tactical/Turn Based Input.cpp
+--- a/Tactical/Turn Based Input.cpp
++++ b/Tactical/Turn Based Input.cpp
+@@ -1766,12 +1766,21 @@
+ 		// HOOK INTO MOUSE HOOKS
+ 		switch(InputEvent.usEvent)
+ 		{
++#if !defined(_WIN32)
++		// A key can split a mouse sequence across GameLoop and this drain.
++		// Keep the event coordinates and replay state of the leading mouse events.
++		case LEFT_BUTTON_DOWN:
++		case LEFT_BUTTON_UP:
++			sgp::DispatchNativeMouseEvent(InputEvent);
++			break;
++#else
+ 		case LEFT_BUTTON_DOWN:
+ 			MouseSystemHook(LEFT_BUTTON_DOWN, (INT16)MousePos.x, (INT16)MousePos.y,_LeftButtonDown, _RightButtonDown);
+ 			break;
+ 		case LEFT_BUTTON_UP:
+ 			MouseSystemHook(LEFT_BUTTON_UP, (INT16)MousePos.x, (INT16)MousePos.y ,_LeftButtonDown, _RightButtonDown);
+ 			break;
++#endif
+ 		case RIGHT_BUTTON_DOWN:
+ 			MouseSystemHook(RIGHT_BUTTON_DOWN, (INT16)MousePos.x, (INT16)MousePos.y,_LeftButtonDown, _RightButtonDown);
+ 			break;
+diff --git a/sgp/NativeMouseSystem.cpp b/sgp/NativeMouseSystem.cpp
+--- a/sgp/NativeMouseSystem.cpp
++++ b/sgp/NativeMouseSystem.cpp
+@@ -578,6 +578,12 @@
+ 
+ 
+     if (initialized && NativeInputFocused() && NativeInputQueueEmpty()) {
++        // A full FIFO can drop an up after NativeInput has cleared the
++        // button. Only reconcile after draining, never invent a click.
++        if ((replayButtons & MSYS_LEFT_BUTTON) && !gfLeftButtonState) {
++            replayButtons &= ~MSYS_LEFT_BUTTON;
++            refresh=true;
++        }
+         event={}; event.usEvent=MOUSE_POS;
+         event.uiParam=static_cast<UINT16>(gusMouseXPos) |
+             (static_cast<UINT32>(static_cast<UINT16>(gusMouseYPos))<<16);
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -527,6 +527,31 @@
+ add_executable(p710_native_game EXCLUDE_FROM_ALL "${P710_ENGINE_ROOT}/platform/linux/NativeMain.cpp")
+ target_link_libraries(p710_native_game PRIVATE ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ target_link_options(p710_native_game PRIVATE -rdynamic)
++
++add_executable(p710_native_stance_tests "${P710_ENGINE_ROOT}/tests/native-core/native_stance_tests.cpp")
++target_link_libraries(p710_native_stance_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++target_link_options(p710_native_stance_tests PRIVATE
++  "LINKER:--wrap=_Z14GetMouseMapPosPi"
++  "LINKER:--wrap=_Z11FindSoldieriP9SoldierIDPjj"
++  "LINKER:--wrap=_Z20FindSoldierFromMouseP9SoldierIDPj"
++  "LINKER:--wrap=_Z21GetCurInteractiveTilev"
++  "LINKER:--wrap=_Z12DisplayCoverh"
++  "LINKER:--wrap=_Z20HandleItemPickupMenuv"
++  "LINKER:--wrap=_Z24HandleObjectHighlightingv"
++  "LINKER:--wrap=_Z19IsValidJumpLocationP11SOLDIERTYPEih"
++  "LINKER:--wrap=_Z18IsValidTalkableNPC9SoldierIDhhh"
++  "LINKER:--wrap=_Z19GetActionModeCursorP11SOLDIERTYPE"
++  "LINKER:--wrap=_Z29HandleCheckForExitArrowsInputh"
++  "LINKER:--wrap=_Z19ResetMultiSelectionv"
++  "LINKER:--wrap=_Z20UpdateTreeVisibilityv"
++  "LINKER:--wrap=_Z9ErasePathc"
++  "LINKER:--wrap=_Z16FindHeigherLevelP11SOLDIERTYPEiaPa"
++  "LINKER:--wrap=_Z13IsValidStanceP11SOLDIERTYPEa"
++  "LINKER:--wrap=_Z9ScreenMsgthPKwz"
++)
++add_test(NAME input.tactical_stance COMMAND p710_native_stance_tests)
++set_tests_properties(input.tactical_stance PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=dummy")
+ 
+ add_executable(p710_native_xml_text_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_xml_text_tests.cpp")
+diff --git a/tests/native-core/native_stance_tests.cpp b/tests/native-core/native_stance_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_stance_tests.cpp
+@@ -0,0 +1,245 @@
++#include "types.h"
++#include "GameSettings.h"
++#include "Overhead.h"
++#include "Soldier Control.h"
++#include "Animation Control.h"
++#include "mousesystem.h"
++#include "Handle UI.h"
++#include "Soldier Find.h"
++#include "Interface.h"
++#include "native_video.h"
++#include "native_input.h"
++#include <cstdio>
++#include <cstdlib>
++#include <initializer_list>
++
++extern BOOLEAN fLeftButtonDown, fIgnoreLeftUp, gfIgnoreScrolling;
++extern INT8 gbAdjustStanceDiff;
++static bool valid = true, target = true;
++static int effects, releases, keys;
++static const char* scenario;
++static const char* phase;
++static UI_HANDLEFNC releaseHandler;
++static SDL_WindowID windowId;
++static void check(bool ok, const char* message) {
++    if (!ok) {
++        std::fprintf(stderr, "FAIL: %s %s %s: %s (global=%d region=%u held=%d mode=%d event=%u effects=%d)\n",
++            gTacticalStatus.uiFlags & REALTIME ? "RT" : "TB", scenario, phase, message,
++            gfLeftButtonState, gViewportRegion.ButtonState, fLeftButtonDown, gCurrentUIMode, guiCurrentEvent, effects);
++        std::exit(1);
++    }
++}
++// Supply map hits without loading a sector. Leave both input paths, event
++// selection, drag handler and release handler intact. Stop at stance validation.
++extern "C" {
++BOOLEAN __wrap__Z14GetMouseMapPosPi(INT32* grid) { *grid = 1000; return valid; }
++BOOLEAN __wrap__Z11FindSoldieriP9SoldierIDPjj(INT32, SoldierID* id, UINT32* flags, UINT32) {
++    *id = 0;
++    *flags = OWNED_MERC | SELECTED_MERC;
++    return target;
++}
++BOOLEAN __wrap__Z20FindSoldierFromMouseP9SoldierIDPj(SoldierID* id, UINT32* flags) {
++    return __wrap__Z11FindSoldieriP9SoldierIDPjj(0, id, flags, 0);
++}
++void* __wrap__Z21GetCurInteractiveTilev() { return nullptr; }
++void __wrap__Z12DisplayCoverh(BOOLEAN) {}
++BOOLEAN __wrap__Z20HandleItemPickupMenuv() { return FALSE; }
++void __wrap__Z24HandleObjectHighlightingv() {}
++BOOLEAN __wrap__Z19IsValidJumpLocationP11SOLDIERTYPEih(SOLDIERTYPE*, INT32, BOOLEAN) { return FALSE; }
++BOOLEAN __wrap__Z18IsValidTalkableNPC9SoldierIDhhh(SoldierID, BOOLEAN, BOOLEAN, BOOLEAN) { return FALSE; }
++UINT8 __wrap__Z19GetActionModeCursorP11SOLDIERTYPE(SOLDIERTYPE*) { return 0; }
++BOOLEAN __wrap__Z29HandleCheckForExitArrowsInputh(BOOLEAN) { return FALSE; }
++void __wrap__Z19ResetMultiSelectionv() {}
++void __wrap__Z20UpdateTreeVisibilityv() {}
++void __wrap__Z9ErasePathc(char) {}
++BOOLEAN __wrap__Z16FindHeigherLevelP11SOLDIERTYPEiaPa(SOLDIERTYPE*, INT32, INT8, INT8*) { return FALSE; }
++BOOLEAN __wrap__Z13IsValidStanceP11SOLDIERTYPEa(SOLDIERTYPE* soldier, INT8 height) {
++    check(soldier == MercPtrs[0] && height == ANIM_CROUCH, "stance destination");
++    ++effects;
++    return FALSE;
++}
++void __wrap__Z9ScreenMsgthPKwz(UINT16, UINT8, const wchar_t*, ...) {}
++}
++static void send(Uint32 type, int x = 120, int y = 100) {
++    SDL_Event e{};
++    e.type = type;
++    if (type == SDL_EVENT_MOUSE_MOTION) {
++        e.motion.windowID = windowId; e.motion.x = x; e.motion.y = y;
++    } else if (type == SDL_EVENT_MOUSE_BUTTON_DOWN || type == SDL_EVENT_MOUSE_BUTTON_UP) {
++        e.button.windowID = windowId; e.button.button = SDL_BUTTON_LEFT;
++        e.button.down = type == SDL_EVENT_MOUSE_BUTTON_DOWN;
++        e.button.x = x; e.button.y = y;
++    } else if (type == SDL_EVENT_KEY_DOWN || type == SDL_EVENT_KEY_UP) {
++        e.key.windowID = windowId; e.key.scancode = x == 0 ? SDL_SCANCODE_A : SDL_SCANCODE_LCTRL;
++        e.key.down = type == SDL_EVENT_KEY_DOWN;
++    } else e.window.windowID = windowId;
++    check(SDL_PushEvent(&e), "push event");
++}
++static void frame(const char* label) {
++    phase = label;
++    sgp::PumpNativeVideoEvents();
++    sgp::DispatchQueuedNativeGameMouseEvents(TRUE);
++    HandleTacticalUI();
++    check(sgp::NativeInputQueueEmpty(), "undrained input");
++}
++static void held() {
++    check(gfLeftButtonState && fLeftButtonDown && gCurrentUIMode == ADJUST_STANCE_MODE &&
++          guiCurrentEvent == M_CHANGE_TO_ADJPOS_MODE && gfIgnoreScrolling &&
++          guiShowUPDownArrows != (ARROWS_HIDE_UP | ARROWS_HIDE_DOWN) && !releases && !effects, "drag");
++}
++static void idle(int count, int withoutDrag = 0) {
++    check(!gfLeftButtonState && !fLeftButtonDown && !fIgnoreLeftUp && !gfIgnoreScrolling &&
++          gCurrentUIMode == MOVE_MODE && guiShowUPDownArrows == (ARROWS_HIDE_UP | ARROWS_HIDE_DOWN) &&
++          releases == count + withoutDrag && effects == count, "release/cancel");
++}
++enum class Case {
++    Normal, Repeat, Outside, Overlay, Invalid, Ignore, Lost, Focus, DragOff,
++    Pair, Split, Backlog, Reverse, Full, Other, Stale, Immediate, LeaveHeld, NoDelta
++};
++static void exercise(Case c, const char* name) {
++    scenario = name;
++    effects = releases = keys = 0;
++    valid = target = true;
++    gusSelectedSoldier = 0;
++    send(SDL_EVENT_MOUSE_MOTION);
++    frame("hover");
++    idle(0);
++    if (c == Case::Stale) target = false;
++    if (c == Case::Reverse) send(SDL_EVENT_KEY_DOWN, 0);
++    send(SDL_EVENT_MOUSE_BUTTON_DOWN);
++    if (c == Case::Split) send(SDL_EVENT_KEY_DOWN, 0);
++    const bool paired = c == Case::Split || c == Case::Pair;
++    if (paired) send(SDL_EVENT_MOUSE_BUTTON_UP);
++    frame("down");
++    if (c == Case::Reverse) {
++        check(gfLeftButtonState && !fLeftButtonDown && keys == 1, "down after key");
++        frame("pending");
++    }
++    if (c == Case::Stale) {
++        check(gCurrentUIMode == MOVE_MODE && !gfIgnoreScrolling, "previous frame target");
++        target = true;
++    } else if (paired) idle(0);
++    else held();
++    if (c == Case::DragOff) target = false;
++    if (c == Case::LeaveHeld) {
++        send(SDL_EVENT_MOUSE_MOTION, 550, 100);
++        frame("outside while held");
++        held();
++    }
++    if (c != Case::Stale && c != Case::NoDelta) {
++        send(SDL_EVENT_MOUSE_MOTION, 120, 155);
++        frame("drag");
++        if (paired) idle(0);
++        else {
++            held();
++            check(gbAdjustStanceDiff == -1, "crouch preview");
++        }
++    }
++    MOUSE_REGION overlay{};
++    if (c == Case::Overlay)
++        MSYS_DefineRegion(&overlay, 100, 150, 180, 180, MSYS_PRIORITY_HIGH, MSYS_NO_CURSOR, nullptr, nullptr);
++    if (c == Case::Invalid) valid = false;
++    if (c == Case::Ignore) fIgnoreLeftUp = TRUE;
++    if (c == Case::Lost) fLeftButtonDown = FALSE;
++    if (c == Case::Other) gusSelectedSoldier = 1;
++    const bool lateUp = c == Case::Backlog || c == Case::Immediate;
++    if (lateUp) send(SDL_EVENT_KEY_DOWN, 0);
++    if (c == Case::Full)
++        for (int i = 0; i < 256; ++i) QueueEvent(MOUSE_POS, 0, 120 | (155 << 16));
++    if (c == Case::Focus) send(SDL_EVENT_WINDOW_FOCUS_LOST);
++    else if (!paired) send(SDL_EVENT_MOUSE_BUTTON_UP, c == Case::Outside ? 550 : 120, c == Case::NoDelta ? 100 : 155);
++    frame("release");
++    const int count = c == Case::Normal || c == Case::Repeat || c == Case::DragOff ||
++                      lateUp || c == Case::Reverse || c == Case::Full || c == Case::LeaveHeld;
++    const int withoutDrag = c == Case::NoDelta;
++    if (lateUp) {
++        check(!gfLeftButtonState && !(gViewportRegion.ButtonState & MSYS_LEFT_BUTTON) &&
++              keys == 1 && !effects, "up after key");
++    } else idle(count, withoutDrag);
++    if (c == Case::Repeat) valid = false;
++    if (c == Case::Immediate) send(SDL_EVENT_MOUSE_MOTION, 125, 155);
++    frame("next");
++    idle(count, withoutDrag);
++    valid = target = true;
++    gusSelectedSoldier = 0;
++    if (c == Case::Focus) send(SDL_EVENT_WINDOW_FOCUS_GAINED);
++    if (c == Case::Overlay) MSYS_RemoveRegion(&overlay);
++    if (c == Case::Split || lateUp || c == Case::Reverse) {
++        check(keys == 1, "keyboard boundary");
++        send(SDL_EVENT_KEY_UP, 0);
++        frame("key up");
++    }
++    send(SDL_EVENT_MOUSE_MOTION, 140, 110);
++    frame("return");
++    idle(count, withoutDrag);
++    check(!(gViewportRegion.ButtonState & MSYS_LEFT_BUTTON), "replayed stale button");
++    send(SDL_EVENT_KEY_DOWN);
++    frame("ctrl");
++    check(gCurrentUIMode == HANDCURSOR_MODE && guiCurrentEvent == HC_ON_TERRAIN, "action hand");
++    send(SDL_EVENT_KEY_UP);
++    frame("free");
++    idle(count, withoutDrag);
++    effects = releases = 0;
++    send(SDL_EVENT_MOUSE_BUTTON_DOWN);
++    frame("fresh press");
++    held();
++    send(SDL_EVENT_MOUSE_MOTION, 120, 155);
++    frame("fresh drag");
++    held();
++    send(SDL_EVENT_MOUSE_BUTTON_UP, 120, 155);
++    frame("fresh release");
++    idle(1);
++}
++int main() {
++    scenario = phase = "init";
++    check(sgp::ConfigureNativeVideo(640, 480, 16, 1, "Stance") && InitializeVideoManager(nullptr, 0, nullptr), "video");
++    int w,h,ww,wh;
++    check(sgp::NativeVideoInputInfo(windowId,w,h,ww,wh) && w == ww && h == wh, "geometry");
++    check(InitializeInputManager() && MSYS_Init(), "input");
++    send(SDL_EVENT_WINDOW_FOCUS_GAINED);
++    MSYS_DefineRegion(&gViewportRegion, 0, 0, 500, 399, MSYS_PRIORITY_NORMAL, MSYS_NO_CURSOR, nullptr, nullptr);
++    for (int i : {0, 1}) {
++        MercPtrs[i] = &Menptr[i];
++        Menptr[i].ubID = i;
++        Menptr[i].bActive = TRUE;
++        Menptr[i].usAnimState = STANDING;
++    }
++    SetUIKeyboardHook([](InputAtom* event) -> BOOLEAN {
++        if (event->usEvent == KEY_DOWN) ++keys;
++        return TRUE;
++    });
++    gCurrentUIMode = MOVE_MODE;
++    guiCurrentEvent = M_ON_TERRAIN;
++    gEvents[M_ON_TERRAIN].HandleEvent = [](UI_EVENT*) -> UINT32 { return 0; };
++    gEvents[HC_ON_TERRAIN].HandleEvent = gEvents[M_ON_TERRAIN].HandleEvent;
++    releaseHandler = gEvents[PADJ_ADJUST_STANCE].HandleEvent;
++    gEvents[PADJ_ADJUST_STANCE].HandleEvent = [](UI_EVENT* e) { ++releases; return releaseHandler(e); };
++    for (bool rt : {false, true}) {
++        gTacticalStatus.uiFlags = rt ? REALTIME : TURNBASED | INCOMBAT;
++        exercise(Case::Normal, "normal");
++        exercise(Case::NoDelta, "stationary release");
++        exercise(Case::LeaveHeld, "leave while held");
++        exercise(Case::Repeat, "invalid follow-up");
++        exercise(Case::Outside, "outside viewport");
++        exercise(Case::Overlay, "overlay");
++        exercise(Case::Invalid, "invalid map");
++        exercise(Case::Ignore, "ignored release");
++        exercise(Case::Lost, "lost latch");
++        exercise(Case::Focus, "focus loss");
++        exercise(Case::DragOff, "drag off target");
++        exercise(Case::Pair, "down up");
++        exercise(Case::Split, "down key up");
++        exercise(Case::Backlog, "key before up");
++        exercise(Case::Immediate, "key before up then motion");
++        exercise(Case::Reverse, "key before down");
++        exercise(Case::Full, "full FIFO");
++        exercise(Case::Other, "selection changed");
++        if (!rt) exercise(Case::Stale, "old hover target");
++    }
++    SetUIKeyboardHook(nullptr);
++    MSYS_Shutdown();
++    ShutdownInputManager();
++    sgp::ShutdownNativeVideo();
++    SDL_Quit();
++    std::puts("PASS: tactical stance release, cancellation and next action (TB/RT)");
++}

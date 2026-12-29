@@ -1,0 +1,371 @@
+diff --git a/Laptop/BobbyRMailOrder.cpp b/Laptop/BobbyRMailOrder.cpp
+--- a/Laptop/BobbyRMailOrder.cpp
++++ b/Laptop/BobbyRMailOrder.cpp
+@@ -34,6 +34,7 @@
+ #include "GameSettings.h"
+ #include "BufferMan.h"
+ #ifdef P710_RUST_SAVE
++#include "SaveBlockRead.h"
+ #include "ObjectWriteHost.h"
+ #endif
+ #include "PendingDelivery.h"
+@@ -3083,6 +3084,22 @@
+ 
+ bool PendingBobbyOrders::read(CHAR8** buffer)
+ {
++#ifdef P710_RUST_SAVE
++    size_t bytes = 0;
++    auto action = [&](uint8_t op, uint32_t arg) -> uint32_t {
++        switch (op) {
++        case 0: return LoadDataFromBuffer(&count, *buffer, sizeof(count), "BobbyR Num Shipments");
++        case 1: bytes = SavedOrderBytes(count); return static_cast<UINT32>(count);
++        case 2: return LoadBufferContainsElements(*buffer, arg, sizeof(*rows), 0, "BobbyR Mail Orders");
++        case 3: return bytes == SIZE_MAX ? 0 : bytes == 0 ? 1 : 2;
++        case 4: rows = static_cast<NewBobbyRayOrderStruct*>(MemAlloc(bytes)); return rows != nullptr;
++        case 5: return LoadDataFromBuffer(&rows[arg], *buffer, sizeof(*rows), "BobbyR Mail Order");
++        case 6: ready = true; return 1;
++        }
++        return 0;
++    };
++    return save_block::Run(action, ja2_save_bobby_orders_read);
++#else
+ 	if (!LoadDataFromBuffer(&count, *buffer, sizeof(count), "BobbyR Num Shipments")) return false;
+ 	const auto bytes = SavedOrderBytes(count);
+ 	// Negative counts fail without setting the buffer flag. For a short body
+@@ -3098,6 +3115,7 @@
+ 	}
+ 	ready = true;
+ 	return true;
++#endif
+ }
+ 
+ void PendingBobbyOrders::publish()
+diff --git a/Laptop/PostalService.cpp b/Laptop/PostalService.cpp
+--- a/Laptop/PostalService.cpp
++++ b/Laptop/PostalService.cpp
+@@ -11,6 +11,8 @@
+ #include "GameSettings.h"
+ #include "BufferMan.h"
+ #ifdef P710_RUST_SAVE
++#include "SaveBlockRead.h"
++#include <optional>
+ #include "ObjectWriteHost.h"
+ #endif
+ #include <list>
+@@ -841,6 +843,61 @@
+ 
+ BOOLEAN CPostalService::LoadShipmentListFromSaveGame(CHAR8** ppBuffer)
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(MAXITEMS == 16001);
++    bool readingHeader = true;
++    try {
++        // Defer construction until the header has passed. Destroy the current
++        // row before the two pending containers, also on callback exceptions.
++        PostalSaveTables tables;
++        std::optional<ShipmentList> loaded;
++        vector<BOOLEAN> used;
++        ShipmentSaveFileDataStruct row;
++        std::optional<ShipmentStruct> current;
++        ShipmentPackageStruct package;
++        auto action = [&](uint8_t op, uint32_t arg) -> uint32_t {
++            switch (op) {
++            case 0: {
++                ShipmentListSaveFileDataHeaderStruct header;
++                if (!LoadDataFromBuffer(&header, *ppBuffer, sizeof(header), "Postal Shipment Header")) return UINT32_MAX;
++                return header.uiNumberOfShipments;
++            }
++            case 1: readingHeader = false; tables = SaveTables(); loaded.emplace(); break;
++            case 2: return LoadDataFromBuffer(&row, *ppBuffer, sizeof(row), "Postal Shipment Data");
++            case 3: return tables.accepts(row);
++            case 4: {
++                auto& s = current.emplace();
++                s.pDestination = &_GetDestination(row.usDestinationID);
++                s.pDestinationDeliveryInfo = &(*_DeliveryMethods[row.ubDeliveryMethodIndex].pDestinationDeliveryInfos)[row.usDestinationID];
++                s.ShipmentStatus = row.ShipmentStatus;
++                s.sReceiverID = row.sReceiverID;
++                s.sSenderID = row.sSenderID;
++                s.usID = row.usID;
++                s.uiOrderDate = row.uiOrderDate;
++                return row.usID;
++            }
++            case 5: return static_cast<UINT32>(used.size());
++            case 6: used.resize(arg); break;
++            case 7: used[arg] = TRUE; break;
++            case 8: return row.uiNumberOfPackages;
++            case 9:
++                if (!LoadDataFromBuffer(&package, *ppBuffer, sizeof(package), "Postal Shipment Package")) return UINT32_MAX;
++                return package.usItemIndex;
++            case 10: current->ShipmentPackages.push_back(package); break;
++            case 11: loaded->push_back(std::move(*current)); current.reset(); break;
++            case 12: _Shipments.swap(*loaded); break;
++            case 13: _UsedShipmentIDList.swap(used); return 1;
++            case 255: gfBufferLoadFailed = TRUE; break;
++            }
++            return 0;
++        };
++        return save_block::Run(action, ja2_save_postal_list_read);
++    } catch (const std::bad_alloc&) {
++        if (readingHeader) throw;
++        gfBufferLoadFailed = TRUE;
++        return FALSE;
++    }
++#else
+     auto fail = []() -> BOOLEAN { gfBufferLoadFailed = TRUE; return FALSE; };
+     ShipmentListSaveFileDataHeaderStruct header;
+     if (!LoadDataFromBuffer(&header, *ppBuffer, sizeof(header), "Postal Shipment Header") ||
+@@ -879,6 +936,7 @@
+         return fail();
+     }
+     return TRUE;
++#endif
+ }
+ 
+ BOOLEAN CPostalService::SaveShipmentListToSaveGameFile(HWFILE hFile)
+diff --git a/Strategic/Map Screen Interface.cpp b/Strategic/Map Screen Interface.cpp
+--- a/Strategic/Map Screen Interface.cpp
++++ b/Strategic/Map Screen Interface.cpp
+@@ -63,6 +63,7 @@
+ #include "MapLBERollback.h"
+ #include "PendingDelivery.h"
+ #ifdef P710_RUST_SAVE
++#include "SaveBlockRead.h"
+ #include "ObjectWriteHost.h"
+ #endif
+ 
+@@ -7183,6 +7184,41 @@
+ 
+ bool PendingLeaveList::readFields(CHAR8** buffer)
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(CODE_MAXIMUM_NUMBER_OF_PLAYER_SLOTS == 260);
++    MERC_LEAVE_ITEM** link = nullptr;
++    auto action = [&](uint8_t op, uint32_t slot) -> uint32_t {
++        switch (op) {
++        case 0: {
++            BOOLEAN present = FALSE;
++            if (!LoadDataFromBuffer(&present, *buffer, sizeof(present), "Leave List Node Exists")) return 0;
++            return static_cast<UINT8>(DecideLeaveField(LeaveField::Presence, present));
++        }
++        case 1: {
++            UINT32 count = 0;
++            if (!LoadDataFromBuffer(&count, *buffer, sizeof(count), "Leave List Item Count") ||
++                DecideLeaveField(LeaveField::Count, count) != LeaveAction::ReadItems) return 0;
++            link = &heads[slot];
++            return count;
++        }
++        case 2:
++            // Link first: even an exception during Load leaves a reachable node.
++            *link = new (std::nothrow) MERC_LEAVE_ITEM;
++            if (!*link) return 0;
++            (*link)->pNext = nullptr;
++            return 1;
++        case 3:
++            if (!(*link)->Load(buffer)) return 0;
++            link = &(*link)->pNext;
++            return 1;
++        case 4:
++            return LoadDataFromBuffer(&owners[slot], *buffer, sizeof(owners[slot]), "Leave List Owner Profile Id") &&
++                DecideLeaveField(LeaveField::Owner, owners[slot]) == LeaveAction::StoreOwner;
++        }
++        return 0;
++    };
++    return save_block::Run(action, ja2_save_leave_fields_read);
++#else
+ 	for (auto& head : heads)
+ 	{
+ 		BOOLEAN present = FALSE;
+@@ -7209,10 +7245,24 @@
+ 		if (!LoadDataFromBuffer(&owner, *buffer, sizeof(owner), "Leave List Owner Profile Id") ||
+ 			DecideLeaveField(LeaveField::Owner, owner) != LeaveAction::StoreOwner) return false;
+ 	return true;
++#endif
+ }
+ 
+ bool PendingLeaveList::read(CHAR8** buffer)
+ {
++#ifdef P710_RUST_SAVE
++    auto action = [&](uint8_t op, uint32_t arg) -> uint32_t {
++        switch (op) {
++        case 0: return buffer && *buffer;
++        case 1: return gfBufferLoadFailed;
++        case 2: return readFields(buffer);
++        case 3: ready = arg != 0; return ready;
++        }
++        return 0;
++    };
++    try { return save_block::Run(action, ja2_save_leave_list_read); }
++    catch (const std::bad_alloc&) { return false; }
++#else
+ 	if (!buffer || !*buffer || gfBufferLoadFailed) return false;
+ 	try
+ 	{
+@@ -7223,6 +7273,7 @@
+ 	{
+ 		return false;
+ 	}
++#endif
+ }
+ 
+ void PendingLeaveList::publish()
+diff --git a/Strategic/Merc Contract.cpp b/Strategic/Merc Contract.cpp
+--- a/Strategic/Merc Contract.cpp
++++ b/Strategic/Merc Contract.cpp
+@@ -36,6 +36,7 @@
+ #include "connect.h"
+ #include "BufferMan.h"
+ #ifdef P710_RUST_SAVE
++#include "SaveBlockRead.h"
+ #include "ObjectWriteHost.h"
+ #endif
+ #ifdef P710_RUST_LAPTOP
+@@ -152,6 +153,26 @@
+ 
+ bool PendingRenewals::read(CHAR8** buffer)
+ {
++#ifdef P710_RUST_SAVE
++    UINT8 active;
++    auto action = [&](uint8_t op, uint32_t arg) -> uint32_t {
++        switch (op) {
++        case 0: return static_cast<UINT16>(giMAXIMUM_NUMBER_OF_PLAYER_SLOTS);
++        case 1: return arg <= ContractRenewalList.size();
++        case 2:
++            try { entries = ContractRenewalList; }
++            catch (const std::bad_alloc&) { return 0; }
++            return 1;
++        case 3: return LoadDataFromBuffer(&entries[arg], *buffer, sizeof(entries[arg]), "Contract Renewal Node");
++        case 4: return LoadDataFromBuffer(&active, *buffer, sizeof(active), "Num Contract Renewals");
++        case 5: return SavedRenewalCount(static_cast<UINT16>(arg), entries.size(), active);
++        case 6: count = static_cast<UINT8>(arg); ready = true; return 1;
++        case 255: gfBufferLoadFailed = TRUE; break;
++        }
++        return 0;
++    };
++    return save_block::Run(action, ja2_save_renewals_read);
++#else
+ 	const UINT16 slots = giMAXIMUM_NUMBER_OF_PLAYER_SLOTS;
+ 	if (slots > ContractRenewalList.size())
+ 	{
+@@ -182,6 +203,7 @@
+ 	count = static_cast<UINT8>(result);
+ 	ready = true;
+ 	return true;
++#endif
+ }
+ 
+ void PendingRenewals::publish()
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -2478,6 +2478,7 @@
+ add_test(NAME saves.original_leave_item_lifecycle COMMAND p710_native_leave_item_save_tests)
+ target_link_options(p710_native_leave_item_save_tests PRIVATE "LINKER:--wrap=malloc")
+ target_link_options(p710_native_leave_item_save_tests PRIVATE "LINKER:--wrap=_Znwm")
++add_test(NAME save.load_delivery COMMAND p710_native_leave_item_save_tests --load-delivery)
+ add_test(NAME save.renewal_commit_matrix COMMAND p710_native_leave_item_save_tests --renewal-commit)
+ add_test(NAME save.delivery_commit_matrix COMMAND p710_native_leave_item_save_tests --delivery-commit)
+ add_test(NAME save.leave_replace_matrix COMMAND p710_native_leave_item_save_tests --leave-replace)
+diff --git a/tests/native-core/native_leave_item_save_tests.cpp b/tests/native-core/native_leave_item_save_tests.cpp
+--- a/tests/native-core/native_leave_item_save_tests.cpp
++++ b/tests/native-core/native_leave_item_save_tests.cpp
+@@ -931,9 +931,13 @@
+ }
+ #endif
+ extern UINT8 ubNumContractRenewals;
+-namespace { size_t denyVector; }
++namespace { size_t denyVector; unsigned postalAllocation; bool postalThrow; }
+ extern "C" void* __real__Znwm(size_t);
+ extern "C" void* __wrap__Znwm(size_t n) {
++    if (postalAllocation && !--postalAllocation) {
++        if (postalThrow) throw 459;
++        throw std::bad_alloc();
++    }
+     if (denyVector && n == denyVector) {
+         denyVector = 0;
+         throw std::bad_alloc();
+@@ -1039,8 +1043,85 @@
+         for (int cut = 0; cut < 1327+4*slots; ++cut) renewal(slots,slots>255?255:slots,cut,0);
+ }
+ }
++namespace {
++void deliveryReaders() {
++    PendingLeaveList empty;
++    CHAR8* missing = nullptr;
++    gfBufferLoadFailed = FALSE;
++    check(!empty.read(nullptr) && !empty.read(&missing) && !gfBufferLoadFailed, "missing leave input");
++    CHAR8 byte = 0;
++    CHAR8* cursor = &byte;
++    gfBufferLoadFailed = TRUE;
++    check(!empty.read(&cursor) && cursor == &byte && gfBufferLoadFailed, "prior leave failure");
++    gfBufferLoadFailed = FALSE;
++
++    auto bytes = postalHeader(3);
++    addShipment(bytes, 65535, 3, 1, 100);
++    addShipment(bytes, 1, 2, 0, 0);
++    addShipment(bytes, 1, 1, 1, 1);
++    const auto original = bytes;
++    configurePostal();
++    auto& p = gPostalService;
++    auto& list = p.LookupShipmentList();
++    check(p.CreateNewShipment(1, 0, 0) == 1, "initial shipment");
++    auto attempt = [&](unsigned allocation, bool other) {
++        auto* prior = &list.front();
++        const auto count = list.size();
++        cursor = gpLoadBufferStart = reinterpret_cast<CHAR8*>(bytes.data());
++        giLoadBufferSize = bytes.size();
++        gfBufferLoadFailed = FALSE;
++        postalAllocation = allocation;
++        postalThrow = other;
++        bool ok = false, caught = false;
++        try { ok = p.LoadShipmentListFromSaveGame(&cursor); }
++        catch (int code) { caught = code == 459; }
++        const bool injected = allocation && !postalAllocation;
++        postalAllocation = 0;
++        postalThrow = false;
++        check(ok == !injected && caught == (injected && other) &&
++              bool(gfBufferLoadFailed) == (injected && !other), "postal exception boundary");
++        check(bytes == original, "unchanged postal input");
++        if (injected) {
++            check(list.size() == count && &list.front() == prior, "retain shipments on throw");
++        } else {
++            check(cursor == gpLoadBufferStart + bytes.size() && list.size() == 3 &&
++                  list.front().usID == 65535 && list.front().ShipmentPackages.size() == 100 &&
++                  list.back().usID == 1 && list.back().ShipmentPackages.size() == 1,
++                  "postal boundaries and retry");
++            writerBytes.clear();
++            check(p.SaveShipmentListToSaveGameFile(29) && writerBytes == original, "postal retry bytes");
++        }
++        if (record) {
++            const UINT32 row[] = {allocation, other, injected, ok, caught, gfBufferLoadFailed,
++                                  UINT32(cursor - gpLoadBufferStart), UINT32(list.size()), list.front().usID};
++            check(std::fwrite(row, sizeof row, 1, stdout) == 1, "postal exception trace");
++        }
++        gpLoadBufferStart = nullptr;
++        giLoadBufferSize = 0;
++        gfBufferLoadFailed = FALSE;
++        return injected;
++    };
++    for (bool other : {false, true}) {
++        unsigned i = 1;
++        while (attempt(i, other)) {
++            attempt(0, false);
++            ++i;
++        }
++        check(i > 4, "postal allocations reached");
++    }
++    check(p.CreateNewShipment(1, 0, 0) == 2, "reused postal IDs");
++    p.Clear(false);
++}
++}
++
+ int main(int argc, char** argv)
+ {
++    record = argc == 2 && !std::strcmp(argv[1], "--load-delivery-record");
++    if (record || (argc == 2 && !std::strcmp(argv[1], "--load-delivery"))) {
++        deliveryReaders();
++        if (!record && !failures) std::puts("PASS: delivery reader failures and retries");
++        return failures || std::ferror(stdout) ? 1 : 0;
++    }
+     record = argc == 2 && !std::strcmp(argv[1], "--renewal-commit-record");
+     if (record || (argc == 2 && !std::strcmp(argv[1], "--renewal-commit"))) {
+         deliveryTest::renewalMatrix();

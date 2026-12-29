@@ -8,6 +8,7 @@ from game_probe import GameLink
 from parity_cache import CACHE, require
 from playtest.backends import complete_exports, all_adapters
 from playtest.calls import parse
+from playtest.drive import pool_host_counts
 
 
 SHA256 = "d9d778d27ca9cf6f78cd083e91638c948f4f922940a02f60ef58450d9eff5b49"
@@ -48,6 +49,7 @@ def surface_probe(run, profiles):
             run(side + "-flaechen", [game, link.work])
             results[side] = (link.work / "surface.bin").read_bytes()
             if counted:
-                counts = parse((link.work / "rust-calls.dat").read_text(), complete_exports(set().union(*adapters.values())))
+                data = pool_host_counts((link.work / "rust-calls.dat").read_text(), game)
+                counts = parse(data, complete_exports(set().union(*adapters.values())))
                 run.info["flaechen_abi"] = verify_counts(counts)
         run.info["flaechen"] = compare_buffers(results["cpp"], results["rust"])

@@ -1,0 +1,442 @@
+diff --git a/TileEngine/SaveLoadMap.cpp b/TileEngine/SaveLoadMap.cpp
+--- a/TileEngine/SaveLoadMap.cpp
++++ b/TileEngine/SaveLoadMap.cpp
+@@ -46,6 +46,15 @@
+ BOOLEAN ModifyWindowStatus( INT32 uiMapIndex );
+ //ppp
+ 
++#ifdef P710_RUST_SAVE
++#include "ObjectWriteHost.h"
++// Scalar events shared with ja2-core/src/save/map_cache.rs.
++enum MapCacheEvent : UINT8 {
++    CacheCurrent, CacheRequested, CacheClear, CacheSet, CacheFind, CacheInsert, CacheName,
++    CacheIsOpen, CacheHasName, CacheCreate, CacheSeek, CacheWrite, CacheComplete,
++    CacheClose, CacheReset, CacheGet, CacheOpenCached, CacheWriteCached, CacheOpenAlways, CacheFlag
++};
++#endif
+ struct ModifiedMapFile
+ {
+ 	struct Key
+@@ -95,6 +104,20 @@
+ 
+ 	BOOLEAN Open()
+ 	{
++#ifdef P710_RUST_SAVE
++        auto event = [&](UINT8 action, UINT32, bool) -> UINT32 {
++            switch (action) {
++                case CacheIsOpen: return IsOpen();
++                case CacheHasName: return szMapName[0] != 0;
++                case CacheCreate:
++                    hFileHandle = FileOpen(szMapName, FILE_ACCESS_WRITE | FILE_CREATE_ALWAYS, FALSE);
++                    return hFileHandle;
++                case CacheSeek: return FileSeek(hFileHandle, 0, FILE_SEEK_FROM_END);
++                default: Assert(false); return 0;
++            }
++        };
++        return RunHostedWrite(event, ja2_save_map_cache_open);
++#else
+ 		if ( hFileHandle == NULL && szMapName[0] != 0)
+ 		{
+ 			// we assume that we 'own' the file
+@@ -104,6 +127,7 @@
+ 			FileSeek( hFileHandle, 0, FILE_SEEK_FROM_END );
+ 		}
+ 		return IsOpen();
++#endif
+ 	}
+ 
+ 	void Delete()
+@@ -118,6 +142,19 @@
+ 
+ 	BOOLEAN Write( PTR pDest, UINT32 uiBytesToWrite )
+ 	{
++#ifdef P710_RUST_SAVE
++        UINT32 written = 0;
++        auto event = [&](UINT8 action, UINT32, bool) -> UINT32 {
++            switch (action) {
++                case CacheIsOpen: return IsOpen();
++                case CacheWrite: return FileWrite(hFileHandle, pDest, uiBytesToWrite, &written);
++                case CacheComplete: return written == uiBytesToWrite;
++                case CacheClose: Close(); return 0;
++                default: Assert(false); return 0;
++            }
++        };
++        return RunHostedWrite(event, ja2_save_map_cache_write);
++#else
+ 		UINT32 uiNumBytesWritten = 0;
+ 		if (!IsOpen()) return FALSE;
+ 
+@@ -132,15 +169,28 @@
+ 			return FALSE;
+ 		}
+ 		return TRUE;
++#endif
+ 	}
+ 
+ 	void Close()
+ 	{
++#ifdef P710_RUST_SAVE
++        auto event = [&](UINT8 action, UINT32, bool) -> UINT32 {
++            switch (action) {
++                case CacheIsOpen: return IsOpen();
++                case CacheClose: FileClose(hFileHandle); return 0;
++                case CacheReset: hFileHandle = 0; return 0;
++                default: Assert(false); return 0;
++            }
++        };
++        RunHostedWrite(event, ja2_save_map_cache_close);
++#else
+ 		if (this->hFileHandle != NULL)
+ 		{
+ 			FileClose(this->hFileHandle);
+ 			this->hFileHandle = NULL;
+ 		}
++#endif
+ 	}
+ };
+ 
+@@ -184,6 +234,20 @@
+ 
+ BOOLEAN EnableModifiedFileSetCache(BOOLEAN value)
+ {
++#ifdef P710_RUST_SAVE
++    const BOOLEAN previous = g_useSaveCache;
++    auto event = [&](UINT8 action, UINT32 requested, bool) -> UINT32 {
++        switch (action) {
++            case CacheCurrent: return previous;
++            case CacheRequested: return value;
++            case CacheClear: ClearTempFileSets(); return 0;
++            case CacheSet: g_useSaveCache = static_cast<BOOLEAN>(requested); return 0;
++            default: Assert(false); return 0;
++        }
++    };
++    RunHostedWrite(event, ja2_save_map_cache_enable);
++    return previous;
++#else
+ 	BOOLEAN previousValue = g_useSaveCache;
+ 	if (g_useSaveCache != value)
+ 	{
+@@ -191,6 +255,7 @@
+ 	}
+ 	g_useSaveCache = value;
+ 	return previousValue;
++#endif
+ }
+ 
+ static bool TryGetModifiedMapFile( UINT32 uiType, INT16 sMapX, INT16 sMapY, INT8 bMapZ, ModifiedMapFile** ppMMF )
+@@ -211,6 +276,27 @@
+ 
+ static ModifiedMapFile& GetOrCreateModifiedMapFile(UINT32 uiType, INT16 sMapX, INT16 sMapY, INT8 bMapZ)
+ {
++#ifdef P710_RUST_SAVE
++    ModifiedMapFile* result = nullptr;
++    auto event = [&](UINT8 action, UINT32, bool) -> UINT32 {
++        switch (action) {
++            case CacheFind: return TryGetModifiedMapFile(uiType, sMapX, sMapY, bMapZ, &result);
++            case CacheInsert: {
++                ModifiedMapFile key(uiType, sMapX, sMapY, bMapZ);
++                auto it = g_mapFileSet.insert(g_mapFileSet.end(), std::make_pair(key.key, key));
++                result = &it->second;
++                return 0;
++            }
++            case CacheName:
++                GetMapTempFileName(result->key.uiType, result->szMapName, result->key.sMapX,
++                                   result->key.sMapY, result->key.bMapZ);
++                return 0;
++            default: Assert(false); return 0;
++        }
++    };
++    if (!RunHostedWrite(event, ja2_save_map_cache_get) || !result) std::terminate();
++    return *result;
++#else
+ 	ModifiedMapFile* pResult = NULL;
+ 	if ( TryGetModifiedMapFile(uiType, sMapX, sMapY, bMapZ, &pResult) )
+ 		return *pResult;
+@@ -222,6 +308,7 @@
+ 	GetMapTempFileName( pResult->key.uiType, pResult->szMapName, pResult->key.sMapX, pResult->key.sMapY, pResult->key.bMapZ );
+ 
+ 	return *pResult;
++#endif
+ }
+ 
+ void	ApplyMapChangesToMapTempFile( BOOLEAN fAddToMap )
+@@ -232,6 +319,38 @@
+ 
+ BOOLEAN SaveModifiedMapStructToMapTempFile( MODIFY_MAP *pMap, INT16 sSectorX, INT16 sSectorY, INT8 bSectorZ )
+ {
++#ifdef P710_RUST_SAVE
++    // The local host borrows the record and, only on the cached branch,
++    // one map node. No event in this sequence switches or clears the cache.
++    ModifiedMapFile* cached = nullptr;
++    CHAR8 name[128];
++    HWFILE file = 0;
++    UINT32 written = 0;
++    constexpr UINT32 type = SF_MAP_MODIFICATIONS_TEMP_FILE_EXISTS;
++    auto event = [&](UINT8 action, UINT32, bool) -> UINT32 {
++        switch (action) {
++            case CacheCurrent: return g_useSaveCache;
++            case CacheGet:
++                cached = &GetOrCreateModifiedMapFile(type, sSectorX, sSectorY, bSectorZ);
++                return 0;
++            case CacheOpenCached: return cached->Open();
++            case CacheWriteCached: return cached->Write(pMap, sizeof(*pMap));
++            case CacheName:
++                GetMapTempFileName(type, name, sSectorX, sSectorY, bSectorZ);
++                return 0;
++            case CacheOpenAlways:
++                file = FileOpen(name, FILE_ACCESS_WRITE | FILE_OPEN_ALWAYS, FALSE);
++                return file;
++            case CacheSeek: return FileSeek(file, 0, FILE_SEEK_FROM_END);
++            case CacheWrite: return FileWrite(file, pMap, sizeof(*pMap), &written);
++            case CacheComplete: return written == sizeof(*pMap);
++            case CacheClose: FileClose(file); return 0;
++            case CacheFlag: return SetSectorFlag(sSectorX, sSectorY, bSectorZ, type);
++            default: Assert(false); return 0;
++        }
++    };
++    return RunHostedWrite(event, ja2_save_map_cache_save);
++#else
+ 	if (g_useSaveCache)
+ 	{
+ 		ModifiedMapFile& rMMF = GetOrCreateModifiedMapFile(SF_MAP_MODIFICATIONS_TEMP_FILE_EXISTS, sSectorX, sSectorY, bSectorZ);
+@@ -290,6 +409,7 @@
+ 
+ 		return( TRUE );
+ 	}
++#endif
+ }
+ 
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1446,6 +1446,20 @@
+   add_test(NAME save.mapfiles_dispatch COMMAND p710_native_map_file_save_tests --mapfiles-dispatch)
+ endif()
+ 
++add_executable(p710_native_map_cache_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_map_cache_tests.cpp")
++target_link_libraries(p710_native_map_cache_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++foreach(symbol IN ITEMS
++    _Z18GetMapTempFileNamejPcssa
++    _Z8FileOpenPcjhS_
++    _Z8FileSeekjjh
++    _Z9FileWritejPKvjPj
++    _Z9FileClosej
++    _Z13SetSectorFlagsshj)
++  target_link_options(p710_native_map_cache_tests PRIVATE "LINKER:--wrap=${symbol}")
++endforeach()
++add_test(NAME save.map_cache_matrix COMMAND p710_native_map_cache_tests)
+ add_executable(p710_native_map_revealed_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_map_revealed_tests.cpp")
+ target_link_libraries(p710_native_map_revealed_tests PRIVATE
+diff --git a/tests/native-core/native_map_cache_tests.cpp b/tests/native-core/native_map_cache_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_map_cache_tests.cpp
+@@ -0,0 +1,204 @@
++#include "GameSettings.h"
++#include "Items.h"
++#include "strategicmap.h"
++#include "Tactical Save.h"
++#include "Campaign Types.h"
++#include "SaveLoadMap.h"
++#include "FileMan.h"
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <map>
++#include <string>
++
++BOOLEAN EnableModifiedFileSetCache(BOOLEAN);
++extern BOOLEAN g_useSaveCache;
++
++namespace {
++constexpr UINT32 type = SF_MAP_MODIFICATIONS_TEMP_FILE_EXISTS;
++struct Interrupted {};
++struct Sector { INT16 x, y; INT8 z; };
++constexpr Sector a{9, 1, 0}, b{10, 1, 0}, c{9, 2, 0}, d{9, 1, 1};
++Sector current;
++MODIFY_MAP record{12345, 0x2345, 0x6789, SLM_EXIT_GRIDS, 3, 0x1234};
++static_assert(sizeof(record) == 12);
++std::string trace, bytes;
++std::map<HWFILE, std::string> handles;
++HWFILE serial, last, closed;
++unsigned cases, throws, flags;
++UINT32 count;
++BOOLEAN status, mode;
++bool reject, empty;
++char fault;
++void check(bool ok, int line) {
++    if (!ok) {
++        std::fprintf(stderr, "map cache case %u line %d: %s\n", cases, line, trace.c_str());
++        std::abort();
++    }
++}
++#define REQUIRE(x) check((x), __LINE__)
++std::string name() {
++    return std::to_string(current.x) + ":" + std::to_string(current.y) + ":" + std::to_string(current.z);
++}
++void hit(char op) {
++    REQUIRE(g_useSaveCache == mode);
++    trace += op;
++    if (fault == op) {
++        fault = 0;
++        throw Interrupted{};
++    }
++}
++void toggle(BOOLEAN next, const std::string& expected) {
++    trace.clear();
++    REQUIRE(EnableModifiedFileSetCache(next) == mode);
++    REQUIRE(g_useSaveCache == next && trace == expected);
++    mode = next;
++}
++void reset(BOOLEAN cache) {
++    REQUIRE(handles.empty() && !mode);
++    ++cases;
++    toggle(cache, "");
++    reject = empty = false;
++    fault = 0;
++    status = 1;
++    count = sizeof(record);
++    flags = 0;
++    bytes.clear();
++}
++bool save(Sector s = a) {
++    trace.clear();
++    current = s;
++    return SaveModifiedMapStructToMapTempFile(&record, s.x, s.y, s.z) != FALSE;
++}
++void finish() {
++    REQUIRE(handles.size() <= 1);
++    toggle(0, handles.empty() ? "" : "C");
++    REQUIRE(handles.empty());
++}
++}
++
++extern "C" {
++void __wrap__Z18GetMapTempFileNamejPcssa(UINT32 t, STR out, INT16 x, INT16 y, INT8 z) {
++    REQUIRE(t == type && x == current.x && y == current.y && z == current.z);
++    hit('N');
++    std::strcpy(out, empty ? "" : name().c_str());
++}
++HWFILE __wrap__Z8FileOpenPcjhS_(STR path, UINT32 access, BOOLEAN del, STR profile) {
++    REQUIRE(!del && !profile && path == name());
++    REQUIRE(access == (FILE_ACCESS_WRITE | (mode ? FILE_CREATE_ALWAYS : FILE_OPEN_ALWAYS)));
++    hit(mode ? 'T' : 'O');
++    last = reject ? 0 : ++serial;
++    if (last) handles.emplace(last, name());
++    return last;
++}
++BOOLEAN __wrap__Z8FileSeekjjh(HWFILE h, UINT32 offset, UINT8 origin) {
++    REQUIRE(h == last && !offset && origin == FILE_SEEK_FROM_END);
++    hit('S');
++    return FALSE;
++}
++BOOLEAN __wrap__Z9FileWritejPKvjPj(HWFILE h, const void* p, UINT32 n, UINT32* actual) {
++    REQUIRE(h && handles.at(h) == name() && p == &record && n == sizeof(record) && actual);
++    if (mode) REQUIRE(!*actual);
++    last = h;
++    hit('W');
++    bytes.append(static_cast<const char*>(p), n);
++    *actual = count;
++    return status;
++}
++void __wrap__Z9FileClosej(HWFILE h) {
++    REQUIRE(h && handles.count(h));
++    hit('C');
++    handles.erase(h);
++    closed = h;
++}
++BOOLEAN __wrap__Z13SetSectorFlagsshj(INT16 x, INT16 y, UINT8 z, UINT32 t) {
++    REQUIRE(x == current.x && y == current.y && z == current.z && t == type);
++    REQUIRE(mode ? handles.count(last) : !handles.count(last));
++    hit('F');
++    ++flags;
++    return FALSE;
++}
++}
++
++int main() {
++    reset(2);
++    const std::string first(reinterpret_cast<const char*>(&record), sizeof(record));
++    REQUIRE(save() && trace == "NTSWF" && bytes == first);
++    auto original = last;
++    toggle(2, "");
++    record.usGridNo = 65537;
++    REQUIRE(save() && trace == "WF" && last == original);
++    REQUIRE(bytes == first + std::string(reinterpret_cast<const char*>(&record), sizeof(record)));
++    for (auto s : {b, c, d}) REQUIRE(save(s) && trace == "NTSWF");
++    REQUIRE(save() && trace == "WF" && last == original && flags == 6 && handles.size() == 4);
++    toggle(255, "CCCC");
++    REQUIRE(handles.empty() && save() && trace == "NTSWF" && last != original);
++    toggle(1, "C");
++    REQUIRE(save() && trace == "NTSWF");
++    finish();
++    reset(1);
++    empty = true;
++    REQUIRE(!save() && trace == "N");
++    empty = false;
++    REQUIRE(!save() && trace.empty() && !flags);
++    finish();
++    for (int cache : {0, 1, 2, 255}) {
++        reset(cache);
++        reject = true;
++        REQUIRE(!save() && trace == (cache ? "NTS" : "NO") && !flags && handles.empty());
++        reject = false;
++        REQUIRE(save() && trace == (cache ? "TSWF" : "NOSWCF") && flags == 1);
++        finish();
++        for (int ok : {0, 1, 2, 255}) for (unsigned n : {0u, 11u, 12u, 13u}) {
++            reset(cache);
++            status = ok;
++            count = n;
++            const bool success = n == sizeof(record) && (!cache || ok);
++            REQUIRE(save() == success && flags == unsigned(success));
++            REQUIRE(trace == (cache ? (success ? "NTSWF" : "NTSWC") : (success ? "NOSWCF" : "NOSWC")));
++            REQUIRE(handles.size() == unsigned(cache && success));
++            if (!cache || !success) REQUIRE(closed == last);
++            auto prior = last;
++            status = 1;
++            count = sizeof(record);
++            REQUIRE(save() && flags == unsigned(success) + 1);
++            REQUIRE(trace == (cache ? (success ? "WF" : "TSWF") : "NOSWCF"));
++            REQUIRE((last == prior) == bool(cache && success));
++            finish();
++        }
++    }
++    for (std::string path : {"NOSWCF", "NTSWF", "NTSWC"}) {
++        for (size_t i = 0; i < path.size(); ++i) {
++            const bool cache = path[1] == 'T';
++            reset(cache);
++            if (path.back() == 'C') status = 0;
++            fault = path[i];
++            try { save(); REQUIRE(false); }
++            catch (Interrupted&) {
++                ++throws;
++                REQUIRE(trace == path.substr(0, i + 1) && !fault && !flags);
++            }
++            status = 1;
++            if (!cache) {
++                // No RAII on the uncached path. Forget leaked test handles only.
++                REQUIRE(handles.size() == unsigned(i >= 2 && i <= 4));
++                handles.clear();
++                REQUIRE(save() && trace == "NOSWCF");
++            } else if (!i) {
++                // Insertion preceded the failed name callback; the empty node remains.
++                REQUIRE(!save() && trace.empty());
++                toggle(0, "");
++                toggle(1, "");
++                REQUIRE(save() && trace == "NTSWF");
++            } else {
++                REQUIRE(handles.size() == unsigned(i >= 2));
++                auto prior = last;
++                REQUIRE(save() && trace == (i == 1 ? "TSWF" : "WF"));
++                REQUIRE((last == prior) == (i >= 2));
++            }
++            REQUIRE(flags == 1);
++            finish();
++        }
++    }
++    std::printf("PASS: modified map cache sequences: %u, throws: %u\n", cases, throws);
++}

@@ -1,0 +1,437 @@
+diff --git a/Ja2/SaveBlockRead.h b/Ja2/SaveBlockRead.h
+new file mode 100644
+--- /dev/null
++++ b/Ja2/SaveBlockRead.h
+@@ -0,0 +1,27 @@
++#pragma once
++#include "ja2_save.h"
++#include <exception>
++
++namespace save_block {
++// Rust borrows this stack context only for synchronous dispatch. Only native
++// code touches the cursor, destination objects and any pending exception.
++template<class Action, class Reader, class... Args>
++bool Run(Action& action, Reader read, Args... args)
++{
++    struct Context {
++        Action& action;
++        std::exception_ptr error;
++    } context{action, {}};
++    Ja2ObjectReadHost host{&context, [](void* opaque, uint8_t op, uint32_t size) noexcept -> Ja2ObjectReadReply {
++        auto& self = *static_cast<Context*>(opaque);
++        if (!self.error) {
++            try { return {0, self.action(op, size)}; }
++            catch (...) { self.error = std::current_exception(); }
++        }
++        return {1, 0};
++    }};
++    const auto result = read(host, args...);
++    if (context.error) std::rethrow_exception(context.error);
++    return result == 1;
++}
++}
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -128,6 +128,9 @@
+ #include	 "BobbyR.h"
+ #include	 "IMP Portraits.h"
+ #include "BufferMan.h"
++#ifdef P710_RUST_SAVE
++#include "SaveBlockRead.h"
++#endif
+ #include	 "Loading Screen.h"
+ #include	 "Interface Utils.h"
+ #include "Enemy Soldier Save.h"
+@@ -11287,6 +11290,20 @@
+ 
+ BOOLEAN LoadOppListInfoFromSavedGame(CHAR8** ppBuffer)
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(std::size(Opponents) == 8);
++    auto action = [&](uint8_t index, uint32_t) -> uint32_t {
++        if (index >= std::size(Opponents)) return FALSE;
++        const auto& block = Opponents[index];
++        const auto size = block.Bytes();
++        if (size == save_knowledge::Invalid) {
++            gfBufferLoadFailed = TRUE;
++            return FALSE;
++        }
++        return LoadDataFromBuffer(block.data, *ppBuffer, static_cast<INT32>(size), block.label);
++    };
++    return save_block::Run(action, ja2_save_opponents_read);
++#else
+ 	for (const auto& block : Opponents)
+ 	{
+ 		const auto size = block.Bytes();
+@@ -11299,6 +11316,7 @@
+ 			return FALSE;
+ 	}
+ 	return TRUE;
++#endif
+ }
+ 
+ #ifndef P710_RUST_SAVE
+@@ -11345,6 +11363,22 @@
+ 
+ BOOLEAN LoadWatchedLocsFromSavedGame(CHAR8** ppBuffer)
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(TOTAL_SOLDIERS == 1284 && NUM_WATCHED_LOCS == 3 && sizeof(INT16) == 2);
++    auto action = [&](uint8_t field, uint32_t size) -> uint32_t {
++        auto copy = [&](auto& data, const char* label) {
++            return size <= sizeof(data) && LoadDataFromBuffer(data, *ppBuffer, size, label);
++        };
++        switch (field) {
++        case 0: return copy(gsWatchedLoc, "Watched Loc");
++        case 1: return copy(gbWatchedLocLevel, "Watched Loc Level");
++        case 2: return copy(gubWatchedLocPoints, "Watched Loc Points");
++        case 3: return copy(gfWatchedLocReset, "Watched Loc Reset");
++        default: return FALSE;
++        }
++    };
++    return save_block::Run(action, ja2_save_watched_read);
++#else
+ 	UINT32 uiArraySize = TOTAL_SOLDIERS * NUM_WATCHED_LOCS;
+ 	UINT32 uiLoadSize = uiArraySize * sizeof(INT16);
+ 	if ( !LoadDataFromBuffer(gsWatchedLoc, *ppBuffer, uiLoadSize, "Watched Loc") )
+@@ -11360,6 +11394,7 @@
+ 
+ 
+ 	return(TRUE);
++#endif
+ }
+ 
+ void CreateSavedGameFileNameFromNumber( UINT8 ubSaveGameID, STR pzNewFileName )
+@@ -12676,6 +12711,40 @@
+ 
+ BOOLEAN LoadPreRandomNumbersFromSaveGameFile(CHAR8** ppBuffer)
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(sizeof(UINT32) == 4);
++#ifdef BMP_RANDOM
++    constexpr uint8_t bmp = 1;
++    static_assert(MAX_PREGENERATED_NUMS == 256);
++#else
++    constexpr uint8_t bmp = 0;
++    std::vector<UINT32>::iterator iter;
++#endif
++    auto action = [&](uint8_t op, uint32_t size) -> uint32_t {
++        switch (op) {
++        case 0:
++            if (size != sizeof(UINT32) || !LoadDataFromBuffer(&guiPreRandomIndex, *ppBuffer, size, "PreRandom Index"))
++                return FALSE;
++#ifndef BMP_RANDOM
++            iter = guiPreRandomNums.begin();
++#endif
++            return TRUE;
++#ifdef BMP_RANDOM
++        case 1:
++            return size == sizeof(guiPreRandomNums) && LoadDataFromBuffer(guiPreRandomNums, *ppBuffer, size, "PreRandom Nums");
++#else
++        case 2: return iter != guiPreRandomNums.end();
++        case 3:
++            if (size != sizeof(UINT32) || iter == guiPreRandomNums.end() ||
++                !LoadDataFromBuffer(&*iter, *ppBuffer, size, "PreRandom Num")) return FALSE;
++            ++iter;
++            return TRUE;
++#endif
++        default: return FALSE;
++        }
++    };
++    return save_block::Run(action, ja2_save_prerandom_read, bmp);
++#else
+ 	//Load the Prerandom number index
+ 	if ( !LoadDataFromBuffer(&guiPreRandomIndex, *ppBuffer, sizeof(UINT32), "PreRandom Index") )
+ 		return(FALSE);
+@@ -12692,11 +12761,26 @@
+ 		return(FALSE);
+ #endif
+ 	return(TRUE);
++#endif
+ }
+ 
+ 
+ BOOLEAN LoadMeanwhileDefsFromSaveGame(CHAR8** ppBuffer)
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(NUM_MEANWHILES == 17 && sizeof(MEANWHILE_DEFINITION) == 8);
++    auto action = [&](uint8_t op, uint32_t size) -> uint32_t {
++        switch (op) {
++        case 0: return guiCurrentSaveGameVersion;
++        case 1: return size <= sizeof(gMeanwhileDef) && LoadDataFromBuffer(gMeanwhileDef, *ppBuffer, size, "Meanwhile Defs");
++        case 2:
++            memset(&gMeanwhileDef[NUM_MEANWHILES - 1], 0, sizeof(MEANWHILE_DEFINITION));
++            return TRUE;
++        default: return FALSE;
++        }
++    };
++    return save_block::Run(action, ja2_save_meanwhile_read);
++#else
+ 	if ( guiCurrentSaveGameVersion < 72 )
+ 	{
+ 		//Load the array of meanwhile defs
+@@ -12714,6 +12798,7 @@
+ 	}
+ 
+ 	return(TRUE);
++#endif
+ }
+ 
+ #ifndef P710_RUST_SAVE
+diff --git a/Strategic/Quests.cpp b/Strategic/Quests.cpp
+--- a/Strategic/Quests.cpp
++++ b/Strategic/Quests.cpp
+@@ -33,6 +33,9 @@
+ #include "BobbyRMailOrder.h"
+ #include "connect.h"
+ #include "BufferMan.h"
++#ifdef P710_RUST_SAVE
++#include "SaveBlockRead.h"
++#endif
+ 
+ #ifdef JA2UB
+ #include "email.h"
+@@ -1688,6 +1691,21 @@
+ 
+ BOOLEAN LoadQuestInfoFromSavedGameFile(CHAR8** ppBuffer, UINT8 MaxQuest)
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(sizeof(gubQuest) >= UINT8_MAX);
++    auto action = [&](uint8_t field, uint32_t size) -> uint32_t {
++        if (field == 0)
++            return size == MaxQuest && LoadDataFromBuffer(gubQuest, *ppBuffer, size, "MaxQuest");
++        if (field != 1) return FALSE;
++        const auto facts = save_knowledge::Bytes(save_knowledge::Facts, sizeof(gubFact));
++        if (facts == save_knowledge::Invalid) {
++            gfBufferLoadFailed = TRUE;
++            return FALSE;
++        }
++        return LoadDataFromBuffer(gubFact, *ppBuffer, facts, "QuestInfo NUM_FACTS");
++    };
++    return save_block::Run(action, ja2_save_quests_read, MaxQuest);
++#else
+ 	//Save all the states if the Quests
+ 	if ( !LoadDataFromBuffer(gubQuest, *ppBuffer, MaxQuest, "MaxQuest") )
+ 		return false;
+@@ -1703,6 +1721,7 @@
+ 		return false;
+ 
+ 	return(TRUE);
++#endif
+ }
+ 
+ // Flugente: a huge array that can be used exclusively by modders
+diff --git a/Strategic/Strategic Status.cpp b/Strategic/Strategic Status.cpp
+--- a/Strategic/Strategic Status.cpp
++++ b/Strategic/Strategic Status.cpp
+@@ -16,6 +16,9 @@
+ 
+ #include "GameInitOptionsScreen.h"
+ #include "BufferMan.h"
++#ifdef P710_RUST_SAVE
++#include "SaveBlockRead.h"
++#endif
+ #ifdef P710_RUST_EVENTS
+ #include "ja2_event.h"
+ static_assert(CHAR_TRAIT_AGGRESSIVE == 7 && CHAR_TRAIT_PACIFIST == 10 && CHAR_TRAIT_COWARD == 13);
+@@ -50,6 +53,19 @@
+ 
+ BOOLEAN LoadStrategicStatusFromSaveGame(CHAR8 **ppBuffer)
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(ENEMY_VIPS == 154 && sizeof(STRATEGIC_STATUS) == 16124);
++    auto action = [&](uint8_t op, uint32_t size) -> uint32_t {
++        switch (op) {
++        case 0: return size == sizeof(gStrategicStatus) && LoadDataFromBuffer(&gStrategicStatus, *ppBuffer, size, "STRATEGIC_STATUS");
++        case 1: return guiCurrentSaveGameVersion;
++        case 2: return gStrategicStatus.usVIPsTotal;
++        case 3: InitVIPSectors(); return TRUE;
++        default: return FALSE;
++        }
++    };
++    return save_block::Run(action, ja2_save_strategic_status_read);
++#else
+ 	//Load the Strategic Status structure from the saved game file
+ 	if (!LoadDataFromBuffer(&gStrategicStatus, *ppBuffer, sizeof(STRATEGIC_STATUS), "STRATEGIC_STATUS") )
+ 		return false;
+@@ -63,6 +79,7 @@
+ 	}
+ 
+ 	return(TRUE);
++#endif
+ }
+ 
+ #define DEATH_RATE_SEVERITY 1.0f			// increase to make death rates higher for same # of deaths/time
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -401,6 +401,7 @@
+                           "${P710_ENGINE_ROOT}/Strategic/Scheduling.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Queen Command.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Quests.cpp"
++                          "${P710_ENGINE_ROOT}/Strategic/Strategic Status.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Creature Spreading.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Strategic AI.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Merc Contract.cpp"
+@@ -1768,6 +1769,8 @@
+ add_test(NAME save.input_clock_short COMMAND p710_native_save_input_tests --clock-short)
+ add_test(NAME save.input_clock_entry COMMAND p710_native_save_input_tests --clock-entry)
+ add_test(NAME save.merc_writers COMMAND p710_native_save_input_tests --merc-writers)
++target_link_options(p710_native_save_input_tests PRIVATE "LINKER:--wrap=_Z14InitVIPSectorsv")
++add_test(NAME save.load_blocks COMMAND p710_native_save_input_tests --load-blocks)
+ add_test(NAME save.input_slot COMMAND p710_native_save_input_tests --invalid-slot)
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_save_input_tests p710_rust_save_header)
+diff --git a/tests/native-core/native_save_input_tests.cpp b/tests/native-core/native_save_input_tests.cpp
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -34,6 +34,132 @@
+ #include <cstring>
+ 
+ #include "screenids.h"
++#include "opplist.h"
++#include "random.h"
++#include "Meanwhile.h"
++#include "Strategic Status.h"
++#include "BufferMan.h"
++#include <vector>
++#include <algorithm>
++BOOLEAN LoadOppListInfoFromSavedGame(CHAR8**);
++BOOLEAN LoadWatchedLocsFromSavedGame(CHAR8**);
++BOOLEAN LoadPreRandomNumbersFromSaveGameFile(CHAR8**);
++BOOLEAN LoadMeanwhileDefsFromSaveGame(CHAR8**);
++extern "C" BOOLEAN __real__Z18LoadDataFromBufferPvRPciPKc(void*, char*&, int, const char*);
++extern "C" void __real__Z14InitVIPSectorsv();
++namespace block_test {
++struct Field { void* address; int length, capacity; const char* label; };
++static std::vector<Field> fields;
++static bool active;
++static int step, limit, fault, offset, vips, cases;
++static void require(bool good) {
++    if (!good) {
++        std::fprintf(stderr, "block case=%d step=%d limit=%d fault=%d offset=%d\n",
++                     cases, step, limit, fault, offset);
++        std::abort();
++    }
++}
++static BOOLEAN transfer(void* dst, char*& cursor, int length, const char* label) {
++    require(step < int(fields.size()));
++    auto& field = fields[step++];
++    require(field.address == dst && field.length == length && !std::strcmp(field.label, label));
++    require(cursor == gpLoadBufferStart + offset);
++    if (step == limit && fault == 2) throw step;
++    if (step == limit && fault == 3) return FALSE;
++    const auto rc = __real__Z18LoadDataFromBufferPvRPciPKc(dst, cursor, length, label);
++    if (rc) offset += length;
++    require(bool(rc) == (step != limit || fault != 1));
++    if (dst == &gStrategicStatus && fault == 5) guiCurrentSaveGameVersion = 153;
++    if (dst == gMeanwhileDef && fault == 5) guiCurrentSaveGameVersion = 72;
++    return rc;
++}
++template<class Reader>
++static void matrix(Reader read, UINT32 version = 187, UINT8 total = 1) {
++    int bytes = 0;
++    for (auto f : fields) bytes += f.length;
++    std::vector<char> input(bytes + 3);
++    for (int i = 0; i < bytes; ++i) input[i+3] = char(i*37+21);
++    const bool status = fields[0].address == &gStrategicStatus;
++    if (status) input[3 + offsetof(STRATEGIC_STATUS, usVIPsTotal)] = total;
++    auto run = [&](int stop, int mode, int size) {
++        ++cases;
++        limit = stop; fault = mode; step = vips = 0; offset = 3;
++        guiCurrentSaveGameVersion = version;
++        gpLoadBufferStart = input.data(); giLoadBufferSize = 3 + size;
++        char* cursor = input.data() + 3;
++        gfBufferLoadFailed = mode == 4;
++        for (auto f : fields) std::memset(f.address, 0x55, f.capacity);
++        active = true;
++        try { const auto rc = read(&cursor); require(mode != 2 && bool(rc) == !stop); }
++        catch (int n) { require(mode == 2 && n == stop); }
++        active = false;
++        require(step == (stop ? stop : int(fields.size())));
++        require(cursor == input.data()+offset && gfBufferLoadFailed == (mode == 1 || mode == 4));
++        require(vips == (status && !stop && (version < 154 || !total || mode == 5)));
++        int pos = 3;
++        for (int i = 0; i < int(fields.size()); ++i) {
++            auto f = fields[i];
++            const auto used = !stop || i+1 < stop ? f.length : 0;
++            const auto p = static_cast<unsigned char*>(f.address);
++            require(!std::memcmp(p, input.data()+pos, used));
++            const unsigned char tail = !stop && f.address == gMeanwhileDef && version < 72 ? 0 : 0x55;
++            require(std::all_of(p+used, p+f.capacity, [tail](auto c){ return c == tail; }));
++            pos += used;
++        }
++        require(offset == pos);
++    };
++    int end = 0, index = 0;
++    for (auto f : fields) {
++        end += f.length; ++index;
++        for (int mode : {1,2,3}) {
++            if (mode == 1 && !f.length) continue;
++            run(index, mode, mode == 1 ? end-1 : bytes);
++            run(0, 0, bytes);
++        }
++    }
++    run(0, 4, bytes);
++    run(0, 5, bytes);
++    gpLoadBufferStart = nullptr;
++}
++static int test() {
++    for (UINT8 n : {0,1,29,30,254,255}) {
++        fields = {{gubQuest,n,sizeof gubQuest,"MaxQuest"},
++                  {gubFact,500,sizeof gubFact,"QuestInfo NUM_FACTS"}};
++        matrix([n](char** p){return LoadQuestInfoFromSavedGameFile(p,n);});
++    }
++    constexpr int publicBytes = MAXTEAMS * TOTAL_SOLDIERS, privateBytes = TOTAL_SOLDIERS * TOTAL_SOLDIERS;
++    fields = {{gbPublicOpplist,publicBytes,sizeof gbPublicOpplist,"Public Opplist"},
++              {gbSeenOpponents,privateBytes,sizeof gbSeenOpponents,"Seen Opponents"},
++              {gsLastKnownOppLoc,privateBytes,sizeof gsLastKnownOppLoc,"Last Known Opp Locations"},
++              {gbLastKnownOppLevel,privateBytes,sizeof gbLastKnownOppLevel,"Last Known Opp Level"},
++              {gsPublicLastKnownOppLoc,publicBytes,sizeof gsPublicLastKnownOppLoc,"Public Last Known Opp Locations"},
++              {gbPublicLastKnownOppLevel,publicBytes,sizeof gbPublicLastKnownOppLevel,"Public Last Known Opp Level"},
++              {gubPublicNoiseVolume,MAXTEAMS,sizeof gubPublicNoiseVolume,"Public Noise Volume"},
++              {gsPublicNoiseGridNo,MAXTEAMS,sizeof gsPublicNoiseGridNo,"Public Noise GridNo"}};
++    matrix(LoadOppListInfoFromSavedGame);
++    fields = {{gsWatchedLoc,7704,sizeof gsWatchedLoc,"Watched Loc"},
++              {gbWatchedLocLevel,3852,sizeof gbWatchedLocLevel,"Watched Loc Level"},
++              {gubWatchedLocPoints,3852,sizeof gubWatchedLocPoints,"Watched Loc Points"},
++              {gfWatchedLocReset,3852,sizeof gfWatchedLocReset,"Watched Loc Reset"}};
++    matrix(LoadWatchedLocsFromSavedGame);
++    fields = {{&guiPreRandomIndex,4,4,"PreRandom Index"},{guiPreRandomNums,1024,1024,"PreRandom Nums"}};
++    matrix(LoadPreRandomNumbersFromSaveGameFile);
++    for (UINT32 version : {0u,71u,72u,153u,154u,UINT32_MAX}) {
++        fields = {{gMeanwhileDef,version < 72 ? 128 : 136,sizeof gMeanwhileDef,"Meanwhile Defs"}};
++        matrix(LoadMeanwhileDefsFromSaveGame,version);
++        fields = {{&gStrategicStatus,16124,sizeof gStrategicStatus,"STRATEGIC_STATUS"}};
++        for (UINT8 total : {0,1,255}) matrix(LoadStrategicStatusFromSaveGame,version,total);
++    }
++    require(cases == 364);
++    std::puts("PASS: 364 block reads, partial transfers, throws and followups");
++    return 0;
++}
++}
++extern "C" void __wrap__Z14InitVIPSectorsv() {
++    if (block_test::active) ++block_test::vips;
++    else __real__Z14InitVIPSectorsv();
++}
++
+ #include "Soldier Profile.h"
+ #include "Keys.h"
+ BOOLEAN SaveMercProfiles(HWFILE);
+@@ -2651,6 +2777,7 @@
+ 
+ extern "C" BOOLEAN __wrap__Z18LoadDataFromBufferPvRPciPKc(
+     void* destination, char*& cursor, int length, const char* label) {
++    if (block_test::active) return block_test::transfer(destination,cursor,length,label);
+     if (!p.active)
+         return __real__Z18LoadDataFromBufferPvRPciPKc(destination, cursor, length, label);
+     if (scenario == Scenario::TacticalEntry &&
+@@ -4286,6 +4413,7 @@
+ void chainCallerStart(unsigned fault, bool current);
+ unsigned chainCallerCount();
+ int main(int argc, char** argv) {
++    if (argc == 2 && !std::strcmp(argv[1], "--load-blocks")) return block_test::test();
+     if (argc == 2 && !std::strcmp(argv[1], "--merc-writers")) return merc_test::matrix();
+     if (argc == 2 && !std::strcmp(argv[1], "--save-pause")) return saveEntryMatrix(false, false, false, false, true, true);
+ #ifdef P710_RUST_SAVE

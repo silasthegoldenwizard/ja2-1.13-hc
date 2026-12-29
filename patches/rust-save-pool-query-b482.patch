@@ -1,0 +1,368 @@
+diff --git a/Tactical/Handle Items.cpp b/Tactical/Handle Items.cpp
+--- a/Tactical/Handle Items.cpp
++++ b/Tactical/Handle Items.cpp
+@@ -3359,8 +3359,81 @@
+ }
+ 
+ 
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++#include "ObjectWriteHost.h"
++namespace {
++enum PoolQueryAction : UINT8 {
++    PQLevel = 0,
++    PQGround = 1,
++    PQRoof = 2,
++    PQClear = 3,
++    PQNode = 4,
++    PQFlags = 5,
++    PQPublish = 6,
++    PQNextNode = 7,
++    PQLookup = 8,
++    PQCurrent = 9,
++    PQNext = 10,
++    PQIndex = 11,
++    PQWanted = 12,
++    PQClass = 13,
++    PQVisibility = 14,
++    PQHeight = 15,
++    PQStructure = 16,
++    PQNestedHeight = 17,
++    PQSelect = 18,
++    PQOutput = 19,
++};
++static_assert(HIDDEN_ITEM == -4 && LEVELNODE_ITEM == 0x00200000);
++
++// Each nested lookup owns its cursor. Only scalar observations cross the ABI.
++struct PoolQueryHost {
++    INT32 grid = 0;
++    UINT8 level = 0;
++    ITEM_POOL* pool = nullptr;
++    ITEM_POOL** out = nullptr;
++    UINT32 wanted = 0;
++    STRUCTURE* structure = nullptr;
++    LEVELNODE* node = nullptr;
++    ITEM_POOL* selected = nullptr;
++    UINT32 result = 0;
++
++    UINT32 operator()(UINT8 action, UINT32 value, bool) {
++        switch (action) {
++            case PQLevel: return level;
++            case PQGround: node = gpWorldLevelData[grid].pStructHead; break;
++            case PQRoof: node = gpWorldLevelData[grid].pOnRoofHead; break;
++            case PQClear: *out = nullptr; break;
++            case PQNode: return node != nullptr;
++            case PQFlags: return node->uiFlags;
++            case PQPublish: *out = node->pItemPool; return *out != nullptr;
++            case PQNextNode: node = node->pNext; break;
++            case PQLookup: return GetItemPool(grid, &pool, level);
++            case PQCurrent: return pool != nullptr;
++            case PQNext: pool = pool->pNext; break;
++            case PQIndex: return static_cast<UINT32>(pool->iItemIndex);
++            case PQWanted: return wanted;
++            case PQClass: return Item[gWorldItems[pool->iItemIndex].object.usItem].usItemClass;
++            case PQVisibility: return static_cast<UINT32>(gWorldItems[pool->iItemIndex].bVisible);
++            case PQHeight: return static_cast<UINT32>(pool->bRenderZHeightAboveLevel);
++            case PQStructure: return structure != nullptr;
++            case PQNestedHeight: return GetLargestZLevelOfItemPool(pool);
++            case PQSelect: selected = pool; break;
++            case PQOutput: result = value; break;
++        }
++        return 0;
++    }
++};
++}
++#endif
++
+ INT32 GetItemOfClassTypeInPool( INT32 sGridNo, UINT32 uiItemClass, UINT8 ubLevel )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    PoolQueryHost host{sGridNo, ubLevel, nullptr, nullptr, uiItemClass};
++    RunHostedWrite(host, ja2_save_pool_query_class);
++    return static_cast<INT32>(host.result);
++#else
+ 	ITEM_POOL		*pItemPool;
+ 	ITEM_POOL		*pItemPoolTemp;
+ 
+@@ -3381,10 +3454,16 @@
+ 	}
+ 
+ 	return( -1 );
++#endif
+ }
+ 
+ ITEM_POOL * GetItemPoolForIndex( INT32 sGridNo, INT32 iItemIndex, UINT8 ubLevel )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    PoolQueryHost host{sGridNo, ubLevel, nullptr, nullptr, static_cast<UINT32>(iItemIndex)};
++    RunHostedWrite(host, ja2_save_pool_query_index);
++    return host.selected;
++#else
+ 	ITEM_POOL		*pItemPool;
+ 	ITEM_POOL		*pItemPoolTemp;
+ 
+@@ -3405,12 +3484,18 @@
+ 	}
+ 
+ 	return( NULL );
++#endif
+ }
+ 
+ 
+ 
+ BOOLEAN DoesItemPoolContainAnyHiddenItems( ITEM_POOL *pItemPool )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    PoolQueryHost host{0, 0, pItemPool};
++    RunHostedWrite(host, ja2_save_pool_query_any);
++    return host.result;
++#else
+ 	// LOOP THROUGH LIST TO FIND NODE WE WANT
+ 	while( pItemPool != NULL )
+ 	{
+@@ -3423,10 +3508,16 @@
+ 	}
+ 
+ 	return( FALSE );
++#endif
+ }
+ 
+ BOOLEAN DoesItemPoolContainAllHiddenItems( ITEM_POOL *pItemPool )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    PoolQueryHost host{0, 0, pItemPool};
++    RunHostedWrite(host, ja2_save_pool_query_all);
++    return host.result;
++#else
+ 	// LOOP THROUGH LIST TO FIND NODE WE WANT
+ 	while( pItemPool != NULL )
+ 	{
+@@ -3439,6 +3530,7 @@
+ 	}
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ 
+@@ -3479,6 +3571,11 @@
+ // That doesn't make any sense, so I'm replacing all calls of this
+ INT8 GetZLevelOfItemPoolGivenStructure( INT32 sGridNo, UINT8 ubLevel, STRUCTURE *pStructure )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    PoolQueryHost host{sGridNo, ubLevel, nullptr, nullptr, 0, pStructure};
++    RunHostedWrite(host, ja2_save_pool_query_structure);
++    return host.result;
++#else
+ 	ITEM_POOL *pItemPool;
+ 
+ 	if ( pStructure == NULL )
+@@ -3492,10 +3589,16 @@
+ 		return( GetLargestZLevelOfItemPool( pItemPool ) );
+ 	}
+ 	return( 0 );
++#endif
+ }
+ 
+ INT8 GetLargestZLevelOfItemPool( ITEM_POOL *pItemPool )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    PoolQueryHost host{0, 0, pItemPool};
++    RunHostedWrite(host, ja2_save_pool_query_height);
++    return host.result;
++#else
+ 	// OK, loop through pools and get any height != 0........
+ 	while( pItemPool != NULL )
+ 	{
+@@ -3508,6 +3611,7 @@
+ 	}
+ 
+ 	return( 0 );
++#endif
+ }
+ 
+ void RemoveItemPool( INT32 sGridNo, UINT8 ubLevel )
+@@ -3969,6 +4073,11 @@
+ 
+ BOOLEAN	GetItemPool( INT32 usMapPos, ITEM_POOL **ppItemPool, UINT8 ubLevel )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    PoolQueryHost host{usMapPos, ubLevel, nullptr, ppItemPool};
++    RunHostedWrite(host, ja2_save_pool_query_lookup);
++    return host.result;
++#else
+ 	LEVELNODE *pObject;
+ 
+ 	if ( ubLevel == 0 )
+@@ -4000,10 +4109,16 @@
+ 	}
+ 
+ 	return( FALSE );
++#endif
+ }
+ 
+ BOOLEAN	GetItemPoolFromGround( INT32 sMapPos, ITEM_POOL **ppItemPool )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    PoolQueryHost host{sMapPos, 0, nullptr, ppItemPool};
++    RunHostedWrite(host, ja2_save_pool_query_ground);
++    return host.result;
++#else
+ 	//if we know the level, we can avoid an if, and this function is called alot
+ 	LEVELNODE *pObject = gpWorldLevelData[ sMapPos ].pStructHead;
+ 	//ADB: let's not make 51200 calls to FileWrite ok?
+@@ -4033,10 +4148,16 @@
+ 	}
+ 
+ 	return( FALSE );
++#endif
+ }
+ 
+ BOOLEAN	GetItemPoolFromRoof( INT32 sMapPos, ITEM_POOL **ppItemPool )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    PoolQueryHost host{sMapPos, 1, nullptr, ppItemPool};
++    RunHostedWrite(host, ja2_save_pool_query_roof);
++    return host.result;
++#else
+ 	// Flugente: apparently the ...Ground version is called a lot, otherwise it would be smarter to just add an extra argument for level
+ 	LEVELNODE *pObject = gpWorldLevelData[sMapPos].pOnRoofHead;
+ 
+@@ -4060,6 +4181,7 @@
+ 	}
+ 
+ 	return( FALSE );
++#endif
+ }
+ 
+ void NotifySoldiersToLookforItems( )
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -443,6 +443,7 @@
+                       "${P710_ENGINE_ROOT}/Tactical/Arms Dealer Init.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Interface Items.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/World Items.cpp"
++                      "${P710_ENGINE_ROOT}/Tactical/Handle Items.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Tactical Save.cpp" APPEND PROPERTY COMPILE_DEFINITIONS
+     "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,p710_engine_Tactical>:P710_RUST_SAVE>")
+   set_property(SOURCE "${P710_ENGINE_ROOT}/Tactical/Squads.cpp" "${P710_ENGINE_ROOT}/Tactical/Vehicles.cpp"
+@@ -456,6 +457,7 @@
+                       "${P710_ENGINE_ROOT}/Tactical/Arms Dealer Init.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Interface Items.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/World Items.cpp"
++                      "${P710_ENGINE_ROOT}/Tactical/Handle Items.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Tactical Save.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_save_include}")
+   add_dependencies(p710_engine_Tactical p710_rust_save_header)
+ endif()
+@@ -1591,6 +1593,12 @@
+   target_link_options(p710_native_map_revealed_tests PRIVATE "LINKER:--wrap=${symbol}")
+ endforeach()
+ add_test(NAME save.map_revealed_matrix COMMAND p710_native_map_revealed_tests)
++add_executable(p710_native_pool_query_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_pool_query_tests.cpp")
++target_link_libraries(p710_native_pool_query_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++add_test(NAME save.pool_query_matrix COMMAND p710_native_pool_query_tests)
++
+ add_executable(p710_native_world_map_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_world_map_tests.cpp")
+ target_link_libraries(p710_native_world_map_tests PRIVATE
+diff --git a/tests/native-core/native_pool_query_tests.cpp b/tests/native-core/native_pool_query_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_pool_query_tests.cpp
+@@ -0,0 +1,94 @@
++#include "GameSettings.h"
++#include "Items.h"
++#include "Overhead.h"
++#include "World Items.h"
++#include "Handle Items.h"
++#include "worlddef.h"
++#include <cstdio>
++#include <cstdlib>
++
++ITEM_POOL* GetItemPoolForIndex(INT32, INT32, UINT8);
++#define CHECK(x) do { if (!(x)) { std::fprintf(stderr,"pool query line %d\n",__LINE__); std::abort(); } } while (0)
++
++int main() {
++    MAP_ELEMENT tile{};
++    gpWorldLevelData = &tile;
++    LEVELNODE nodes[4]{};
++    ITEM_POOL p[4]{};
++    STRUCTURE structure{};
++    gWorldItems.resize(3);
++    guiNumWorldItems = 3;
++    for (int i = 0; i < 3; ++i) {
++        gWorldItems[i].object.usItem = 10+i;
++        gWorldItems[i].bVisible = HIDDEN_ITEM;
++        p[i].pNext = &p[i+1];
++    }
++    p[0].iItemIndex = 2;
++    p[1].iItemIndex = 0;
++    p[2].iItemIndex = 2;
++    p[3].iItemIndex = 1;
++    Item[12].usItemClass = 0x80000002u;
++    Item[10].usItemClass = 4;
++    Item[11].usItemClass = 1;
++    tile.pStructHead = nodes;
++    tile.pOnRoofHead = nodes+3;
++    nodes[0].pNext = nodes+1;
++    nodes[0].pItemPool = p+2;
++    nodes[1].pNext = nodes+2;
++    nodes[1].uiFlags = LEVELNODE_ITEM | 4;
++    nodes[2].uiFlags = nodes[3].uiFlags = LEVELNODE_ITEM;
++    nodes[2].pItemPool = p+2;
++    nodes[3].pItemPool = p+3;
++    ITEM_POOL* out = p;
++    CHECK(!GetItemPool(0,&out,0) && !out);
++    out = p;
++    CHECK(!GetItemPoolFromGround(0,&out) && !out);
++    CHECK(!GetItemPoolForIndex(0,2,0) && GetItemOfClassTypeInPool(0,~0u,0)==-1);
++    CHECK(!GetZLevelOfItemPoolGivenStructure(0,0,&structure));
++    nodes[3].pItemPool = nullptr;
++    out = p;
++    CHECK(!GetItemPoolFromRoof(0,&out) && !out);
++    tile.pOnRoofHead = nullptr;
++    out = p;
++    CHECK(!GetItemPool(0,&out,255) && !out);
++    tile.pOnRoofHead = nodes+3;
++    nodes[3].pItemPool = p+3;
++    nodes[1].pItemPool = p;
++    CHECK(GetItemPoolFromGround(0,&out) && out==p);
++    CHECK(GetItemPoolFromRoof(0,&out) && out==p+3);
++    CHECK(!DoesItemPoolContainAnyHiddenItems(nullptr));
++    CHECK(DoesItemPoolContainAllHiddenItems(nullptr));
++    CHECK(!GetLargestZLevelOfItemPool(nullptr));
++    CHECK(!GetZLevelOfItemPoolGivenStructure(0,0,nullptr));
++    CHECK(GetItemPoolForIndex(0,2,0)==p);
++    CHECK(GetItemPoolForIndex(0,0,0)==p+1);
++    CHECK(!GetItemPoolForIndex(0,-1,0));
++    CHECK(GetItemOfClassTypeInPool(0,0x80000000u,0)==2);
++    CHECK(GetItemOfClassTypeInPool(0,0,0)==-1);
++    CHECK(GetItemOfClassTypeInPool(0,5,0)==0);
++    CHECK(GetItemOfClassTypeInPool(0,7,0)==2);
++    CHECK(GetItemOfClassTypeInPool(0,1,0)==1);
++    unsigned cases = 0;
++    for (int i=0; i<256; ++i) {
++        const auto level = static_cast<UINT8>(i);
++        CHECK(GetItemPool(0,&out,level) && out==(i?p+3:p));
++        CHECK(GetItemPoolForIndex(0,2,level)==(i?nullptr:p));
++        CHECK(GetItemOfClassTypeInPool(0,~0u,level)==(i?1:2));
++        p[0].bRenderZHeightAboveLevel = static_cast<INT8>(i-128);
++        p[1].bRenderZHeightAboveLevel = 3;
++        p[2].bRenderZHeightAboveLevel = 117;
++        p[3].bRenderZHeightAboveLevel = -1;
++        CHECK(GetLargestZLevelOfItemPool(p)==(i>128?i-128:3));
++        CHECK(GetZLevelOfItemPoolGivenStructure(0,level,&structure)==(i?0:3));
++        for (int mask=0; mask<8; ++mask) {
++            for (int j=0; j<3; ++j)
++                gWorldItems[j].bVisible = (mask & (1<<j)) ? HIDDEN_ITEM : static_cast<INT8>(i-128);
++            CHECK(DoesItemPoolContainAnyHiddenItems(p)==(mask!=0 || i==124));
++            CHECK(DoesItemPoolContainAllHiddenItems(p)==(mask==7 || i==124));
++            ++cases;
++        }
++    }
++    CHECK(cases==2048 && p[0].pNext==p+1 && nodes[1].pItemPool==p);
++    gpWorldLevelData = nullptr;
++    std::printf("PASS: pool query sequences: %u\n",cases);
++}

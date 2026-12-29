@@ -1,0 +1,373 @@
+diff --git a/TileEngine/SaveLoadMap.cpp b/TileEngine/SaveLoadMap.cpp
+--- a/TileEngine/SaveLoadMap.cpp
++++ b/TileEngine/SaveLoadMap.cpp
+@@ -1715,8 +1715,84 @@
+ #endif
+ }
+ 
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++namespace {
++enum RewriteEvent : UINT8 {
++    RewriteName, RewriteExists, RewriteOpenRead, RewriteSize, RewriteAllocate, RewriteRead,
++    RewriteClose, RewriteDelete, RewriteFree, RewriteTile, RewriteSubIndex, RewriteTarget,
++    RewriteGrid, RewriteImage, RewriteSub, RewriteAppend, RewriteKind, RewriteSetOpen,
++    RewriteOpenWrite, RewriteWrite
++};
++static_assert(sizeof(MODIFY_MAP) == 12 && SLM_OPENABLE_STRUCT == 20);
++
++BOOLEAN RunMapRewrite(UINT32 (*run)(Ja2ObjectWriteHost), INT32 grid, UINT16 index,
++                      INT16 x, INT16 y, INT8 z, BOOLEAN opened)
++{
++    CHAR8 name[128];
++    HWFILE file = 0;
++    MODIFY_MAP* records = nullptr;
++    // Rust requests fields only after a full read, using indices below size / 12.
++    // No implicit cleanup: the original callers have different release paths.
++    auto event = [&](UINT8 action, UINT32 value, bool) -> UINT32 {
++        switch (action) {
++            case RewriteName:
++                GetMapTempFileName(SF_MAP_MODIFICATIONS_TEMP_FILE_EXISTS, name, x, y, z);
++                return 0;
++            case RewriteExists: return FileExists(name);
++            case RewriteOpenRead:
++                file = FileOpen(name, FILE_ACCESS_READ | FILE_OPEN_EXISTING, FALSE);
++                return file;
++            case RewriteSize: return FileGetSize(file);
++            case RewriteAllocate:
++                records = static_cast<MODIFY_MAP*>(MemAlloc(value));
++                if (!records) Assert(0);
++                return records != nullptr;
++            case RewriteRead: {
++                UINT32 count = 0;
++                FileRead(file, records, value, &count);
++                return count;
++            }
++            case RewriteClose: FileClose(file); return 0;
++            case RewriteDelete: FileDelete(name); return 0;
++            case RewriteFree: MemFree(records); return 0;
++            case RewriteTile: {
++                UINT32 image = 0xffffffffu;
++                GetTileType(index, &image);
++                return image;
++            }
++            case RewriteSubIndex: {
++                UINT16 sub = 0xffff;
++                GetSubIndexFromTileIndex(index, &sub);
++                return sub;
++            }
++            case RewriteTarget: return static_cast<UINT32>(grid);
++            case RewriteGrid: return static_cast<UINT32>(records[value].usGridNo);
++            case RewriteImage: return records[value].usImageType;
++            case RewriteSub: return records[value].usSubImageIndex;
++            case RewriteAppend: return SaveModifiedMapStructToMapTempFile(&records[value], x, y, z);
++            case RewriteKind: return records[value].ubType;
++            case RewriteSetOpen: records[value].usImageType = opened; return 0;
++            case RewriteOpenWrite:
++                file = FileOpen(name, FILE_ACCESS_WRITE | FILE_OPEN_ALWAYS, FALSE);
++                return file;
++            case RewriteWrite: {
++                UINT32 count = 0;
++                FileWrite(file, records, value, &count);
++                return count;
++            }
++            default: Assert(false); return 0;
++        }
++    };
++    return RunHostedWrite(event, run);
++}
++}
++#endif
+ BOOLEAN RemoveGraphicFromTempFile( INT32 uiMapIndex, UINT16 usIndex, INT16 sSectorX, INT16 sSectorY, UINT8 ubSectorZ )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++    return RunMapRewrite(ja2_save_map_rewrite_graphic, uiMapIndex, usIndex, sSectorX, sSectorY,
++                         static_cast<INT8>(ubSectorZ), 0);
++#else
+ 	CHAR8		zMapName[ 128 ];
+ 	HWFILE	hFile;
+ 	UINT32	uiNumBytesRead;
+@@ -1804,6 +1880,7 @@
+ 	}
+ 
+ 	return( fRetVal );
++#endif
+ }
+ 
+ 
+@@ -1961,6 +2038,10 @@
+ 
+ BOOLEAN ChangeStatusOfOpenableStructInUnloadedSector( UINT16 usSectorX, UINT16 usSectorY, INT8 bSectorZ, INT32 usGridNo, BOOLEAN fChangeToOpen )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++    return RunMapRewrite(ja2_save_map_rewrite_openable, usGridNo, 0, static_cast<INT16>(usSectorX),
++                         static_cast<INT16>(usSectorY), bSectorZ, fChangeToOpen);
++#else
+ //	STRUCTURE * pStructure;
+ //	MODIFY_MAP Map;
+ 	CHAR8		zMapName[ 128 ];
+@@ -2069,6 +2150,7 @@
+ 	MemFree( pTempArrayOfMaps);
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ #ifdef JA2UB
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1446,6 +1446,29 @@
+   add_test(NAME save.mapfiles_dispatch COMMAND p710_native_map_file_save_tests --mapfiles-dispatch)
+ endif()
+ 
++add_executable(p710_native_map_rewrite_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_map_rewrite_tests.cpp")
++target_link_libraries(p710_native_map_rewrite_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++foreach(symbol IN ITEMS
++    malloc
++    free
++    _Z12_FailMessagePKcjS0_S0_
++    _Z18GetMapTempFileNamejPcssa
++    _Z10FileExistsPKc
++    _Z8FileOpenPcjhS_
++    _Z11FileGetSizej
++    _Z8FileReadjPvjPj
++    _Z9FileClosej
++    _Z10FileDeletePKc
++    _Z11GetTileTypetPj
++    _Z24GetSubIndexFromTileIndextPt
++    _Z8FileSeekjjh
++    _Z9FileWritejPKvjPj
++    _Z13SetSectorFlagsshj)
++  target_link_options(p710_native_map_rewrite_tests PRIVATE "LINKER:--wrap=${symbol}")
++endforeach()
++add_test(NAME save.map_rewrite_matrix COMMAND p710_native_map_rewrite_tests)
+ add_executable(p710_native_map_record_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_map_record_tests.cpp")
+ target_link_libraries(p710_native_map_record_tests PRIVATE
+diff --git a/tests/native-core/native_map_rewrite_tests.cpp b/tests/native-core/native_map_rewrite_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_map_rewrite_tests.cpp
+@@ -0,0 +1,220 @@
++#include "GameSettings.h"
++#include "Items.h"
++#include "strategicmap.h"
++#include "Tactical Save.h"
++#include "Campaign Types.h"
++#include "SaveLoadMap.h"
++#include "FileMan.h"
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <exception>
++#include <string>
++
++namespace {
++static_assert(sizeof(MODIFY_MAP)==12);
++constexpr UINT32 flag=SF_MAP_MODIFICATIONS_TEMP_FILE_EXISTS;
++constexpr INT32 target=INT32_MIN;
++constexpr UINT16 indexValue=65535;
++constexpr UINT16 image=0xfedc,sub=0x8123;
++constexpr UINT32 total=6*12+11;
++unsigned cases,throws,writes,opens,stop;
++UINT32 sizeBytes,tile;
++BOOLEAN requested;
++bool statusPath,expectAllocation,live,reading,writing;
++void* allocation;
++char failure;
++std::string trace;
++unsigned char source[total],expected[total];
++struct Fault {};
++const auto fault=std::make_exception_ptr(Fault{});
++void require(bool ok,int line) {
++    if(!ok) {
++        std::fprintf(stderr,"map rewrite case %u line %d path %d failure %d: %s\n",
++                     cases,line,statusPath,int(failure),trace.c_str());
++        std::abort();
++    }
++}
++#define REQUIRE(x) require((x),__LINE__)
++void hit(char c) {
++    trace+=c;
++    if(stop==trace.size()) std::rethrow_exception(fault);
++}
++void sector(UINT32 type,INT16 x,INT16 y,INT8 z) {
++    REQUIRE(type==flag && x==-32768 && y==-1 && z==-128);
++}
++void reset(bool status,char error=0,UINT32 bytes=total,BOOLEAN raw=255) {
++    ++cases;statusPath=status;failure=error;sizeBytes=bytes;requested=raw;
++    stop=writes=opens=0;expectAllocation=live=reading=writing=false;allocation=nullptr;
++    trace.clear();tile=error=='H'?65536u+image:image;
++    std::memset(source,0x93,sizeof source);
++    for(unsigned i=0;i<6;++i) {
++        MODIFY_MAP m{};
++        m.usGridNo=i==1?INT32_MAX:target;
++        m.usImageType=i==3?0x1234:image;
++        m.usSubImageIndex=i==4?0:sub;
++        m.ubType=i==0?255:SLM_OPENABLE_STRUCT;
++        m.ubExtra=UINT8(200+i);m.usHiExitGridNo=UINT16(0xab00+i);
++        std::memcpy(source+12*i,&m,12);
++    }
++    std::memcpy(expected,source,sizeof source);
++    if(status && bytes>=36 && error!='X') {
++        expected[28]=raw;expected[29]=0;
++    }
++}
++BOOLEAN invoke() {
++    if(statusPath)
++        return ChangeStatusOfOpenableStructInUnloadedSector(32768,65535,-128,
++                                                           failure=='X'?-1:target,requested);
++    return RemoveGraphicFromTempFile(target,indexValue,-32768,-1,128);
++}
++}
++
++extern "C" {
++void* __real_malloc(size_t);
++void __real_free(void*);
++void* __wrap_malloc(size_t bytes) {
++    if(!expectAllocation) return __real_malloc(bytes);
++    expectAllocation=false;
++    REQUIRE(bytes==sizeBytes && reading);
++    trace+='A';
++    if(failure=='A') return nullptr;
++    allocation=__real_malloc(bytes?bytes:1);
++    REQUIRE(allocation);live=true;
++    return allocation;
++}
++void __wrap_free(void* p) {
++    if(!p || p!=allocation) {__real_free(p);return;}
++    REQUIRE(live);trace+='F';live=false;
++    // Keep storage until the caller has checked ownership and the final bytes.
++}
++[[noreturn]] void __wrap__Z12_FailMessagePKcjS0_S0_(const char* msg,unsigned,const char*,const char*) {
++    REQUIRE(failure=='A' && !std::strcmp(msg,"0"));
++    trace+='!';std::rethrow_exception(fault);
++}
++void __wrap__Z18GetMapTempFileNamejPcssa(UINT32 type,STR name,INT16 x,INT16 y,INT8 z) {
++    sector(type,x,y,z);hit('N');std::strcpy(name,"map");
++}
++BOOLEAN __wrap__Z10FileExistsPKc(const char* name) {
++    REQUIRE(!std::strcmp(name,"map"));hit('E');return failure=='E'?0:2;
++}
++HWFILE __wrap__Z8FileOpenPcjhS_(STR name,UINT32 mode,BOOLEAN del,STR profile) {
++    REQUIRE(!std::strcmp(name,"map") && !del && !profile && !reading && !writing);
++    if(mode==(FILE_ACCESS_READ|FILE_OPEN_EXISTING)) {
++        hit('R');reading=failure!='R';return reading?71:0;
++    }
++    REQUIRE(mode==(FILE_ACCESS_WRITE|FILE_OPEN_ALWAYS) && live);
++    hit('O');++opens;writing=!(failure=='O' && opens==1);return writing?72:0;
++}
++UINT32 __wrap__Z11FileGetSizej(HWFILE h) {
++    REQUIRE(h==71 && reading);hit('S');expectAllocation=true;return sizeBytes;
++}
++BOOLEAN __wrap__Z8FileReadjPvjPj(HWFILE h,void* p,UINT32 bytes,UINT32* out) {
++    REQUIRE(h==71 && reading && live && p==allocation && bytes==sizeBytes && out);
++    hit('I');*out=failure=='I'?bytes-1:bytes;
++    std::memcpy(p,source,*out);
++    return failure=='I'?TRUE:FALSE;
++}
++void __wrap__Z9FileClosej(HWFILE h) {
++    if(h==71) {REQUIRE(reading);hit('C');reading=false;}
++    else {REQUIRE(h==72 && writing);hit('c');writing=false;}
++}
++BOOLEAN __wrap__Z10FileDeletePKc(const char* name) {
++    REQUIRE(!std::strcmp(name,"map") && !reading && live);hit('D');return failure=='D'?0:255;
++}
++BOOLEAN __wrap__Z11GetTileTypetPj(UINT16 idx,UINT32* out) {
++    REQUIRE(!statusPath && idx==indexValue && out);hit('T');*out=tile;return FALSE;
++}
++BOOLEAN __wrap__Z24GetSubIndexFromTileIndextPt(UINT16 idx,UINT16* out) {
++    REQUIRE(!statusPath && idx==indexValue && out);hit('U');*out=sub;return FALSE;
++}
++BOOLEAN __wrap__Z8FileSeekjjh(HWFILE h,UINT32 distance,UINT8 origin) {
++    REQUIRE(!statusPath && writing && h==72 && !distance && origin==FILE_SEEK_FROM_END);
++    hit('K');return FALSE;
++}
++BOOLEAN __wrap__Z9FileWritejPKvjPj(HWFILE h,const void* p,UINT32 bytes,UINT32* out) {
++    REQUIRE(h==72 && writing && live && out);
++    if(statusPath) {
++        REQUIRE(p==allocation && bytes==sizeBytes && !std::memcmp(p,expected,bytes));
++    } else {
++        const unsigned kept[]={1,3,4};
++        REQUIRE(opens && (failure=='H'?opens<=6:opens<=3));
++        const unsigned offset=12*(failure=='H'?opens-1:kept[opens-1]);
++        REQUIRE(bytes==12 && offset+bytes<=sizeBytes && p==static_cast<char*>(allocation)+offset);
++        REQUIRE(!std::memcmp(p,source+offset,12));
++    }
++    hit('W');++writes;*out=failure=='W' && writes==1?bytes-1:bytes;
++    return *out==bytes?FALSE:TRUE;
++}
++BOOLEAN __wrap__Z13SetSectorFlagsshj(INT16 x,INT16 y,UINT8 z,UINT32 type) {
++    sector(type,x,y,static_cast<INT8>(z));hit('L');return FALSE;
++}
++}
++
++namespace {
++const std::string prefix="NERSAICD",append="NOKWcL";
++std::string expectedTrace() {
++    if(failure=='E') return "NE";
++    if(failure=='R') return "NER";
++    if(failure=='I') return statusPath?"NERSAICF":"NERSAIC";
++    if(statusPath) return prefix+(failure=='O'?"OF":"OWcF");
++    std::string s=prefix+"TU";
++    for(unsigned i=0;i<sizeBytes/12;++i) {
++        if(failure!='H' && (i==0 || i==2 || i==5)) continue;
++        s+=i==1 && failure=='O'?"NO":i==1 && failure=='W'?"NOKWc":append;
++    }
++    return s;
++}
++void run(bool result) {
++    const auto full=expectedTrace();
++    try {const auto actual=invoke();REQUIRE(!stop && actual==result);}
++    catch(const Fault&) {
++        REQUIRE(stop && std::current_exception()==fault);++throws;
++    }
++    REQUIRE(trace==full.substr(0,stop?stop:full.size()));
++    auto done=stop?trace.substr(0,stop-1):trace;
++    REQUIRE(reading==(done.find('R')!=std::string::npos && failure!='R' && done.find('C')==std::string::npos));
++    REQUIRE(live==(done.find('A')!=std::string::npos && done.find('F')==std::string::npos));
++    const auto opened=done.rfind('O');
++    REQUIRE(writing==(opened!=std::string::npos && done.find('c',opened)==std::string::npos &&
++                       !(failure=='O' && opens==1)));
++    if(done.find('I')!=std::string::npos && failure!='I') {
++        auto* want=statusPath && trace.find('O')!=std::string::npos?expected:source;
++        REQUIRE(!std::memcmp(allocation,want,sizeBytes));
++    }
++    __real_free(allocation);allocation=nullptr;
++}
++}
++int main() {
++    trace.reserve(128);
++    for(bool status:{false,true}) {
++        reset(status,'A');
++#ifdef FORCE_ASSERTS_ON
++        try {invoke();REQUIRE(false);}
++        catch(const Fault&) {REQUIRE(std::current_exception()==fault && trace=="NERSA!");}
++#else
++        REQUIRE(invoke()==status && trace=="NERSA");
++#endif
++        REQUIRE(reading && !live);
++        reset(status);run(true);
++        for(char error:std::string("ERIDOW")) {
++            reset(status,error);
++            run(error=='E'?status:error=='D'||(!status && (error=='O'||error=='W')));
++            reset(status);run(true);
++        }
++        for(UINT32 size=0;size<=total;++size) {
++            reset(status,0,size);run(status || size>=12);
++        }
++        reset(status);
++        const auto full=expectedTrace();
++        for(unsigned i=0;i<full.size();++i) {
++            if(full[i]=='A'||full[i]=='F')continue;
++            reset(status);stop=i+1;run(false);
++            reset(status);run(true);
++        }
++    }
++    reset(false,'H');run(false);
++    reset(true,'X');run(true);
++    for(int raw=0;raw<256;++raw) {reset(true,0,total,raw);run(true);}
++    std::printf("PASS: map rewrite sequences: %u, throws: %u\n",cases,throws);
++}

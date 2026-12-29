@@ -1,0 +1,553 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -8995,6 +8995,18 @@
+             return FALSE;
+         }
+     }
++    Ja2SectionFinalPlan sectionFinalPlan{};
++    {
++        bool confirmed = false;
++        for (unsigned attempt = 0; attempt < 2 && !confirmed; ++attempt) {
++            sectionFinalPlan = ja2_save_section_final_plan();
++            confirmed = ja2_save_section_final_plan_confirm(sectionFinalPlan) == 1;
++        }
++        if (!confirmed) {
++            saveInput.FreeBuffer();
++            return FALSE;
++        }
++    }
+ #include "SaveWorldTeardown.inc"
+ #else
+ 	gLastLoadAttempt.fPreservedCurrentState = FALSE;
+@@ -9582,6 +9594,9 @@
+ 
+ 
+ 
++#ifdef P710_RUST_SAVE
++#include "SaveSectionFinal.inc"
++#else
+ 	UINT32 sectionFallbacks;
+ 	if (!ReadStrategicSections(fileBuffer, saveInput, sectionFallbacks)) return FALSE;
+ 
+@@ -9625,6 +9640,7 @@
+ 
+ 	UINT8 finalFallbacks;
+ 	if (!ReadFinalBlocks(fileBuffer, saveInput, finalFallbacks)) return FALSE;
++#endif
+ 
+ #ifdef P710_RUST_SAVE
+ 	if (ApplyPostLoadRepairs()) return FALSE;
+diff --git a/Ja2/SaveSectionFinal.inc b/Ja2/SaveSectionFinal.inc
+new file mode 100644
+--- /dev/null
++++ b/Ja2/SaveSectionFinal.inc
+@@ -0,0 +1,59 @@
++    {
++        // Each group owns its fallback mask and releases the input on failure.
++        UINT32 sectionFallbacks;
++        UINT8 deliveryFallbacks;
++        UINT16 campaignFallbacks;
++        UINT8 finalFallbacks;
++        unsigned edge = 0;
++        while (const unsigned action = sectionFinalPlan.next[edge]) {
++            edge = action;
++            switch (action) {
++            case 1:
++                if (!ReadStrategicSections(fileBuffer, saveInput, sectionFallbacks)) edge = 17;
++                break;
++            case 2:
++                if (!ReadDeliverySteps(fileBuffer, saveInput, SaveGameHeader.uiSavedGameVersion, deliveryFallbacks))
++                    edge = 17;
++#ifndef JA2UB
++                else edge = 20;
++#endif
++                break;
++#ifdef JA2UB
++            case 3: ReportLoadProgress(L"Ja25 Tactical info", 1); break;
++            case 4: LoadJa25SaveInfoFromSavedGame(&fileBuffer); break;
++            case 5:
++                if (gfBufferLoadFailed) edge = 18;
++                break;
++            case 6:
++#ifdef JA2BETAVERSION
++                LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Ja25 Tactical info");
++#endif
++                break;
++            case 7: ReportLoadProgress(L"Ja25 Save info Struct", 1); break;
++            case 8: LoadJa25TacticalInfoFromSavedGame(&fileBuffer); break;
++            case 9:
++                if (gfBufferLoadFailed) edge = 19;
++                break;
++            case 10:
++#ifdef JA2BETAVERSION
++                LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Ja25 Save info Struct");
++#endif
++                break;
++            case 13:
++                DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadJa25SaveInfoFromSavedGame failed"));
++                break;
++            case 14:
++                DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadJa25TacticalInfoFromSavedGame failed"));
++                break;
++            case 15: saveInput.FreeBuffer(); break;
++#endif
++            case 11:
++                if (!ReadCampaignBlocks(fileBuffer, saveInput, campaignFallbacks)) edge = 17;
++                break;
++            case 12:
++                if (!ReadFinalBlocks(fileBuffer, saveInput, finalFallbacks)) edge = 17;
++                break;
++            case 16: return FALSE;
++            }
++        }
++    }
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1341,6 +1341,37 @@
+   "LINKER:--wrap=_Z21TacticalRemoveSoldier9SoldierID" "LINKER:--wrap=_Z17RenderProgressBarhj"
+   "LINKER:--wrap=_Z10FileExistsPKc" "LINKER:--wrap=_Z30LoadStrategicInfoFromSavedFilePPc")
+ target_link_options(p710_native_save_input_tests PRIVATE
++  "LINKER:--wrap=_Z37LoadStrategicTownLoyaltyFromSavedGamePPc"
++  "LINKER:--wrap=_Z35LoadVehicleInformationFromSavedGamePPcj"
++  "LINKER:--wrap=_Z43LoadMilitiaMovementInformationFromSavedGamePPcj"
++  "LINKER:--wrap=_Z32LoadBulletStructureFromSavedGamePPc"
++  "LINKER:--wrap=_Z29LoadPhysicsTableFromSavedGamePPc"
++  "LINKER:--wrap=_Z27LoadAirRaidInfoFromSaveGamePPc"
++  "LINKER:--wrap=_Z29LoadTeamTurnsFromTheSavedGamePPc"
++  "LINKER:--wrap=_Z31LoadExplosionTableFromSavedGamePPc"
++  "LINKER:--wrap=_Z22LoadCreatureDirectivesPPcj"
++  "LINKER:--wrap=_Z31LoadStrategicStatusFromSaveGamePPc"
++  "LINKER:--wrap=_Z15LoadStrategicAIPPc"
++  "LINKER:--wrap=_Z29LoadLightEffectsFromSavedGamePPc"
++  "LINKER:--wrap=_Z27LoadItemCursorFromSavedGamePPc"
++  "LINKER:--wrap=_Z26LoadCivQuotesFromSavedGamePPc"
++  "LINKER:--wrap=_Z30LoadBackupNPCInfoFromSavedGamePPcj"
++  "LINKER:--wrap=_Z21LoadSchedulesFromSavePPc"
++  "LINKER:--wrap=_ZN20PendingVehicleGroups4readEPPc"
++  "LINKER:--wrap=_ZN15PendingRenewals4readEPPc"
++  "LINKER:--wrap=_ZN16PendingLeaveList4readEPPc"
++  "LINKER:--wrap=_ZN18PendingBobbyOrders4readEPPc"
++  "LINKER:--wrap=_ZN14CPostalService28LoadShipmentListFromSaveGameEPPc"
++  "LINKER:--wrap=_Z25LoadNewMercsFromSavedGamePPc"
++  "LINKER:--wrap=_Z30LoadNewSystemMercsFromSaveGamePPc"
++  "LINKER:--wrap=_Z26LoadLuaGlobalFromSavedGamePPc"
++  "LINKER:--wrap=_Z7LoadPMCPPc"
++  "LINKER:--wrap=_ZN12RebelCommand4LoadEPPc"
++  "LINKER:--wrap=_Z7InitASDv"
++  "LINKER:--wrap=_Z30DeleteAllStrategicEventsOfTypeh"
++  "LINKER:--wrap=_Z23AddPeriodStrategicEventhjj"
++  "LINKER:--wrap=_Z25InitIndividualMilitiaDatav"
++  "LINKER:--wrap=_Z33UpdatePersistantGroupsFromOldSavej"
+   "LINKER:--wrap=_Z29LoadKeyTableFromSavedGameFilePPcj" "LINKER:--wrap=_Z35LoadTempNpcQuoteArrayToSaveGameFilePPc"
+   "LINKER:--wrap=_Z32LoadSmokeEffectsFromLoadGameFilePPc" "LINKER:--wrap=_Z27LoadMineStatusFromSavedGamePPc"
+   "LINKER:--wrap=_Z36HandlePossibleArmsDealerIntelRefreshh" "LINKER:--wrap=_Z20ShutdownCurrentPanelv"
+@@ -1350,6 +1381,7 @@
+   "LINKER:--wrap=_Z38LoadUnderGroundSectorInfoFromSavedGamePPc" "LINKER:--wrap=_Z33UpdateFortificationPossibleAmountv"
+   "LINKER:--wrap=_Z30LoadSquadInfoFromSavedGameFilePPc" "LINKER:--wrap=_Z44LoadStrategicMovementGroupsFromSavedGameFilePPc"
+   "LINKER:--wrap=_Z33LoadMapTempFilesFromSavedGameFilePPc")
++add_test(NAME save.section_final COMMAND p710_native_save_input_tests --section-final)
+ add_test(NAME save.key_mines COMMAND p710_native_save_input_tests --key-mines)
+ add_test(NAME save.quest_npc COMMAND p710_native_save_input_tests --quest-npc)
+ add_test(NAME save.group_maps COMMAND p710_native_save_input_tests --group-maps)
+@@ -1384,6 +1416,7 @@
+   add_test(NAME save.chain_dispatch COMMAND p710_native_save_input_tests --chain-dispatch)
+   add_test(NAME save.gate_effects COMMAND p710_native_save_input_tests --gate-effects)
+   add_test(NAME save.prefix_effects COMMAND p710_native_save_input_tests --prefix-effects)
++  add_test(NAME save.section_final_effects COMMAND p710_native_save_input_tests --section-final-effects)
+   add_test(NAME save.key_mines_effects COMMAND p710_native_save_input_tests --key-mines-effects)
+   add_test(NAME save.quest_npc_effects COMMAND p710_native_save_input_tests --quest-npc-effects)
+   add_test(NAME save.group_maps_effects COMMAND p710_native_save_input_tests --group-maps-effects)
+@@ -1400,6 +1433,7 @@
+     "LINKER:--wrap=ja2_save_header_flow" "LINKER:--wrap=ja2_save_header_flow_confirm"
+     "LINKER:--wrap=ja2_save_gate_step" "LINKER:--wrap=ja2_save_gate_step_confirm"
+     "LINKER:--wrap=ja2_save_prefix_step" "LINKER:--wrap=ja2_save_prefix_step_confirm"
++    "LINKER:--wrap=ja2_save_section_final_plan" "LINKER:--wrap=ja2_save_section_final_plan_confirm"
+     "LINKER:--wrap=ja2_save_key_mines_plan" "LINKER:--wrap=ja2_save_key_mines_plan_confirm"
+     "LINKER:--wrap=ja2_save_quest_npc_plan" "LINKER:--wrap=ja2_save_quest_npc_plan_confirm"
+     "LINKER:--wrap=ja2_save_group_maps_plan" "LINKER:--wrap=ja2_save_group_maps_plan_confirm"
+diff --git a/tests/native-core/native_save_input_tests.cpp b/tests/native-core/native_save_input_tests.cpp
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -402,6 +402,9 @@
+ bool groupMaps, groupEffects;
+ bool questNpc, questEffects;
+ bool keyMines, keyEffects;
++bool sectionFinal, sectionEffects;
++unsigned sectionStop, sectionVisit, watchedReads;
++bool sectionThrow, repairsReached;
+ enum class KeyCase { KeyFlag, Quotes, QuotesFlag, QuotesThrow, RandomFlag, Smoke, SmokeFlag,
+                      Dealer, DealerFlag, GeneralFlag, MineFlag, MineThrow, Normal };
+ KeyCase keyCase;
+@@ -1369,6 +1372,24 @@
+ }
+ 
+ #ifdef P710_RUST_SAVE
++static unsigned sectionFault, sectionPlans, sectionChecks;
++extern "C" decltype(ja2_save_section_final_plan) __real_ja2_save_section_final_plan;
++extern "C" decltype(ja2_save_section_final_plan_confirm) __real_ja2_save_section_final_plan_confirm;
++extern "C" Ja2SectionFinalPlan __wrap_ja2_save_section_final_plan() {
++    check(p.active && !p.world && poolSteps && LastLoadAttemptPreservedCurrentState());
++    check(sectionPlans == sectionChecks);
++    ++sectionPlans;
++    auto plan = __real_ja2_save_section_final_plan();
++    if (sectionFault == 2) plan.next[20] ^= 1;
++    if (sectionFault == 1 && sectionPlans == 1) plan.next[0] ^= 1;
++    return plan;
++}
++extern "C" uint8_t __wrap_ja2_save_section_final_plan_confirm(Ja2SectionFinalPlan candidate) {
++    check(p.active && !p.world && LastLoadAttemptPreservedCurrentState());
++    check(sectionPlans == ++sectionChecks);
++    const auto status = __real_ja2_save_section_final_plan_confirm(candidate);
++    return sectionFault == 4 || (sectionFault == 3 && sectionChecks == 1) ? 2 : status;
++}
+ static unsigned keyFault, keyPlans, keyChecks;
+ extern "C" decltype(ja2_save_key_mines_plan) __real_ja2_save_key_mines_plan;
+ extern "C" decltype(ja2_save_key_mines_plan_confirm) __real_ja2_save_key_mines_plan_confirm;
+@@ -1922,9 +1943,225 @@
+     if (keyCase == KeyCase::MineFlag) gfBufferLoadFailed = TRUE;
+     return FALSE;
+ }
++// Drive the four real groups. A visit number identifies the reader, even
++// when multiple readers share one progress report.
++static bool sectionReader(CHAR8* cursor, unsigned visit, unsigned report) {
++    check(p.active && p.world == 12 && !LastLoadAttemptPreservedCurrentState() &&
++          cursor == gpLoadBufferStart + giLoadBufferSize && !gfBufferLoadFailed &&
++          keyStage == 7 && reports == report && sectionVisit + 1 == visit);
++    sectionVisit = visit;
++    if (visit == sectionStop) {
++        if (sectionThrow) throw AtEventReader;
++        if (visit != 19) gfBufferLoadFailed = TRUE;
++        return false;
++    }
++    // Only the saved header (120) still permits shipments at version 105.
++    if (visit == 18) guiCurrentSaveGameVersion = 105;
++    if (visit == 23) {
++        check(guiCurrentSaveGameVersion == 105);
++        guiCurrentSaveGameVersion = fixtureVersion();
++    }
++    return true;
++}
++extern "C" BOOLEAN __real__Z37LoadStrategicTownLoyaltyFromSavedGamePPc(CHAR8**);
++extern "C" BOOLEAN __wrap__Z37LoadStrategicTownLoyaltyFromSavedGamePPc(CHAR8** a) {
++    if (!sectionFinal) return __real__Z37LoadStrategicTownLoyaltyFromSavedGamePPc(a);
++    return sectionReader(*a, 1, 26);
++}
++extern "C" BOOLEAN __real__Z35LoadVehicleInformationFromSavedGamePPcj(CHAR8**, UINT32);
++extern "C" BOOLEAN __wrap__Z35LoadVehicleInformationFromSavedGamePPcj(CHAR8** a, UINT32 b) {
++    if (!sectionFinal) return __real__Z35LoadVehicleInformationFromSavedGamePPcj(a, b);
++    check(b == fixtureVersion());
++    return sectionReader(*a, 2, 27);
++}
++extern "C" BOOLEAN __real__Z43LoadMilitiaMovementInformationFromSavedGamePPcj(CHAR8**, UINT32);
++extern "C" BOOLEAN __wrap__Z43LoadMilitiaMovementInformationFromSavedGamePPcj(CHAR8** a, UINT32 b) {
++    if (!sectionFinal) return __real__Z43LoadMilitiaMovementInformationFromSavedGamePPcj(a, b);
++    check(b == fixtureVersion());
++    return sectionReader(*a, 3, 28);
++}
++extern "C" BOOLEAN __real__Z32LoadBulletStructureFromSavedGamePPc(CHAR8**);
++extern "C" BOOLEAN __wrap__Z32LoadBulletStructureFromSavedGamePPc(CHAR8** a) {
++    if (!sectionFinal) return __real__Z32LoadBulletStructureFromSavedGamePPc(a);
++    return sectionReader(*a, 4, 29);
++}
++extern "C" BOOLEAN __real__Z29LoadPhysicsTableFromSavedGamePPc(CHAR8**);
++extern "C" BOOLEAN __wrap__Z29LoadPhysicsTableFromSavedGamePPc(CHAR8** a) {
++    if (!sectionFinal) return __real__Z29LoadPhysicsTableFromSavedGamePPc(a);
++    return sectionReader(*a, 5, 30);
++}
++extern "C" BOOLEAN __real__Z27LoadAirRaidInfoFromSaveGamePPc(CHAR8**);
++extern "C" BOOLEAN __wrap__Z27LoadAirRaidInfoFromSaveGamePPc(CHAR8** a) {
++    if (!sectionFinal) return __real__Z27LoadAirRaidInfoFromSaveGamePPc(a);
++    return sectionReader(*a, 6, 31);
++}
++extern "C" BOOLEAN __real__Z29LoadTeamTurnsFromTheSavedGamePPc(CHAR8**);
++extern "C" BOOLEAN __wrap__Z29LoadTeamTurnsFromTheSavedGamePPc(CHAR8** a) {
++    if (!sectionFinal) return __real__Z29LoadTeamTurnsFromTheSavedGamePPc(a);
++    return sectionReader(*a, 7, 32);
++}
++extern "C" BOOLEAN __real__Z31LoadExplosionTableFromSavedGamePPc(CHAR8**);
++extern "C" BOOLEAN __wrap__Z31LoadExplosionTableFromSavedGamePPc(CHAR8** a) {
++    if (!sectionFinal) return __real__Z31LoadExplosionTableFromSavedGamePPc(a);
++    return sectionReader(*a, 8, 33);
++}
++extern "C" BOOLEAN __real__Z22LoadCreatureDirectivesPPcj(CHAR8**, UINT32);
++extern "C" BOOLEAN __wrap__Z22LoadCreatureDirectivesPPcj(CHAR8** a, UINT32 b) {
++    if (!sectionFinal) return __real__Z22LoadCreatureDirectivesPPcj(a, b);
++    check(b == fixtureVersion());
++    return sectionReader(*a, 9, 34);
++}
++extern "C" BOOLEAN __real__Z31LoadStrategicStatusFromSaveGamePPc(CHAR8**);
++extern "C" BOOLEAN __wrap__Z31LoadStrategicStatusFromSaveGamePPc(CHAR8** a) {
++    if (!sectionFinal) return __real__Z31LoadStrategicStatusFromSaveGamePPc(a);
++    return sectionReader(*a, 10, 35);
++}
++extern "C" BOOLEAN __real__Z15LoadStrategicAIPPc(CHAR8**);
++extern "C" BOOLEAN __wrap__Z15LoadStrategicAIPPc(CHAR8** a) {
++    if (!sectionFinal) return __real__Z15LoadStrategicAIPPc(a);
++    return sectionReader(*a, 11, 36);
++}
++extern "C" BOOLEAN __real__Z29LoadLightEffectsFromSavedGamePPc(CHAR8**);
++extern "C" BOOLEAN __wrap__Z29LoadLightEffectsFromSavedGamePPc(CHAR8** a) {
++    if (!sectionFinal) return __real__Z29LoadLightEffectsFromSavedGamePPc(a);
++    return sectionReader(*a, 12, 37);
++}
++extern "C" BOOLEAN __real__Z27LoadItemCursorFromSavedGamePPc(CHAR8**);
++extern "C" BOOLEAN __wrap__Z27LoadItemCursorFromSavedGamePPc(CHAR8** a) {
++    if (!sectionFinal) return __real__Z27LoadItemCursorFromSavedGamePPc(a);
++    return sectionReader(*a, 14, 39);
++}
++extern "C" BOOLEAN __real__Z26LoadCivQuotesFromSavedGamePPc(CHAR8**);
++extern "C" BOOLEAN __wrap__Z26LoadCivQuotesFromSavedGamePPc(CHAR8** a) {
++    if (!sectionFinal) return __real__Z26LoadCivQuotesFromSavedGamePPc(a);
++    return sectionReader(*a, 15, 40);
++}
++extern "C" BOOLEAN __real__Z30LoadBackupNPCInfoFromSavedGamePPcj(CHAR8**, UINT32);
++extern "C" BOOLEAN __wrap__Z30LoadBackupNPCInfoFromSavedGamePPcj(CHAR8** a, UINT32 b) {
++    if (!sectionFinal) return __real__Z30LoadBackupNPCInfoFromSavedGamePPcj(a, b);
++    check(b == fixtureVersion());
++    return sectionReader(*a, 16, 41);
++}
++extern "C" BOOLEAN __real__Z21LoadSchedulesFromSavePPc(CHAR8**);
++extern "C" BOOLEAN __wrap__Z21LoadSchedulesFromSavePPc(CHAR8** a) {
++    if (!sectionFinal) return __real__Z21LoadSchedulesFromSavePPc(a);
++    return sectionReader(*a, 18, 43);
++}
++extern "C" bool __real__ZN20PendingVehicleGroups4readEPPc(void*, CHAR8**);
++extern "C" bool __wrap__ZN20PendingVehicleGroups4readEPPc(void* a, CHAR8** b) {
++    if (!sectionFinal) return __real__ZN20PendingVehicleGroups4readEPPc(a, b);
++    return sectionReader(*b, 19, 44);
++}
++extern "C" bool __real__ZN15PendingRenewals4readEPPc(void*, CHAR8**);
++extern "C" bool __wrap__ZN15PendingRenewals4readEPPc(void* a, CHAR8** b) {
++    if (!sectionFinal) return __real__ZN15PendingRenewals4readEPPc(a, b);
++    return sectionReader(*b, 20, 45);
++}
++extern "C" bool __real__ZN16PendingLeaveList4readEPPc(void*, CHAR8**);
++extern "C" bool __wrap__ZN16PendingLeaveList4readEPPc(void* a, CHAR8** b) {
++    if (!sectionFinal) return __real__ZN16PendingLeaveList4readEPPc(a, b);
++    return sectionReader(*b, 21, 45);
++}
++extern "C" bool __real__ZN18PendingBobbyOrders4readEPPc(void*, CHAR8**);
++extern "C" bool __wrap__ZN18PendingBobbyOrders4readEPPc(void* a, CHAR8** b) {
++    if (!sectionFinal) return __real__ZN18PendingBobbyOrders4readEPPc(a, b);
++    return sectionReader(*b, 22, 45);
++}
++extern "C" BOOLEAN __real__ZN14CPostalService28LoadShipmentListFromSaveGameEPPc(void*, CHAR8**);
++extern "C" BOOLEAN __wrap__ZN14CPostalService28LoadShipmentListFromSaveGameEPPc(void* a, CHAR8** b) {
++    if (!sectionFinal) return __real__ZN14CPostalService28LoadShipmentListFromSaveGameEPPc(a, b);
++    return sectionReader(*b, 23, 45);
++}
++extern "C" BOOLEAN __real__Z25LoadNewMercsFromSavedGamePPc(CHAR8**);
++extern "C" BOOLEAN __wrap__Z25LoadNewMercsFromSavedGamePPc(CHAR8** a) {
++    if (!sectionFinal) return __real__Z25LoadNewMercsFromSavedGamePPc(a);
++    return sectionReader(*a, 24, 46);
++}
++extern "C" BOOLEAN __real__Z30LoadNewSystemMercsFromSaveGamePPc(CHAR8**);
++extern "C" BOOLEAN __wrap__Z30LoadNewSystemMercsFromSaveGamePPc(CHAR8** a) {
++    if (!sectionFinal) return __real__Z30LoadNewSystemMercsFromSaveGamePPc(a);
++    return sectionReader(*a, 25, 47);
++}
++extern "C" BOOLEAN __real__Z26LoadLuaGlobalFromSavedGamePPc(CHAR8**);
++extern "C" BOOLEAN __wrap__Z26LoadLuaGlobalFromSavedGamePPc(CHAR8** a) {
++    if (!sectionFinal) return __real__Z26LoadLuaGlobalFromSavedGamePPc(a);
++    return sectionReader(*a, 26, 49);
++}
++extern "C" BOOLEAN __real__Z7LoadPMCPPc(CHAR8**);
++extern "C" BOOLEAN __wrap__Z7LoadPMCPPc(CHAR8** a) {
++    if (!sectionFinal) return __real__Z7LoadPMCPPc(a);
++    return sectionReader(*a, 27, 50);
++}
++extern "C" BOOLEAN __real__ZN12RebelCommand4LoadEPPc(CHAR8**);
++extern "C" BOOLEAN __wrap__ZN12RebelCommand4LoadEPPc(CHAR8** a) {
++    if (!sectionFinal) return __real__ZN12RebelCommand4LoadEPPc(a);
++    return sectionReader(*a, 28, 51);
++}
++extern "C" void __real__Z7InitASDv();
++extern "C" void __wrap__Z7InitASDv() {
++    if (!sectionFinal || reports != 50) return __real__Z7InitASDv();
++    check(sectionVisit == 27);
++}
++extern "C" void __real__Z30DeleteAllStrategicEventsOfTypeh(UINT8);
++extern "C" void __wrap__Z30DeleteAllStrategicEventsOfTypeh(UINT8 a) {
++    if (!sectionFinal || reports != 50) return __real__Z30DeleteAllStrategicEventsOfTypeh(a);
++    check(sectionVisit == 27);
++}
++extern "C" BOOLEAN __real__Z23AddPeriodStrategicEventhjj(UINT8, UINT32, UINT32);
++extern "C" BOOLEAN __wrap__Z23AddPeriodStrategicEventhjj(UINT8 a, UINT32 b, UINT32 c) {
++    if (!sectionFinal || reports != 50) return __real__Z23AddPeriodStrategicEventhjj(a, b, c);
++    check(sectionVisit == 27);
++    return TRUE;
++}
++extern "C" void __real__Z25InitIndividualMilitiaDatav();
++extern "C" void __wrap__Z25InitIndividualMilitiaDatav() {
++    if (!sectionFinal || reports != 50) return __real__Z25InitIndividualMilitiaDatav();
++    check(sectionVisit == 27);
++}
++extern "C" void __real__Z33UpdatePersistantGroupsFromOldSavej(UINT32);
++extern "C" void __wrap__Z33UpdatePersistantGroupsFromOldSavej(UINT32 a) {
++    if (!sectionFinal) return __real__Z33UpdatePersistantGroupsFromOldSavej(a);
++    check(a == fixtureVersion() && !repairsReached && sectionVisit == 28 && p.frees == 1 && !p.buffer);
++    repairsReached = true;
++    throw AtSoldiers;
++}
+ extern "C" void __real__Z32SetRelativeStartAndEndPercentagehttPw(UINT8, UINT16, UINT16, STR16);
+ extern "C" void __wrap__Z32SetRelativeStartAndEndPercentagehttPw(UINT8 id, UINT16 start, UINT16 end, STR16 label) {
+     if (!eventPrefixMatrix) return __real__Z32SetRelativeStartAndEndPercentagehttPw(id, start, end, label);
++    if (sectionFinal && reports >= 26) {
++        const wchar_t* labels[] = {
++            L"Vehicle Information...",
++            L"Militia Movement...",
++            L"Bullet Information...",
++            L"Physics table...",
++            L"Air Raid Info...",
++            L"Team Turn Info...",
++            L"Explosion Table...",
++            L"Creature Spreading...",
++            L"Strategic Status...",
++            L"Strategic AI...",
++            L"Lighting Effects...",
++            L"Watched Locs Info...",
++            L"Item cursor Info...",
++            L"Civ Quote System...",
++            L"Backed up NPC Info...",
++            L"Meanwhile definitions...",
++            L"Schedules...",
++            L"Extra Vehicle Info...",
++            L"Contract renewal sequence stuff...",
++            L"Load New Mercs Profiles...",
++            L"Load New System Mercs Profiles...",
++            L"Final Checks...",
++            L"Lua Global System...",
++            L"Load PMC data ...",
++            L"Load rebel command data...",
++        };
++        const unsigned expected = 78 + reports - 26 - unsigned(reports > 31);
++        check(!id && reports < 51 && !std::wcscmp(label, labels[reports - 26]) &&
++              start == expected && end == expected + unsigned(reports != 31));
++        ++reports;
++        return;
++    }
+     if (keyMines && reports >= 19) {
+         const wchar_t* labels[] = {L"Npc Temp Quote File...", L"PreGenerated Random Files...",
+                                    L"Smoke Effect Structures...", L"Arms Dealers Inventory...",
+@@ -1932,7 +2169,7 @@
+         constexpr unsigned bounds[] = {75,76,76,76,77,77,78,78};
+         check(!id && reports < 26 && keyStage == reports - 18 && !std::wcscmp(label, labels[reports - 19]) &&
+               start == bounds[reports - 19] && end == bounds[reports - 18]);
+-        if (++reports == 26) throw AtSoldiers;
++        if (++reports == 26 && !sectionFinal) throw AtSoldiers;
+         return;
+     }
+     if (questNpc && reports >= 14) {
+@@ -2055,6 +2292,14 @@
+         mark(EventReader);
+         if (eventPrefixMatrix && eventCaseNow != EventCase::Throw) return result;
+         throw AtEventReader;
++    }
++    if (sectionFinal && reports >= 26) {
++        const char* labels[] = {"Watched Loc", "Watched Loc Level", "Watched Loc Points", "Watched Loc Reset", "Meanwhile Defs"};
++        check(watchedReads < 5 && !std::strcmp(label, labels[watchedReads]) && destination && length > 0);
++        if (watchedReads == 0) sectionReader(cursor, 13, 38);
++        if (watchedReads == 4) sectionReader(cursor, 17, 42);
++        ++watchedReads;
++        return TRUE;
+     }
+     if (keyMines && reports >= 21) {
+         // Exercise the real random, dealer and general readers on an empty fixture.
+@@ -2760,9 +3005,11 @@
+     soldierEffects = argc == 2 && !std::strcmp(argv[1], "--soldier-mail-effects");
+     groupEffects = argc == 2 && !std::strcmp(argv[1], "--group-maps-effects");
+     questEffects = argc == 2 && !std::strcmp(argv[1], "--quest-npc-effects");
++    sectionEffects = argc == 2 && !std::strcmp(argv[1], "--section-final-effects");
+     keyEffects = argc == 2 && !std::strcmp(argv[1], "--key-mines-effects");
+ #endif
+-    keyMines = keyEffects || (argc == 2 && !std::strcmp(argv[1], "--key-mines"));
++    sectionFinal = sectionEffects || (argc == 2 && !std::strcmp(argv[1], "--section-final"));
++    keyMines = sectionFinal || keyEffects || (argc == 2 && !std::strcmp(argv[1], "--key-mines"));
+     questNpc = keyMines || questEffects || (argc == 2 && !std::strcmp(argv[1], "--quest-npc"));
+     groupMaps = questNpc || groupEffects || (argc == 2 && !std::strcmp(argv[1], "--group-maps"));
+     soldierMail = groupMaps || soldierEffects || (argc == 2 && !std::strcmp(argv[1], "--soldier-mail"));
+@@ -2871,7 +3118,8 @@
+         ClockCase::ThrowEntry, ClockCase::Normal};
+     constexpr EventCase eventRuns[] = {EventCase::Reject, EventCase::Buffer, EventCase::LaptopBuffer,
+         EventCase::LaptopFalse, EventCase::ProfileReject, EventCase::Throw, EventCase::Normal};
+-    const unsigned runs = keyEffects ? 5u : keyMines ? 24u :
++    const unsigned runs = sectionEffects ? 5u : sectionFinal ? 16u :
++                          keyEffects ? 5u : keyMines ? 24u :
+                           questEffects ? 5u : questNpc ? 24u :
+                           groupEffects ? 5u : groupMaps ? 20u : soldierEffects ? 5u : soldierMail ? 18u :
+         eventPrefixEffects ? 5u : eventPrefixMatrix ? 7u : clockEffects ? 6u : clockMatrix ? 4u : chain ? (handoffEffects ? 14u : teardownEffects || poolRouteEffects || chainFaults || prefixEffects || gateEffects ? 6u : 2u) : teamEffects ? sizeof teamCases / sizeof *teamCases : sourceEffect ? prefixRuns : semanticEffects ? 4 * prefixRuns :
+@@ -3006,8 +3254,15 @@
+             if (groupMaps) groupCase = questNpc || groupEffects || iCase % 2 ? GroupCase::Normal : GroupCase(iCase / 2);
+             questStage = opponentBlocks = 0;
+             if (questNpc) questCase = keyMines || questEffects || iCase % 2 ? QuestCase::Normal : QuestCase(iCase / 2);
++            sectionVisit = watchedReads = sectionStop = 0;
++            sectionThrow = repairsReached = false;
++            if (sectionFinal && !sectionEffects && !(iCase % 2)) {
++                constexpr unsigned stops[] = {1,18,19,23,24,26,27,28};
++                sectionStop = stops[iCase / 2];
++                sectionThrow = iCase % 4 == 2;
++            }
+             keyStage = randomReads = dealerReads = refreshes = generalReads = resets = panels = 0;
+-            if (keyMines) keyCase = keyEffects || iCase % 2 ? KeyCase::Normal : KeyCase(iCase / 2);
++            if (keyMines) keyCase = sectionFinal || keyEffects || iCase % 2 ? KeyCase::Normal : KeyCase(iCase / 2);
+ #ifdef P710_RUST_SAVE
+             constexpr unsigned damage[] = {2, 1, 4, 3, 0};
+             eventPlans = eventPlanChecks = 0;
+@@ -3017,7 +3272,9 @@
+             groupFault = groupEffects ? damage[iCase] : 0;
+             questPlans = questChecks = 0;
+             questFault = questEffects ? damage[iCase] : 0;
++            sectionPlans = sectionChecks = 0;
+             keyPlans = keyChecks = 0;
++            sectionFault = sectionEffects ? damage[iCase] : 0;
+             keyFault = keyEffects ? damage[iCase] : 0;
+             eventPlanFault = eventPrefixEffects ? damage[iCase] : 0;
+ #endif
+@@ -3176,10 +3433,12 @@
+             if (soldierMail) check(mailPlans == mailChecks && mailPlans == (mailFault ? 2u : 1u));
+             if (groupMaps) check(groupPlans == groupChecks && groupPlans == (groupFault ? 2u : 1u));
+             if (questNpc) check(questPlans == questChecks && questPlans == (questFault ? 2u : 1u));
++            if (sectionFinal) check(sectionPlans == sectionChecks && sectionPlans == (sectionFault ? 2u : 1u));
+             if (keyMines) check(keyPlans == keyChecks && keyPlans == (keyFault ? 2u : 1u));
+             if (eventPlanFault == 2 || eventPlanFault == 4 || mailFault == 2 || mailFault == 4 ||
+                 groupFault == 2 || groupFault == 4 || questFault == 2 || questFault == 4 ||
+-                keyFault == 2 || keyFault == 4) {
++                keyFault == 2 || keyFault == 4 || sectionFault == 2 || sectionFault == 4) {
++                if (sectionFinal) check(!sectionVisit && !repairsReached);
+                 if (keyMines) check(!keyStage);
+                 if (questNpc) check(!questStage && !opponentBlocks);
+                 if (groupMaps) check(!groupStage);
+@@ -3212,6 +3471,20 @@
+             }
+         }
+ #endif
++        if (sectionFinal) {
++            check(!result && p.world == 12 && !LastLoadAttemptPreservedCurrentState() && entryPhase == 2 &&
++                  !p.buffer && p.frees == 1 && !p.backendOwned && !gpLoadBufferStart && !giLoadBufferSize &&
++                  sectionVisit == (sectionStop ? sectionStop : 28) && repairsReached == !sectionStop &&
++                  watchedReads == (sectionStop == 1 ? 0u : 5u) &&
++                  outcome == (!sectionStop ? unsigned(AtSoldiers) : sectionThrow ? unsigned(AtEventReader) : 0u) &&
++                  bool(gfBufferLoadFailed) == (sectionStop && !sectionThrow && sectionStop != 19));
++            if (!p.ok) {
++                std::fprintf(stderr, "sections %u: outcome %u reports %u visit %u frees %u flag %u\n",
++                             iCase, outcome, reports, sectionVisit, unsigned(p.frees), unsigned(gfBufferLoadFailed));
++                return 1;
++            }
++            continue;
++        }
+         if (keyMines) {
+             constexpr unsigned stages[] = {1,2,2,2,3,4,4,5,5,6,7,7,7};
+             const auto stage = stages[unsigned(keyCase)];
+@@ -3474,6 +3747,10 @@
+         std::puts("input: zero rejects before teardown; shifted laptop span falls back with both attachments");
+     else if (laptopCases)
+         std::puts("input: absent laptop and four short blocks rejected before teardown; four exact prefixes accepted");
++    else if (sectionEffects)
++        std::puts("PASS: section final plan retries before teardown and clean followup");
++    else if (sectionFinal)
++        std::puts("PASS: strategic, delivery, campaign and final groups through repairs");
+     else if (keyEffects)
+         std::puts("PASS: key mines plan retries before teardown and clean followup");
+     else if (keyMines)

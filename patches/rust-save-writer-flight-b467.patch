@@ -1,0 +1,295 @@
+diff --git a/Ja2/ObjectWriteHost.h b/Ja2/ObjectWriteHost.h
+--- a/Ja2/ObjectWriteHost.h
++++ b/Ja2/ObjectWriteHost.h
+@@ -15,9 +15,14 @@
+ };
+ 
+ template<class Action, class Writer>
+-static BOOLEAN RunDealerWrite(Action& action, Writer write) {
++static BOOLEAN RunHostedWrite(Action& action, Writer write) {
+     ObjectWriteHost<Action> host{action, {}};
+     const auto result = write({&host, ObjectWriteHost<Action>::Event});
+     if (host.exception) std::rethrow_exception(host.exception);
+     return result == 1;
+ }
++
++template<class Action, class Writer>
++static BOOLEAN RunDealerWrite(Action& action, Writer write) {
++    return RunHostedWrite(action, write);
++}
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -1364,6 +1364,18 @@
+ 
+ BOOLEAN REAL_OBJECT::Save(HWFILE hFile)
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(SIZEOF_REAL_OBJECT_POD == 243);
++    auto action = [&](uint8_t op, uint32_t length, bool map) -> uint32_t {
++        UINT32 written;
++        switch (op) {
++        case 0: return FileWrite(hFile, this, length, &written);
++        case 1: return Obj.Save(hFile, map);
++        }
++        return 0;
++    };
++    return RunHostedWrite(action, ja2_save_real_object_write);
++#else
+ 	UINT32 uiNumBytesWritten;
+ 	if ( !FileWrite( hFile, this, SIZEOF_REAL_OBJECT_POD, &uiNumBytesWritten ) )
+ 	{
+@@ -1374,6 +1386,7 @@
+ 		return FALSE;
+ 	}
+ 	return TRUE;
++#endif
+ }
+ 
+ BOOLEAN REAL_OBJECT::Load(HWFILE hFile)
+diff --git a/Tactical/bullets.cpp b/Tactical/bullets.cpp
+--- a/Tactical/bullets.cpp
++++ b/Tactical/bullets.cpp
+@@ -13,6 +13,9 @@
+ 	#include "FileMan.h"
+ 	#include "lighting.h"
+ #include "BufferMan.h"
++#ifdef P710_RUST_SAVE
++#include "ObjectWriteHost.h"
++#endif
+ 
+ // Defines
+ // HEADROCK HAM 5: Increasing... with the hope of making spectacular fragmenting explosives.
+@@ -556,6 +559,19 @@
+ 
+ BOOLEAN SaveBulletStructureToSaveGameFile( HWFILE hFile )
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(NUM_BULLET_SLOTS == 1000 && sizeof(BULLET) == 672 && sizeof(UINT32) == 4);
++    UINT32 written = 0;
++    auto action = [&](uint8_t op, uint32_t value, bool) -> uint32_t {
++        switch (op) {
++        case 0: case 2: return gBullets[value].fAllocated;
++        case 1: FileWrite(hFile, &value, sizeof(value), &written); return written;
++        case 3: FileWrite(hFile, &gBullets[value], sizeof(BULLET), &written); return written;
++        }
++        return 0;
++    };
++    return RunHostedWrite(action, ja2_save_bullet_write);
++#else
+ 	UINT32	uiNumBytesWritten;
+ 	UINT16	usCnt;
+ 	UINT32	uiBulletCount=0;
+@@ -595,6 +611,7 @@
+ 	}
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ 
+diff --git a/TileEngine/physics.cpp b/TileEngine/physics.cpp
+--- a/TileEngine/physics.cpp
++++ b/TileEngine/physics.cpp
+@@ -24,7 +24,7 @@
+ #include "MapLBERollback.h"
+ #include <new>
+ #ifdef P710_RUST_SAVE
+-#include "ja2_save.h"
++#include "ObjectWriteHost.h"
+ #endif
+ 
+ 
+@@ -2827,6 +2827,19 @@
+ 
+ BOOLEAN	SavePhysicsTableToSaveGameFile( HWFILE hFile )
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(NUM_OBJECT_SLOTS == 50 && sizeof(UINT32) == 4);
++    auto action = [&](uint8_t op, uint32_t value, bool) -> uint32_t {
++        UINT32 written = 0;
++        switch (op) {
++        case 0: case 2: return ObjectSlots[value].fAllocated;
++        case 1: FileWrite(hFile, &value, sizeof(value), &written); return written;
++        case 3: return ObjectSlots[value].Save(hFile);
++        }
++        return 0;
++    };
++    return RunHostedWrite(action, ja2_save_physics_write);
++#else
+ 	UINT32	uiNumBytesWritten=0;
+ 	UINT16	usCnt=0;
+ 	UINT32	usPhysicsCount=0;
+@@ -2865,6 +2878,7 @@
+ 	}
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -413,12 +413,14 @@
+   add_dependencies(p710_engine_TileEngine p710_rust_save_header)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/Tactical/Squads.cpp" "${P710_ENGINE_ROOT}/Tactical/Vehicles.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Keys.cpp"
++                      "${P710_ENGINE_ROOT}/Tactical/bullets.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Arms Dealer Init.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Interface Items.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Tactical Save.cpp" APPEND PROPERTY COMPILE_DEFINITIONS
+     "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,p710_engine_Tactical>:P710_RUST_SAVE>")
+   set_property(SOURCE "${P710_ENGINE_ROOT}/Tactical/Squads.cpp" "${P710_ENGINE_ROOT}/Tactical/Vehicles.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Keys.cpp"
++                      "${P710_ENGINE_ROOT}/Tactical/bullets.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Arms Dealer Init.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Interface Items.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Tactical Save.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_save_include}")
+@@ -1019,6 +1021,16 @@
+   add_test(NAME save.general_span_dispatch COMMAND p710_native_general_save_tests --general-span-dispatch)
+   add_test(NAME save.general_dispatch COMMAND p710_native_general_save_tests --general-dispatch)
+ endif()
++
++add_executable(p710_native_flight_write_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_flight_write_tests.cpp")
++target_link_libraries(p710_native_flight_write_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++target_link_options(p710_native_flight_write_tests PRIVATE "LINKER:--wrap=_Z9FileWritejPKvjPj")
++if(P710_RUST_SAVE)
++  target_compile_definitions(p710_native_flight_write_tests PRIVATE P710_RUST_SAVE)
++endif()
++add_test(NAME save.flight_write_matrix COMMAND p710_native_flight_write_tests)
+ 
+ add_executable(p710_native_dealer_write_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_dealer_write_tests.cpp")
+diff --git a/tests/native-core/native_flight_write_tests.cpp b/tests/native-core/native_flight_write_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_flight_write_tests.cpp
+@@ -0,0 +1,125 @@
++#include "physics.h"
++#include "Bullets.h"
++#include "SaveLoadGame.h"
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <vector>
++
++extern BULLET gBullets[1000];
++namespace {
++struct Piece { const void* ptr; unsigned len, number; bool byCount; };
++struct Failure {unsigned step;};
++std::vector<Piece> pieces;
++unsigned cases, step, scenario, fault, status, mode;
++bool physics;
++void check(bool ok) {
++    if (!ok) {
++        std::fprintf(stderr, "flight case %u step %u/%zu mode %u fault %u\n",
++                     cases, step, pieces.size(), mode, fault);
++        std::abort();
++    }
++}
++void object(OBJECTTYPE& item) {
++    pieces.push_back({&item, SIZEOF_OBJECTTYPE_POD, 0, false});
++    pieces.push_back({nullptr, 4, unsigned(item.objectStack.size()), false});
++    for (auto& stack : item.objectStack) {
++        pieces.push_back({&stack.data, sizeof(ObjectData), 0, false});
++        pieces.push_back({nullptr, 4, unsigned(stack.attachments.size()), false});
++        for (auto& child : stack.attachments) object(child);
++    }
++}
++void expect(unsigned i) {
++    if (physics) {
++        pieces.push_back({&ObjectSlots[i], 243, 0, false});
++        object(ObjectSlots[i].Obj);
++    } else pieces.push_back({&gBullets[i], 672, 0, true});
++}
++void setSlot(unsigned i, BOOLEAN active) {
++    if (physics) ObjectSlots[i].fAllocated = active;
++    else gBullets[i].fAllocated = active;
++}
++unsigned last() { return physics ? 49 : 999; }
++void prepare(unsigned shape) {
++    scenario = shape;
++    for (unsigned i = 0; i <= last(); ++i) setSlot(i, FALSE);
++    pieces = {{nullptr, 4, 0, true}};
++    if (!shape) return; // Activating after a zero count must not start a scan.
++    if (shape == 1) {
++        pieces[0].number = last() + 1;
++        for (unsigned i = 0; i <= last(); ++i) { setSlot(i, TRUE); expect(i); }
++    } else if (shape == 2) {
++        pieces[0].number = 1;
++        setSlot(0, TRUE);
++        expect(1); expect(3); expect(last());
++    } else if (shape == 3) {
++        pieces[0].number = 2;
++        setSlot(0, TRUE); setSlot(last(), TRUE);
++    } else {
++        pieces[0].number = 3;
++        for (unsigned i : {0u, 17u, last()}) { setSlot(i, 255); expect(i); }
++    }
++}
++void run(unsigned shape, unsigned at, unsigned rc, unsigned how) {
++    prepare(shape);
++    ++cases; step = 0; fault = at; status = rc; mode = how;
++    const bool fail = at && (pieces[at-1].byCount ? how != 0 : rc == 0);
++    try {
++        auto result = physics ? SavePhysicsTableToSaveGameFile(29) : SaveBulletStructureToSaveGameFile(29);
++        check(how != 4 && result == !fail);
++    } catch (Failure e) {
++        check(how == 4 && e.step == at);
++    }
++    check(step == (fail || how == 4 ? at : pieces.size()));
++}
++}
++extern "C" BOOLEAN __wrap__Z9FileWritejPKvjPj(HWFILE file, const void* ptr, UINT32 n, UINT32* written) {
++    check(file == 29 && ptr && written && step < pieces.size());
++    const auto& p = pieces[step++];
++    check(n == p.len);
++    if (p.ptr) check(ptr == p.ptr);
++    else {
++        unsigned value;
++        std::memcpy(&value, ptr, 4);
++        check(value == p.number);
++    }
++    if (step == 1) {
++        if (!scenario) setSlot(last(), TRUE);
++        if (scenario == 2) { setSlot(0, FALSE); setSlot(1, TRUE); setSlot(2, TRUE); }
++        if (scenario == 3) { setSlot(0, FALSE); setSlot(last(), FALSE); }
++    }
++    if (step == 2 && scenario == 2) {
++        setSlot(2, FALSE); setSlot(3, TRUE); setSlot(last(), TRUE);
++    }
++    *written = n;
++    if (step == fault) {
++        if (mode == 1) --*written;
++        if (mode == 2) ++*written;
++        if (mode == 3) *written = 0;
++    }
++    if (step == fault && mode == 4) throw Failure{step};
++    return step == fault ? status : TRUE;
++}
++int main() {
++    static_assert(sizeof(BULLET) == 672 && SIZEOF_REAL_OBJECT_POD == 243 && NUM_OBJECT_SLOTS == 50);
++    for (int i = 0; i < 1000; ++i) gBullets[i].iBullet = i;
++    for (int i = 0; i < 50; ++i) ObjectSlots[i].iID = i;
++    auto& root = ObjectSlots[17].Obj;
++    root.objectStack.resize(2);
++    auto& children = root.objectStack.back().attachments;
++    children.emplace_back();
++    children.back().usItem = 1;
++    children.back().ubNumberOfObjects = 1;
++    for (bool kind : {false, true}) {
++        physics = kind;
++        for (unsigned s = 0; s <= 4; ++s) run(s, 0, 1, 0);
++        const auto count = pieces.size();
++        for (unsigned at = 1; at <= count; ++at)
++            for (unsigned rc : {0, 1, 2, 255})
++                for (unsigned how = 0; how <= 4; ++how) {
++                    run(4, at, rc, how);
++                    run(4, 0, 1, 0);
++                }
++    }
++    std::printf("PASS: %u live flight writes and followups\n", cases);
++}

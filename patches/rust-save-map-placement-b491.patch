@@ -1,0 +1,594 @@
+diff --git a/Tactical/Soldier Init List.cpp b/Tactical/Soldier Init List.cpp
+--- a/Tactical/Soldier Init List.cpp
++++ b/Tactical/Soldier Init List.cpp
+@@ -84,16 +84,59 @@
+ 
+ void SortSoldierInitList();
+ 
++#if defined(P710_RUST_SAVE) && !defined(_WIN32) && !defined(JA2UB) && !defined(JA2EDITOR) && !defined(INVFIX_Moa)
++#include "ObjectWriteHost.h"
++#include "MapLBERollback.h"
++#include <optional>
++namespace {
++// Scalar events in ja2-core/save/placement.rs order. No engine pointer crosses the ABI.
++enum PlacementOp : UINT8 {
++    PlHead, PlKill, PlRemove, PlReset, PlOriginal, PlListHead,
++    PlNode, PlAllocateBasic, PlCopy, PlFirst, PlLink, PlTail, PlIncrement,
++    PlPresent, PlDecrement, PlFreeBasic, PlFreeDetail, PlSoldier, PlId, PlTactical, PlBreakpoint,
++    PlIsHead, PlIsTail, PlAdvance, PlClearPrev, PlClearTail, PlRetreat, PlUnlink, PlFreeNode,
++    PlMajor, PlOld, PlCurrent, PlPatrol, PlMaximum, PlDetailed, PlPublish,
++    PlCount, PlLimit, PlPrepare, PlReadBasic, PlHasDetail, PlReadDetail, PlReady,
++    PlAlternate, PlSelectOriginal, PlInit, PlZero, PlSelect, PlPatrolGrid, PlStart, PlAdd, PlNodeId,
++    PlDetail, PlDetailGrid, PlInsertion, PlAllocateDetail, PlProfile, PlGroup, PlCow, PlDraw, PlPlay, PlCommit
++};
++UINT32 PlacementListEvent(UINT8 op, UINT32 value, bool) {
++    switch (op) {
++        case PlHead: return gSoldierInitHead != nullptr;
++        case PlKill: KillSoldierInitList(); break;
++        case PlRemove: RemoveSoldierNodeFromInitList(gSoldierInitHead); break;
++        case PlReset: gSoldierInitHead = gSoldierInitTail = nullptr; break;
++        case PlOriginal: return gfOriginalList;
++        case PlListHead:
++            (value ? gOriginalSoldierInitListHead : gAlternateSoldierInitListHead) = gSoldierInitHead;
++            break;
++        case PlMaximum: return MAXPATROLGRIDS;
++        default: return 0;
++    }
++    return 1;
++}
++}
++#endif
++
+ void InitSoldierInitList()
+ {
++#if defined(P710_RUST_SAVE) && !defined(_WIN32) && !defined(JA2UB) && !defined(JA2EDITOR) && !defined(INVFIX_Moa)
++    auto host = &PlacementListEvent;
++    RunHostedWrite(host, ja2_save_placement_init);
++#else
+ 	if( gSoldierInitHead )
+ 		KillSoldierInitList();
+ 	gSoldierInitHead = NULL;
+ 	gSoldierInitTail = NULL;
++#endif
+ }
+ 
+ void KillSoldierInitList()
+ {
++#if defined(P710_RUST_SAVE) && !defined(_WIN32) && !defined(JA2UB) && !defined(JA2EDITOR) && !defined(INVFIX_Moa)
++    auto host = &PlacementListEvent;
++    RunHostedWrite(host, ja2_save_placement_kill);
++#else
+ 	while( gSoldierInitHead )
+ 		RemoveSoldierNodeFromInitList( gSoldierInitHead );
+ 	gSoldierInitHead = NULL;
+@@ -102,13 +145,55 @@
+ 		gOriginalSoldierInitListHead = NULL;
+ 	else
+ 		gAlternateSoldierInitListHead = NULL;
++#endif
+ }
+ 
+ SOLDIERINITNODE* AddBasicPlacementToSoldierInitList ( BASIC_SOLDIERCREATE_STRUCT *pBasicPlacement )
+ {
++#if defined(P710_RUST_SAVE) && !defined(_WIN32) && !defined(JA2UB) && !defined(JA2EDITOR) && !defined(INVFIX_Moa)
++    struct Pending {
++        SOLDIERINITNODE* node = nullptr;
++        ~Pending() {
++            if (node) {
++                if (node->pBasicPlacement) MemFree(node->pBasicPlacement);
++                MemFree(node);
++            }
++        }
++    } pending;
++    auto& node = pending.node;
++    auto host = [&](UINT8 op, UINT32 value, bool map) -> UINT32 {
++        switch (op) {
++            case PlNode:
++                node = static_cast<SOLDIERINITNODE*>(MemAlloc(sizeof(SOLDIERINITNODE)));
++                if (!node) return 0;
++                memset(node, 0, sizeof(*node));
++                break;
++            case PlAllocateBasic:
++                node->pBasicPlacement = static_cast<BASIC_SOLDIERCREATE_STRUCT*>(MemAlloc(sizeof(*pBasicPlacement)));
++                return node->pBasicPlacement != nullptr;
++            case PlCopy: memcpy(node->pBasicPlacement, pBasicPlacement, sizeof(*pBasicPlacement)); break;
++            case PlFirst: gSoldierInitHead = node; break;
++            case PlLink:
++                node->prev = gSoldierInitTail;
++                gSoldierInitTail->next = node;
++                break;
++            case PlTail: gSoldierInitTail = node; break;
++            case PlIncrement: ++gMapInformation.ubNumIndividuals; break;
++            default: return PlacementListEvent(op, value, map);
++        }
++        return 1;
++    };
++    if (!RunHostedWrite(host, ja2_save_placement_add)) return nullptr;
++    auto* result = node;
++    node = nullptr;
++    return result;
++#else
+ 	SOLDIERINITNODE *curr;
+ 	//Allocate memory for node
+ 	curr = (SOLDIERINITNODE*)MemAlloc( sizeof (SOLDIERINITNODE ) );
++#if !defined(_WIN32) && !defined(JA2UB) && !defined(JA2EDITOR) && !defined(INVFIX_Moa)
++	if (!curr) return nullptr;
++#endif
+ 	Assert( curr );
+ 	memset( curr, 0, sizeof( SOLDIERINITNODE ) );
+ 
+@@ -116,6 +201,10 @@
+ 	curr->pBasicPlacement = ( BASIC_SOLDIERCREATE_STRUCT* )MemAlloc( sizeof( BASIC_SOLDIERCREATE_STRUCT ) );
+ 	if( !curr->pBasicPlacement )
+ 	{
++#if !defined(_WIN32) && !defined(JA2UB) && !defined(JA2EDITOR) && !defined(INVFIX_Moa)
++		MemFree(curr);
++		return nullptr;
++#endif
+ 		AssertMsg( 0, "Failed to allocate memory for AddBasicPlacementToSoldierInitList." );
+ 		return NULL;
+ 	}
+@@ -152,10 +241,48 @@
+ 	if( gfOriginalList )
+ 		gMapInformation.ubNumIndividuals++;
+ 	return curr;
++#endif
+ }
+ 
+ void RemoveSoldierNodeFromInitList( SOLDIERINITNODE *pNode )
+ {
++#if defined(P710_RUST_SAVE) && !defined(_WIN32) && !defined(JA2UB) && !defined(JA2EDITOR) && !defined(INVFIX_Moa)
++    auto host = [&](UINT8 op, UINT32 value, bool map) -> UINT32 {
++        switch (op) {
++            case PlPresent: return pNode != nullptr;
++            case PlDecrement: --gMapInformation.ubNumIndividuals; break;
++            case PlFreeBasic:
++                if (pNode->pBasicPlacement) MemFree(pNode->pBasicPlacement);
++                pNode->pBasicPlacement = nullptr;
++                break;
++            case PlFreeDetail:
++                delete pNode->pDetailedPlacement;
++                pNode->pDetailedPlacement = nullptr;
++                break;
++            case PlSoldier: return pNode->pSoldier != nullptr;
++            case PlId: return pNode->pSoldier->ubID;
++            case PlTactical: TacticalRemoveSoldier(pNode->pSoldier->ubID); break;
++            case PlBreakpoint: DebugBreakpoint(); break;
++            case PlIsHead: return pNode == gSoldierInitHead;
++            case PlIsTail: return pNode == gSoldierInitTail;
++            case PlAdvance: gSoldierInitHead = pNode->next; break;
++            case PlClearPrev: gSoldierInitHead->prev = nullptr; break;
++            case PlClearTail: gSoldierInitTail = nullptr; break;
++            case PlRetreat:
++                gSoldierInitTail = pNode->prev;
++                gSoldierInitTail->next = nullptr;
++                break;
++            case PlUnlink:
++                pNode->prev->next = pNode->next;
++                pNode->next->prev = pNode->prev;
++                break;
++            case PlFreeNode: MemFree(pNode); break;
++            default: return PlacementListEvent(op, value, map);
++        }
++        return 1;
++    };
++    RunHostedWrite(host, ja2_save_placement_remove);
++#else
+ 	if( !pNode )
+ 		return;
+ 	if( gfOriginalList )
+@@ -207,6 +334,7 @@
+ 		pNode->next->prev = pNode->prev;
+ 	}
+ 	MemFree( pNode );
++#endif
+ }
+ 
+ //These serialization functions are assuming the passing of a valid file
+@@ -239,6 +367,32 @@
+ 
+ BOOLEAN BASIC_SOLDIERCREATE_STRUCT::Load(INT8** hBuffer, FLOAT dMajorMapVersion, std::size_t availableBytes)
+ {
++#if defined(P710_RUST_SAVE) && !defined(_WIN32) && !defined(JA2UB) && !defined(JA2EDITOR) && !defined(INVFIX_Moa)
++    if (!hBuffer || !*hBuffer) return FALSE;
++    p710::MapReadCursor input(*hBuffer, availableBytes);
++    BASIC_SOLDIERCREATE_STRUCT loaded{};
++    auto host = [&](UINT8 op, UINT32 value, bool map) -> UINT32 {
++        switch (op) {
++            case PlMajor:
++                static_assert(sizeof(value) == sizeof(dMajorMapVersion));
++                memcpy(&value, &dMajorMapVersion, sizeof(value));
++                return value;
++            case PlOld: {
++                _OLD_BASIC_SOLDIERCREATE_STRUCT old{};
++                if (!input.read(&old, sizeof(old))) return 0;
++                loaded = old;
++                break;
++            }
++            case PlCurrent: return input.read(&loaded, sizeof(loaded));
++            case PlPatrol: return loaded.bPatrolCnt;
++            case PlDetailed: return loaded.fDetailedPlacement;
++            case PlPublish: *this = loaded; *hBuffer = input.cursor; break;
++            default: return PlacementListEvent(op, value, map);
++        }
++        return 1;
++    };
++    return RunHostedWrite(host, ja2_save_placement_basic);
++#else
+ 	if (!hBuffer || !*hBuffer) return FALSE;
+ 	p710::MapReadCursor input(*hBuffer, availableBytes);
+ 	BASIC_SOLDIERCREATE_STRUCT loaded{};
+@@ -254,6 +408,7 @@
+ 	*this = loaded;
+ 	*hBuffer = input.cursor;
+ 	return(TRUE);
++#endif
+ }
+ 
+ BOOLEAN BASIC_SOLDIERCREATE_STRUCT::Save(HWFILE hFile, FLOAT dMajorMapVersion, UINT8 ubMinorMapVersion)
+@@ -292,6 +447,69 @@
+ 
+ BOOLEAN LoadSoldiersFromMap(INT8** hBuffer, FLOAT dMajorMapVersion, UINT8 ubMinorMapVersion, std::size_t availableBytes)
+ {
++#if defined(P710_RUST_SAVE) && !defined(_WIN32) && !defined(JA2UB) && !defined(JA2EDITOR) && !defined(INVFIX_Moa)
++    if (!hBuffer || !*hBuffer) return FALSE;
++    p710::MapReadCursor cursor(*hBuffer, availableBytes);
++    std::vector<BASIC_SOLDIERCREATE_STRUCT> basicRecords;
++    std::vector<SOLDIERCREATE_STRUCT> detailRecords;
++    std::optional<MapLBERollback> rollback;
++    BASIC_SOLDIERCREATE_STRUCT basic;
++    std::optional<SOLDIERCREATE_STRUCT> detail;
++    SOLDIERINITNODE* node = nullptr;
++    auto host = [&](UINT8 op, UINT32 value, bool map) -> UINT32 {
++        switch (op) {
++            case PlCount: return gMapInformation.ubNumIndividuals;
++            case PlLimit: return MAX_INDIVIDUALS;
++            case PlPrepare:
++                basicRecords.resize(value);
++                detailRecords.resize(value);
++                rollback.emplace();
++                break;
++            case PlReadBasic: return cursor.load(basicRecords[value], dMajorMapVersion);
++            case PlHasDetail: return basicRecords[value].fDetailedPlacement;
++            case PlReadDetail: return cursor.load(detailRecords[value], dMajorMapVersion, ubMinorMapVersion);
++            case PlReady:
++                rollback->committed = true;
++                detail.emplace();
++                break;
++            case PlAlternate: UseEditorAlternateList(); break;
++            case PlSelectOriginal: UseEditorOriginalList(); break;
++            case PlInit: InitSoldierInitList(); break;
++            case PlZero: gMapInformation.ubNumIndividuals = 0; break;
++            case PlSelect: basic = basicRecords[value]; break;
++            case PlPatrolGrid: gMapTrn.GetTrnCnt(basic.sPatrolGrid[value]); break;
++            case PlStart: gMapTrn.GetTrnCnt(basic.usStartingGridNo); break;
++            case PlAdd:
++                node = AddBasicPlacementToSoldierInitList(&basic);
++                return node != nullptr;
++            case PlNodeId: node->ubNodeID = value; break;
++            case PlDetailed: return basic.fDetailedPlacement;
++            case PlDetail: *detail = detailRecords[value]; break;
++            case PlDetailGrid: gMapTrn.GetTrnCnt(detail->sPatrolGrid[value]); break;
++            case PlInsertion: gMapTrn.GetTrnCnt(detail->sInsertionGridNo); break;
++            case PlAllocateDetail:
++                node->pDetailedPlacement = new SOLDIERCREATE_STRUCT(*detail);
++                return node->pDetailedPlacement != nullptr;
++            case PlProfile: return detail->ubProfile != NO_PROFILE;
++            case PlGroup:
++                node->pDetailedPlacement->ubCivilianGroup = gMercProfiles[detail->ubProfile].ubCivilianGroup;
++                node->pBasicPlacement->ubCivilianGroup = gMercProfiles[detail->ubProfile].ubCivilianGroup;
++                break;
++            case PlCow: return basic.ubBodyType == COW;
++            case PlDraw: return Random(value);
++            case PlPlay: {
++                CHAR8 path[40];
++                sprintf(path, "Sounds\\\\cowmoo%u.wav", value);
++                PlayJA2SampleFromFile(path, RATE_11025, MIDVOLUME, 1, MIDDLEPAN);
++                break;
++            }
++            case PlCommit: *hBuffer = cursor.cursor; break;
++            default: return PlacementListEvent(op, value, map);
++        }
++        return 1;
++    };
++    return RunHostedWrite(host, ja2_save_placement_load);
++#else
+ 	if (!hBuffer || !*hBuffer) return FALSE;
+ 	const UINT16 count = gMapInformation.ubNumIndividuals;
+ 	if (count > MAX_INDIVIDUALS) return FALSE;
+@@ -338,6 +556,9 @@
+ 		pNode = AddBasicPlacementToSoldierInitList(&tempBasicPlacement);
+ 		if(!pNode)
+ 		{
++#if !defined(_WIN32) && !defined(JA2UB) && !defined(JA2EDITOR) && !defined(INVFIX_Moa)
++			return FALSE;
++#endif
+ 			AssertMsg(0, "Failed to allocate memory for new basic placement in LoadSoldiersFromMap.");
+ 			return(FALSE);
+ 		}
+@@ -374,6 +595,7 @@
+ 	}
+ 	*hBuffer = input.cursor;
+ 	return(TRUE);
++#endif
+ }
+ 
+ BOOLEAN SaveSoldiersToMap(HWFILE hFile, FLOAT dMajorMapVersion, UINT8 ubMinorMapVersion)
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -444,6 +444,7 @@
+                       "${P710_ENGINE_ROOT}/Tactical/Interface Items.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/World Items.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Handle Items.cpp"
++                      "${P710_ENGINE_ROOT}/Tactical/Soldier Init List.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Tactical Save.cpp" APPEND PROPERTY COMPILE_DEFINITIONS
+     "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,p710_engine_Tactical>:P710_RUST_SAVE>")
+   set_property(SOURCE "${P710_ENGINE_ROOT}/Tactical/Squads.cpp" "${P710_ENGINE_ROOT}/Tactical/Vehicles.cpp"
+@@ -458,6 +459,7 @@
+                       "${P710_ENGINE_ROOT}/Tactical/Interface Items.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/World Items.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Handle Items.cpp"
++                      "${P710_ENGINE_ROOT}/Tactical/Soldier Init List.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Tactical Save.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_save_include}")
+   set_property(SOURCE "${P710_ENGINE_ROOT}/Tactical/Turn Based Input.cpp" APPEND PROPERTY COMPILE_DEFINITIONS
+     "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,p710_engine_Tactical>:P710_RUST_POOL_COLLECTION>")
+@@ -1765,6 +1767,19 @@
+   target_link_options(p710_native_map_nested_tests PRIVATE "LINKER:--wrap=${symbol}")
+ endforeach()
+ add_test(NAME save.map_nested_matrix COMMAND p710_native_map_nested_tests)
++
++add_executable(p710_native_placement_list_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_placement_list_tests.cpp")
++target_link_libraries(p710_native_placement_list_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++foreach(symbol IN ITEMS
++    malloc free _Znwm
++    _Z21TacticalRemoveSoldier9SoldierID
++    _Z21PlayJA2SampleFromFilePKcjjjj
++    _Z9NewRandomj)
++  target_link_options(p710_native_placement_list_tests PRIVATE "LINKER:--wrap=${symbol}")
++endforeach()
++add_test(NAME save.placement_list_matrix COMMAND p710_native_placement_list_tests)
+ 
+ add_executable(p710_native_npc_temp_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_npc_temp_tests.cpp")
+diff --git a/tests/native-core/native_placement_list_tests.cpp b/tests/native-core/native_placement_list_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_placement_list_tests.cpp
+@@ -0,0 +1,234 @@
++#include "native_map_soldiercreate.h"
++#include "Soldier Init List.h"
++#include "Map Information.h"
++#include "SaveLoadGame.h"
++#include "Items.h"
++#include "GameSettings.h"
++#include "Soldier Profile.h"
++#include "Sound Control.h"
++#include "worlddef.h"
++#include "Overhead.h"
++#include "Animation Data.h"
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <new>
++#include <random>
++#include <vector>
++
++extern int gLastLBEUniqueID;
++extern BOOLEAN gfOriginalList;
++extern SOLDIERINITNODE *gOriginalSoldierInitListHead, *gAlternateSoldierInitListHead;
++extern std::mt19937 gRandomNumberGenerator;
++namespace {
++#define CHECK(x) do { if (!(x)) { std::fprintf(stderr,"placement line %d: %s\n",__LINE__,#x); std::abort(); } } while (0)
++using Bytes=std::vector<INT8>;
++using Basic=BASIC_SOLDIERCREATE_STRUCT;
++using Node=SOLDIERINITNODE;
++int failAt, allocations, released, sounds, draws, tactical;
++void* pending;
++bool failDetail, armed, nested;
++UINT32 sample;
++void put(Bytes& b,size_t pos,UINT32 n,unsigned width=4) {
++    for(unsigned i=0;i<width;++i)b.at(pos+i)=INT8(n>>(8*i));
++}
++template<class T> void append(Bytes& b,const T& t) {
++    const auto* p=reinterpret_cast<const INT8*>(&t);
++    b.insert(b.end(),p,p+sizeof(t));
++}
++void checkList(std::initializer_list<Node*> nodes,unsigned count) {
++    CHECK(gMapInformation.ubNumIndividuals==count);
++    CHECK(gSoldierInitHead==(gfOriginalList?gOriginalSoldierInitListHead:gAlternateSoldierInitListHead));
++    auto* p=gSoldierInitHead;
++    Node* prev=nullptr;
++    for(auto* expected:nodes) {
++        CHECK(p && p==expected && p->prev==prev && p->pBasicPlacement);
++        prev=p;p=p->next;
++    }
++    CHECK(!p && gSoldierInitTail==prev);
++}
++Node* add(INT32 grid) {
++    Basic b{};b.usStartingGridNo=grid;
++    auto* p=AddBasicPlacementToSoldierInitList(&b);
++    CHECK(p && p->pBasicPlacement!=&b && !p->pDetailedPlacement && !p->pSoldier);
++    b.usStartingGridNo=0;
++    CHECK(p->pBasicPlacement->usStartingGridNo==grid);
++    return p;
++}
++void lists() {
++    RemoveSoldierNodeFromInitList(nullptr);
++    auto *a=add(1),*b=add(2),*c=add(3),*d=add(4);
++    checkList({a,b,c,d},4);
++    UseEditorAlternateList();
++    auto *e=add(5),*f=add(6),*g=add(7);
++    checkList({e,f,g},4);
++    RemoveSoldierNodeFromInitList(e);checkList({f,g},4);
++    UseEditorOriginalList();
++    RemoveSoldierNodeFromInitList(c);checkList({a,b,d},3);
++    RemoveSoldierNodeFromInitList(d);checkList({a,b},2);
++    a->pDetailedPlacement=new SOLDIERCREATE_STRUCT;
++    a->pSoldier=&Menptr[20];a->pSoldier->ubID=20;
++    RemoveSoldierNodeFromInitList(a);
++    CHECK(tactical==1 && nested);checkList({b},1);
++    InitSoldierInitList();checkList({},0);
++    UseEditorAlternateList();checkList({f,g},0);
++    KillSoldierInitList();checkList({},0);
++    UseEditorOriginalList();InitSoldierInitList();checkList({},0);
++}
++void basics() {
++    Basic target{};target.usStartingGridNo=51;
++    INT8* nil=nullptr;
++    CHECK(!target.Load(nullptr,7,0) && !target.Load(&nil,7,0));
++    CHECK(!LoadSoldiersFromMap(nullptr,7,31,0) && !LoadSoldiersFromMap(&nil,7,31,0));
++    for(float major:{5.f,6.99f,7.f,8.f}) for(int patrol:{-1,0,int(MAXPATROLGRIDS),int(MAXPATROLGRIDS)+1})
++    for(int flag:{0,1,2}) {
++        _OLD_BASIC_SOLDIERCREATE_STRUCT old{};Basic modern{};
++        old.bPatrolCnt=modern.bPatrolCnt=patrol;
++        old.fDetailedPlacement=modern.fDetailedPlacement=flag;
++        old.sStartingGridNo=-7;modern.usStartingGridNo=90000;
++        old.sPatrolGrid[0]=-9;modern.sPatrolGrid[0]=100000;
++        Bytes wire;
++        if(major<7)append(wire,old);else append(wire,modern);
++        auto* p=wire.data();target.usStartingGridNo=51;
++        CHECK(!target.Load(&p,major,wire.size()-1) && p==wire.data() && target.usStartingGridNo==51);
++        bool ok=patrol>=0 && patrol<=MAXPATROLGRIDS && flag<=1;
++        CHECK(bool(target.Load(&p,major,wire.size()))==ok);
++        CHECK(p==wire.data()+(ok?wire.size():0));
++        CHECK(target.usStartingGridNo==(ok?(major<7?-7:90000):51));
++        if(ok)CHECK(target.sPatrolGrid[0]==(major<7?-9:100000));
++    }
++}
++void record(Bytes& b,int profile,bool cow,bool lbe=false) {
++    Basic x{};x.usStartingGridNo=12;x.ubCivilianGroup=3;
++    x.fDetailedPlacement=profile>=0;x.ubBodyType=cow?COW:0;
++    for(int i=0;i<MAXPATROLGRIDS;++i)x.sPatrolGrid[i]=i+1;
++    append(b,x);
++    if(profile<0)return;
++    auto at=b.size();b.resize(at+267);b[at+1]=INT8(profile);
++    put(b,at+12,23);
++    for(int i=0;i<MAXPATROLGRIDS;++i)put(b,at+184+4*i,i+2);
++    if(!lbe)return;
++    put(b,at+263,1);at=b.size();b.resize(at+61);
++    put(b,at,7,2);b[at+2]=1;put(b,at+5,1);b[at+11]=-1;put(b,at+13,100);
++    LBENODE n;
++    auto offset=[&](auto& field){return reinterpret_cast<char*>(&field)-reinterpret_cast<char*>(&n);};
++    at=b.size();b.resize(at+offset(n.endOfPOD)+12);
++    put(b,at+offset(n.uniqueID),100);
++}
++bool load(Bytes& b,unsigned count,size_t length) {
++    auto copy=b;
++    auto* p=b.data();gMapInformation.ubNumIndividuals=count;
++    bool ok=LoadSoldiersFromMap(&p,7,31,length);
++    CHECK(p==b.data()+(ok?length:0) && copy==b);
++    return ok;
++}
++void sections() {
++    Item[7].usItemClass=IC_LBEGEAR;
++    gMercProfiles[57].ubCivilianGroup=9;
++    LBEArray.emplace_back();LBEArray.back().uniqueID=19;gLastLBEUniqueID=20;
++    Bytes b;record(b,57,true,true);record(b,NO_PROFILE,true);record(b,-1,false);
++    auto* first=add(90);UseEditorAlternateList();auto* alt=add(91);
++    auto rng=gRandomNumberGenerator;
++    CHECK(!load(b,MAX_INDIVIDUALS+1,b.size()));
++    CHECK(!load(b,3,b.size()-1));checkList({alt},3);
++    CHECK(!gfOriginalList && gOriginalSoldierInitListHead==first && !sounds && !draws);
++    CHECK(LBEArray.size()==1 && gLastLBEUniqueID==20 && rng==gRandomNumberGenerator);
++    CHECK(gMapTrn.SetTrnPar(160,160,180,180));
++    CHECK(load(b,3,b.size()));
++    gMapTrn.DisableTrn();
++    CHECK(gfOriginalList && !gAlternateSoldierInitListHead);
++    auto *a=gSoldierInitHead,*c=gSoldierInitTail;
++    CHECK(a && a->next && c);checkList({a,a->next,c},3);
++    CHECK(a->ubNodeID==0 && a->next->ubNodeID==1 && c->ubNodeID==2);
++    auto *x=a->pBasicPlacement;auto *y=a->pDetailedPlacement;
++    CHECK(y && y->ubProfile==57 && y->ubCivilianGroup==9 && x->ubCivilianGroup==9);
++    CHECK(x->usStartingGridNo==1822 && y->sInsertionGridNo==1833);
++    for(int i=0;i<MAXPATROLGRIDS;++i)CHECK(x->sPatrolGrid[i]==1811+i && y->sPatrolGrid[i]==1812+i);
++    CHECK(a->next->pBasicPlacement->ubCivilianGroup==3 && !c->pDetailedPlacement);
++    CHECK(y->Inv.size()==1 && y->Inv[0].usItem==7 && LBEArray.size()==2 && gLastLBEUniqueID==101);
++    CHECK(draws==1 && sounds==1 && sample==unsigned(std::uniform_int_distribution<int>(0,2)(rng)));
++    CHECK(rng==gRandomNumberGenerator);
++    CHECK(load(b,0,0));checkList({},UINT16(0-3));
++    CHECK(draws==1 && sounds==1);
++    gMapInformation.ubNumIndividuals=0;LBEArray.clear();
++}
++#ifndef ORIGINAL497
++void failures() {
++    Basic basic{};
++    for(int at:{1,2}) {
++        allocations=released=0;failAt=at;
++        CHECK(!AddBasicPlacementToSoldierInitList(&basic));failAt=0;
++        CHECK(allocations==at && released==at-1 && !pending);checkList({},0);
++    }
++    Bytes b;record(b,57,true,true);record(b,-1,false);
++    gLastLBEUniqueID=20;
++    allocations=released=0;failAt=4;
++    CHECK(!load(b,2,b.size()));failAt=0;
++    CHECK(released==1 && !pending && allocations==4);
++    checkList({gSoldierInitHead},1);
++    CHECK(gSoldierInitHead->pDetailedPlacement && LBEArray.size()==1 && gLastLBEUniqueID==101);
++    CHECK(sounds==1 && draws==1);
++    CHECK(load(b,2,b.size()));checkList({gSoldierInitHead,gSoldierInitTail},2);
++    CHECK(LBEArray.size()==2 && sounds==2 && draws==2);
++    KillSoldierInitList();LBEArray.clear();
++    auto* p=b.data();gMapInformation.ubNumIndividuals=2;
++    failDetail=true;
++    try {LoadSoldiersFromMap(&p,7,31,b.size());CHECK(false);}
++    catch(const std::bad_alloc&) {CHECK(armed && p==b.data());}
++    failDetail=armed=false;
++    checkList({gSoldierInitHead},1);
++    CHECK(!gSoldierInitHead->pDetailedPlacement && LBEArray.size()==1 && sounds==2);
++    CHECK(load(b,2,b.size()));checkList({gSoldierInitHead,gSoldierInitTail},2);
++    KillSoldierInitList();LBEArray.clear();
++}
++#endif
++}
++extern "C" {
++void* __real_malloc(size_t);
++void* __wrap_malloc(size_t n) {
++    if(failDetail && n==sizeof(Node))armed=true;
++    if(!failAt || (n!=sizeof(Node) && n!=sizeof(Basic)))return __real_malloc(n);
++    if(++allocations==failAt)return nullptr;
++    void* p=__real_malloc(n);
++    if(allocations==failAt-1)pending=p;
++    return p;
++}
++void __real_free(void*);
++void __wrap_free(void* p) {
++    if(p && p==pending){pending=nullptr;++released;}
++    __real_free(p);
++}
++void* __real__Znwm(size_t);
++void* __wrap__Znwm(size_t n) {
++    if(armed && n==sizeof(SOLDIERCREATE_STRUCT))throw std::bad_alloc();
++    return __real__Znwm(n);
++}
++BOOLEAN __wrap__Z21TacticalRemoveSoldier9SoldierID(SoldierID id) {
++    CHECK(id.i==20 && !gSoldierInitHead->pBasicPlacement && !gSoldierInitHead->pDetailedPlacement);
++    CHECK(gMapInformation.ubNumIndividuals==1);
++    ++tactical;
++    Basic x{};auto* p=reinterpret_cast<INT8*>(&x);Basic out{};
++    nested=out.Load(&p,7,sizeof(x));
++    return TRUE;
++}
++UINT32 __real__Z9NewRandomj(UINT32);
++UINT32 __wrap__Z9NewRandomj(UINT32 limit) {
++    CHECK(limit==3 && draws==sounds);++draws;
++    return sample=__real__Z9NewRandomj(limit);
++}
++UINT32 __wrap__Z21PlayJA2SampleFromFilePKcjjjj(const CHAR8* file,UINT32 rate,UINT32 volume,UINT32 loops,UINT32 pan) {
++    char expected[40];std::sprintf(expected,"Sounds\\\\cowmoo%u.wav",sample+1);
++    CHECK(!std::strcmp(file,expected) && rate==RATE_11025 && volume==MIDVOLUME && loops==1 && pan==MIDDLEPAN);
++    CHECK(++sounds==draws && gSoldierInitTail && gSoldierInitTail->ubNodeID+1==gMapInformation.ubNumIndividuals);
++    return 0;
++}
++}
++int main() {
++    guiCurrentSaveGameVersion=187;gGameExternalOptions.fNewRandom=TRUE;
++    gRandomNumberGenerator.seed(497);
++    lists();basics();sections();
++#ifndef ORIGINAL497
++    failures();
++#endif
++    std::puts("PASS: soldier placement lists, sound and retries");
++}

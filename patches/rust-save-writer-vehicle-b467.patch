@@ -1,0 +1,308 @@
+diff --git a/Tactical/Vehicles.cpp b/Tactical/Vehicles.cpp
+--- a/Tactical/Vehicles.cpp
++++ b/Tactical/Vehicles.cpp
+@@ -41,6 +41,7 @@
+ #include "BufferMan.h"
+ #ifdef P710_RUST_SAVE
+ #include "ja2_save.h"
++#include "ObjectWriteHost.h"
+ #endif
+ 
+ //INT8 gubVehicleMovementGroups[ MAX_VEHICLES ];
+@@ -2272,6 +2273,46 @@
+ 
+ BOOLEAN SaveVehicleInformationToSaveGameFile( HWFILE hFile )
+ {
++#ifdef P710_RUST_SAVE
++	static_assert(sizeof(VEHICLETYPE) == 176 && sizeof(PathSt) == 32 && sizeof(BOOLEAN) == 1);
++	PathSt* cursor = nullptr;
++	auto write = [hFile](const void* data, UINT32 size) {
++		UINT32 bytes = 0;
++		FileWrite(hFile, data, size, &bytes);
++		return bytes;
++	};
++	// vehicle::write owns both passes. No reference into the list survives a write.
++	auto event = [&](uint8_t op, uint32_t value, bool) -> uint32_t {
++		switch (op) {
++		case 0: return write(&ubNumberOfVehicles, sizeof ubNumberOfVehicles);
++		case 1: return ubNumberOfVehicles;
++		case 2: return write(&pVehicleList[value].fValid, sizeof(BOOLEAN));
++		case 3: return pVehicleList[value].fValid;
++		case 4: {
++			VEHICLETYPE copy;
++			memcpy(&copy, &pVehicleList[value], sizeof copy);
++			Ja2VehicleSeats seats{};
++			for (unsigned i = 0; i < MAXPASSENGERS; ++i) {
++				const auto* passenger = copy.pPassengers[i];
++				if (!passenger) continue;
++				seats.occupied |= 1u << i;
++				seats.profiles[i] = passenger->ubProfile;
++			}
++			const auto saved = ja2_save_vehicle_encode(seats);
++			for (unsigned i = 0; i < MAXPASSENGERS; ++i)
++				copy.pPassengers[i] = reinterpret_cast<SOLDIERTYPE*>(
++					static_cast<std::uintptr_t>(saved.codes[i]));
++			return write(&copy, sizeof copy);
++		}
++		case 5: cursor = pVehicleList[value].pMercPath; return cursor != nullptr;
++		case 6: cursor = cursor->pNext; return cursor != nullptr;
++		case 7: return write(&value, sizeof value);
++		case 8: return write(cursor, sizeof *cursor);
++		default: return 0;
++		}
++	};
++	return RunHostedWrite(event, ja2_save_vehicle_write);
++#else
+ 	UINT32	uiNumBytesWritten;
+ 	PathStPtr	pTempPathPtr;
+ 	UINT32		uiNodeCount=0;
+@@ -2303,20 +2344,6 @@
+ 			memcpy( &TempVehicle, &pVehicleList[cnt], sizeof( VEHICLETYPE ) );
+ 
+ 			//loop through the passengers
+-#ifdef P710_RUST_SAVE
+-			Ja2VehicleSeats seats{};
+-			for (ubPassengerCnt = 0; ubPassengerCnt < MAXPASSENGERS; ++ubPassengerCnt)
+-			{
+-				const auto* passenger = pVehicleList[cnt].pPassengers[ubPassengerCnt];
+-				if (!passenger) continue;
+-				seats.occupied |= 1u << ubPassengerCnt;
+-				seats.profiles[ubPassengerCnt] = passenger->ubProfile;
+-			}
+-			const auto saved = ja2_save_vehicle_encode(seats);
+-			for (ubPassengerCnt = 0; ubPassengerCnt < MAXPASSENGERS; ++ubPassengerCnt)
+-				TempVehicle.pPassengers[ubPassengerCnt] = reinterpret_cast<SOLDIERTYPE*>(
+-					static_cast<std::uintptr_t>(saved.codes[ubPassengerCnt]));
+-#else
+ 			for( ubPassengerCnt=0; ubPassengerCnt<10; ubPassengerCnt++)
+ 			{
+ 				TempVehicle.pPassengers[ ubPassengerCnt ] = ( SOLDIERTYPE * )NO_PROFILE;
+@@ -2332,7 +2359,6 @@
+ 					TempVehicle.pPassengers[ ubPassengerCnt ] = ( SOLDIERTYPE * ) pVehicleList[cnt].pPassengers[ ubPassengerCnt ]->ubProfile;
+ 				}
+ 			}
+-#endif
+ 
+ 			//save the vehicle info
+ 			FileWrite( hFile, &TempVehicle, sizeof( VEHICLETYPE ), &uiNumBytesWritten );
+@@ -2373,6 +2399,7 @@
+ 	}
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ 
+@@ -2813,6 +2840,18 @@
+ 
+ BOOLEAN NewSaveVehicleMovementInfoToSavedGameFile( HWFILE hFile )
+ {
++#ifdef P710_RUST_SAVE
++	auto event = [hFile](uint8_t op, uint32_t index, bool) -> uint32_t {
++		if (op == 0) {
++			const auto plan = ja2_save_vehicle_groups(0);
++			return plan.create ? 0 : plan.stored;
++		}
++		UINT32 bytes = 0;
++		FileWrite(hFile, &gubVehicleMovementGroups[index], sizeof(INT8), &bytes);
++		return bytes;
++	};
++	return RunHostedWrite(event, ja2_save_vehicle_movement_write);
++#else
+ 	UINT32	uiNumBytesWritten = 0;
+ 	//Save all the vehicle movement id's
+ //	FileWrite( hFile, gubVehicleMovementGroups, sizeof( INT8 ) * MAX_VEHICLES, &uiNumBytesWritten );
+@@ -2820,13 +2859,7 @@
+ //	{
+ //		return(FALSE);
+ //	}
+-#ifdef P710_RUST_SAVE
+-	const auto plan = ja2_save_vehicle_groups(0);
+-	if (plan.stored + plan.create != MAX_VEHICLES || plan.create) return FALSE;
+-	for (int cnt = 0; cnt < plan.stored; ++cnt) {
+-#else
+ 	for (int cnt=0; cnt<MAX_VEHICLES; ++cnt) {
+-#endif
+ 		FileWrite( hFile, &gubVehicleMovementGroups[cnt], sizeof( INT8 ), &uiNumBytesWritten );
+ 		if( uiNumBytesWritten != sizeof( INT8 ) ) {
+ 			return(FALSE);
+@@ -2834,6 +2867,7 @@
+ 	}
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1030,6 +1030,16 @@
+   add_test(NAME save.general_span_dispatch COMMAND p710_native_general_save_tests --general-span-dispatch)
+   add_test(NAME save.general_dispatch COMMAND p710_native_general_save_tests --general-dispatch)
+ endif()
++
++add_executable(p710_native_vehicle_write_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_vehicle_write_tests.cpp")
++target_link_libraries(p710_native_vehicle_write_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++target_link_options(p710_native_vehicle_write_tests PRIVATE "LINKER:--wrap=_Z9FileWritejPKvjPj" "LINKER:--wrap=_Z9FileClosej")
++if(P710_RUST_SAVE)
++  target_compile_definitions(p710_native_vehicle_write_tests PRIVATE P710_RUST_SAVE)
++endif()
++add_test(NAME save.vehicle_write_matrix COMMAND p710_native_vehicle_write_tests)
+ 
+ add_executable(p710_native_schedule_write_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_schedule_write_tests.cpp")
+diff --git a/tests/native-core/native_vehicle_write_tests.cpp b/tests/native-core/native_vehicle_write_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_vehicle_write_tests.cpp
+@@ -0,0 +1,147 @@
++#include "BufferMan.h"
++#include "Soldier Profile.h"
++#include "Strategic Pathing.h"
++#include "Vehicles.h"
++#include "Overhead.h"
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <vector>
++#ifdef VEHICLE_TRACE
++#include <new>
++#include <sys/mman.h>
++#endif
++
++namespace {
++struct Failure {unsigned at;};
++struct Piece {unsigned bytes,id,value;};
++std::vector<Piece> plan;
++unsigned cases,step,layout,fault,mode,status;
++VEHICLETYPE cars[255],other[3];
++PathSt* nodes;
++void check(bool ok) {
++    if (!ok) {
++        std::fprintf(stderr,"vehicle case %u step %u layout %u fault %u mode %u\n",cases,step,layout,fault,mode);
++        std::abort();
++    }
++}
++void trace(const void* ptr,unsigned n,unsigned out,unsigned rc) {
++#ifdef VEHICLE_TRACE
++    const unsigned record[]={cases,step,layout,n,out,rc,mode};
++    std::fwrite(record,sizeof record,1,stdout);
++    std::fwrite(ptr,1,n,stdout);
++#else
++    (void)ptr; (void)n; (void)out; (void)rc;
++#endif
++}
++void run(unsigned setting,unsigned at=0,unsigned rc=1,unsigned how=0) {
++    ++cases; step=0; layout=setting; fault=at; status=rc; mode=how;
++    const unsigned counts[]={0,255,3,1,3,2,1,1,1,0,1,10};
++    ubNumberOfVehicles=UINT8(counts[layout]);
++    pVehicleList=ubNumberOfVehicles?cars:nullptr;
++    for (unsigned i=0;i<5;i++) {
++        auto& p=nodes[i];
++        std::memset(&p,0,sizeof p);
++        p.uiSectorId=100+i;p.uiEta=70000+i;p.fSpeed=UINT8(i);
++        p.pNext=i==1 || i==4?nullptr:nodes+i+1;
++        p.pPrev=i==0 || i==2?nullptr:nodes+i-1;
++    }
++    plan.clear();
++    if (layout==9) {
++        for (unsigned j=0;j<10;j++) {
++            gubVehicleMovementGroups[j]=INT8(j-5);
++            plan.push_back({1,j,UINT8(j==9?99:j-5)});
++        }
++    } else plan.push_back({1,255,ubNumberOfVehicles});
++    for (unsigned i=0;i<ubNumberOfVehicles || (layout==3 && i<3);i++) {
++        auto& car=cars[i];
++        std::memset(static_cast<void*>(&car),0,sizeof car);
++        car.sGridNo=80000+i;
++        car.fValid=layout==1?0:layout==5?UINT8(i):layout==11?1:i==1?0:255;
++        car.pMercPath=i || layout==10 || layout==11?nullptr:layout==7?nodes+1:nodes;
++        for (unsigned j=0;j<10;j++) if (j!=4) car.pPassengers[j]=&Menptr[j];
++        if (layout==5) {
++            std::memcpy(static_cast<void*>(&other[i]),&car,sizeof car);
++            other[i].sGridNo+=1000;other[i].fValid=UINT8(!i);
++        }
++        if (layout==4 && i>0) continue;
++        plan.push_back({1,i,layout==5 && i==1?0u:unsigned(car.fValid)});
++        if (layout==5?i!=0:!car.fValid) continue;
++        plan.push_back({176,i,0});
++        unsigned count=i || layout==10 || layout==11?0:layout==6?3:layout==7?1:2;
++        plan.push_back({4,i,count});
++        if (layout==6 || layout==7 || layout==10) {
++            for (unsigned j=2;j<5;j++) plan.push_back({32,j,0});
++        } else if (count) {
++            plan.push_back({32,0,0});plan.push_back({32,layout==8?4u:1u,0});
++        }
++    }
++    try {
++        auto result=layout==9?NewSaveVehicleMovementInfoToSavedGameFile(29):SaveVehicleInformationToSaveGameFile(29);
++        check(mode!=4 && result==(mode==0));
++    } catch (Failure e) {check(mode==4 && e.at==fault);}
++    check(step==(mode?at:plan.size()));
++}
++}
++extern "C" void __wrap__Z9FileClosej(HWFILE) {check(false);}
++extern "C" BOOLEAN __wrap__Z9FileWritejPKvjPj(HWFILE f,const void* ptr,UINT32 n,UINT32* out) {
++    check(f==29 && ptr && out && ++step<=plan.size());
++    const auto e=plan[step-1];
++    check(n==e.bytes);
++    if (n==1) {
++        check(*static_cast<const UINT8*>(ptr)==e.value);
++        if (layout==9) check(ptr==&gubVehicleMovementGroups[e.id]);
++        else if (step==1) check(ptr==&ubNumberOfVehicles);
++        else check(ptr==&pVehicleList[e.id].fValid);
++    } else if (n==176) {
++        VEHICLETYPE copy;
++        auto& src=pVehicleList[e.id];
++        check(ptr!=&src && src.sGridNo==INT32(80000+e.id+(layout==5?1000:0)));
++        std::memcpy(static_cast<void*>(&copy),&src,n);
++        for (unsigned j=0;j<10;j++) {
++            check(src.pPassengers[j]==(j==4?nullptr:&Menptr[j]));
++            copy.pPassengers[j]=reinterpret_cast<SOLDIERTYPE*>(std::uintptr_t(j==4?200:Menptr[j].ubProfile));
++        }
++        check(!std::memcmp(ptr,&copy,n));
++    } else if (n==4) check(*static_cast<const UINT32*>(ptr)==e.value);
++    else check(ptr==nodes+e.id);
++    *out=n;
++    if (step==fault) {
++        if (mode==1) --*out;
++        if (mode==2) ++*out;
++        if (mode==3) *out=0;
++    }
++    const auto rc=step==fault?status:1u;
++    trace(ptr,n,*out,rc);
++    if (layout==3 && step==1) ubNumberOfVehicles=3;
++    if (layout==4 && step==6) ubNumberOfVehicles=1;
++    if (layout==5 && step==2) pVehicleList=other;
++    if (layout==6 && step==3) cars[0].pMercPath=nodes+2;
++    if ((layout==7 || layout==10) && step==4) cars[0].pMercPath=nodes+2;
++    if (layout==8 && step==5) nodes[0].pNext=nodes+4;
++    if (layout==9 && step==1) gubVehicleMovementGroups[9]=99;
++    if (step==fault && mode==4) throw Failure{step};
++    return rc;
++}
++int main() {
++    static_assert(sizeof(VEHICLETYPE)==176 && sizeof(PathSt)==32);
++#ifdef VEHICLE_TRACE
++    auto address=reinterpret_cast<void*>(0x420000000000ULL);
++    check(mmap(address,65536,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE,-1,0)==address);
++    nodes=new(address) PathSt[5];
++#else
++    static PathSt storage[5];
++    nodes=storage;
++#endif
++    const UINT8 codes[]={0,200,255,1,2,3,4,5,6,7};
++    for (unsigned i=0;i<10;i++) Menptr[i].ubProfile=codes[i];
++    for (unsigned i=0;i<12;i++) run(i);
++    for (unsigned kind:{2,9})
++        for (unsigned at=1;at<=10;++at)
++            for (unsigned rc:{0,1,2,255})
++                for (unsigned how=0;how<=4;++how) {
++                    run(kind,at,rc,how);run(kind);
++                }
++    pVehicleList=nullptr;ubNumberOfVehicles=0;
++    std::printf("PASS: %u vehicle writes, live seats, paths and groups\n",cases);
++}

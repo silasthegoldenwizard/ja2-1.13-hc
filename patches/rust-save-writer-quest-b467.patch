@@ -1,0 +1,232 @@
+diff --git a/Ja2/SaveEntry.inc b/Ja2/SaveEntry.inc
+--- a/Ja2/SaveEntry.inc
++++ b/Ja2/SaveEntry.inc
+@@ -7,6 +7,7 @@
+     Ja2WriterPostalPlan writerPostalPlan{};
+     Ja2WriterCombatPlan writerCombatPlan{};
+     Ja2WriterMilitiaPlan writerMilitiaPlan{};
++    Ja2WriterQuestPlan writerQuestPlan{};
+     {
+         static_assert(INT_MIN == INT32_MIN && INT_MAX == INT32_MAX && UINT8_MAX == 255);
+         static_assert(NUM_SAVE_GAMES == 255 && EARLIST_SPECIAL_SAVE == 247 && SAVE__END_TURN_NUM == 248);
+@@ -82,6 +83,12 @@
+                     ready = ja2_save_writer_militia_plan_confirm(writerMilitiaPlan) == 1;
+                 }
+                 if (!ready) return FALSE;
++                ready = false;
++                for (unsigned attempt = 0; attempt < 2 && !ready; ++attempt) {
++                    writerQuestPlan = ja2_save_writer_quest_plan();
++                    ready = ja2_save_writer_quest_plan_confirm(writerQuestPlan) == 1;
++                }
++                if (!ready) return FALSE;
+                 alreadySaving = true;
+                 break;
+             }
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -6221,6 +6221,9 @@
+ 
+ 
+ 	//save the underground information
++#ifdef P710_RUST_SAVE
++#include "SaveWriterQuest.inc"
++#else
+ 	if( !SaveUnderGroundSectorInfoToSaveGame( hFile ) )
+ 	{
+ 		ScreenMsg( FONT_MCOLOR_WHITE, MSG_ERROR, L"ERROR writing underground info");
+@@ -6319,6 +6322,7 @@
+ 	#ifdef JA2BETAVERSION
+ 		SaveGameFilePosition( FileGetPos( hFile ), "NPC Info" );
+ 	#endif
++#endif
+ 
+ 
+ 
+diff --git a/Ja2/SaveWriterQuest.inc b/Ja2/SaveWriterQuest.inc
+new file mode 100644
+--- /dev/null
++++ b/Ja2/SaveWriterQuest.inc
+@@ -0,0 +1,64 @@
++    // All edges were confirmed before alreadySaving. Zero enters the key table.
++    for (unsigned action = writerQuestPlan.next[0]; action != 0; ) {
++        BOOLEAN ok = TRUE;
++        switch (action) {
++        case 1: ok = SaveUnderGroundSectorInfoToSaveGame(hFile); break;
++        case 2: ok = SaveSquadInfoToSavedGameFile(hFile); break;
++        case 3: ok = SaveStrategicMovementGroupsToSaveGameFile(hFile); break;
++        case 4: ok = SaveMapTempFilesToSavedGameFile(hFile); break;
++        case 5: ok = SaveQuestInfoToSavedGameFile(hFile); break;
++        case 6: ok = SaveLUAModderDataToSavedGameFile(hFile); break;
++        case 7: ok = SaveOppListInfoToSavedGame(hFile); break;
++        case 8: ok = SaveMapScreenMessagesToSaveGameFile(hFile); break;
++        case 9: ok = SaveNPCInfoToSaveGameFile(hFile); break;
++#ifdef JA2BETAVERSION
++        case 10: SaveGameFilePosition(FileGetPos(hFile), "Underground Information"); break;
++        case 11: SaveGameFilePosition(FileGetPos(hFile), "Squad Info"); break;
++        case 12: SaveGameFilePosition(FileGetPos(hFile), "Strategic Movement Groups"); break;
++        case 13: SaveGameFilePosition(FileGetPos(hFile), "All the Map Temp files"); break;
++        case 14: SaveGameFilePosition(FileGetPos(hFile), "Quest Info"); break;
++        case 15: SaveGameFilePosition(FileGetPos(hFile), "LUA Modder Data"); break;
++        case 16: SaveGameFilePosition(FileGetPos(hFile), "OppList info"); break;
++        case 17: SaveGameFilePosition(FileGetPos(hFile), "MapScreen Messages"); break;
++        case 18: SaveGameFilePosition(FileGetPos(hFile), "NPC Info"); break;
++#endif
++        case 19:
++#if LOADSAVEGAME_LOGTIME
++            TimingLog("SaveStrategicMovementGroupsToSaveGameFile", 3);
++#endif
++            break;
++        case 20:
++#if LOADSAVEGAME_LOGTIME
++            TimingLog("SaveMapTempFilesToSavedGameFile", 6);
++#endif
++            break;
++        case 21:
++            ScreenMsg(FONT_MCOLOR_WHITE, MSG_ERROR, L"ERROR writing underground info");
++            goto FAILED_TO_SAVE;
++        case 22:
++            ScreenMsg(FONT_MCOLOR_WHITE, MSG_ERROR, L"ERROR writing squad info");
++            goto FAILED_TO_SAVE;
++        case 23:
++            ScreenMsg(FONT_MCOLOR_WHITE, MSG_ERROR, L"ERROR writing strategic movements");
++            goto FAILED_TO_SAVE;
++        case 24:
++            ScreenMsg(FONT_MCOLOR_WHITE, MSG_ERROR, L"ERROR writing map temp files");
++            goto FAILED_TO_SAVE;
++        case 25:
++            ScreenMsg(FONT_MCOLOR_WHITE, MSG_ERROR, L"ERROR writing quest info");
++            goto FAILED_TO_SAVE;
++        case 26:
++            ScreenMsg(FONT_MCOLOR_WHITE, MSG_ERROR, L"ERROR writing lUA modder data");
++            goto FAILED_TO_SAVE;
++        case 27:
++            ScreenMsg(FONT_MCOLOR_WHITE, MSG_ERROR, L"ERROR writing opplist");
++            goto FAILED_TO_SAVE;
++        case 28:
++            ScreenMsg(FONT_MCOLOR_WHITE, MSG_ERROR, L"ERROR writing map screen messages");
++            goto FAILED_TO_SAVE;
++        case 29:
++            ScreenMsg(FONT_MCOLOR_WHITE, MSG_ERROR, L"ERROR writing NPC info");
++            goto FAILED_TO_SAVE;
++        }
++        action = writerQuestPlan.next[ok ? action : 20 + action];
++    }
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1472,6 +1472,7 @@
+   add_test(NAME save.writer_postal_effects COMMAND p710_native_save_input_tests --writer-postal-effects)
+   add_test(NAME save.writer_combat_effects COMMAND p710_native_save_input_tests --writer-combat-effects)
+   add_test(NAME save.writer_militia_effects COMMAND p710_native_save_input_tests --writer-militia-effects)
++  add_test(NAME save.writer_quest_effects COMMAND p710_native_save_input_tests --writer-quest-effects)
+   add_test(NAME save.save_pause_effects COMMAND p710_native_save_input_tests --save-pause-effects)
+   add_test(NAME save.save_return_effects COMMAND p710_native_save_input_tests --save-return-effects)
+   add_test(NAME save.header_sector_effects COMMAND p710_native_save_input_tests --header-sector-effects)
+@@ -1506,6 +1507,7 @@
+     "LINKER:--wrap=ja2_save_writer_postal_plan" "LINKER:--wrap=ja2_save_writer_postal_plan_confirm"
+     "LINKER:--wrap=ja2_save_writer_combat_plan" "LINKER:--wrap=ja2_save_writer_combat_plan_confirm"
+     "LINKER:--wrap=ja2_save_writer_militia_plan" "LINKER:--wrap=ja2_save_writer_militia_plan_confirm"
++    "LINKER:--wrap=ja2_save_writer_quest_plan" "LINKER:--wrap=ja2_save_writer_quest_plan_confirm"
+     "LINKER:--wrap=ja2_save_return_plan" "LINKER:--wrap=ja2_save_return_plan_confirm"
+     "LINKER:--wrap=ja2_save_header_sector_plan" "LINKER:--wrap=ja2_save_header_sector_plan_confirm"
+     "LINKER:--wrap=ja2_save_description_plan" "LINKER:--wrap=ja2_save_description_plan_confirm"
+diff --git a/tests/native-core/native_save_input_tests.cpp b/tests/native-core/native_save_input_tests.cpp
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -3018,6 +3018,9 @@
+     unsigned plans, checks, fault, edge;
+ } militiaProbe;
+ struct {
++    unsigned plans, checks, fault, edge;
++} questProbe;
++struct {
+     bool active;
+     BOOLEAN paused;
+     UINT32 afterQuery, afterClose;
+@@ -3119,6 +3122,22 @@
+     entryCheck(!alreadySaving && !saving.step && militiaProbe.plans == ++militiaProbe.checks);
+     const auto status = __real_ja2_save_writer_militia_plan_confirm(candidate);
+     return militiaProbe.fault == 4 || (militiaProbe.fault == 3 && militiaProbe.checks == 1) ? 2 : status;
++}
++extern "C" decltype(ja2_save_writer_quest_plan) __real_ja2_save_writer_quest_plan;
++extern "C" Ja2WriterQuestPlan __wrap_ja2_save_writer_quest_plan() {
++    entryCheck(!alreadySaving && !saving.step && militiaProbe.plans &&
++               militiaProbe.plans == militiaProbe.checks && questProbe.plans == questProbe.checks);
++    auto plan = __real_ja2_save_writer_quest_plan();
++    ++questProbe.plans;
++    if (questProbe.fault == 2 || (questProbe.fault == 1 && questProbe.plans == 1))
++        plan.next[questProbe.edge] ^= 1;
++    return plan;
++}
++extern "C" decltype(ja2_save_writer_quest_plan_confirm) __real_ja2_save_writer_quest_plan_confirm;
++extern "C" uint8_t __wrap_ja2_save_writer_quest_plan_confirm(Ja2WriterQuestPlan candidate) {
++    entryCheck(!alreadySaving && !saving.step && questProbe.plans == ++questProbe.checks);
++    const auto status = __real_ja2_save_writer_quest_plan_confirm(candidate);
++    return questProbe.fault == 4 || (questProbe.fault == 3 && questProbe.checks == 1) ? 2 : status;
+ }
+ extern "C" decltype(ja2_save_return_plan) __real_ja2_save_return_plan;
+ extern "C" Ja2SaveReturnPlan __wrap_ja2_save_return_plan() {
+@@ -3472,7 +3491,8 @@
+ static int saveEntryMatrix(bool effects, bool header = false, bool descriptions = false, bool sectors = false,
+                            bool returns = false, bool pauseScreens = false, bool writerTail = false, bool writerCampaign = false,
+                            bool writerPostal = false, bool writerCombat = false,
+-                           bool writerMilitia = false) {
++                           bool writerMilitia = false,
++                           bool writerQuest = false) {
+     static STR16 messages[MSG_SAVE_END_TURN_SAVE_SAVING_TEXT + 1]{}, texts[SLG_SAVING_GAME_MESSAGE + 1]{};
+     static CHAR16 timed[] = L"Auto", turn[] = L"Turn", normal[] = L"Normal", desc[] = L"Fixture";
+     static CHAR16 ext[] = L"sav", save[] = L"Slot";
+@@ -3504,6 +3524,7 @@
+         postalProbe.plans = postalProbe.checks = 0;
+         combatProbe.plans = combatProbe.checks = 0;
+         militiaProbe.plans = militiaProbe.checks = 0;
++        questProbe.plans = questProbe.checks = 0;
+         if (returns) {
+             texts[SLG_SAVE_GAME_ERROR] = normal;
+             guiCurrentSaveGameVersion = SAVE_GAME_VERSION;
+@@ -3539,7 +3560,8 @@
+         const bool campaignReady = tailReady && campaignProbe.fault != 2 && campaignProbe.fault != 4;
+         const bool postalReady = campaignReady && postalProbe.fault != 2 && postalProbe.fault != 4;
+         const bool combatReady = postalReady && combatProbe.fault != 2 && combatProbe.fault != 4;
+-        const bool accept = combatReady && militiaProbe.fault != 2 && militiaProbe.fault != 4;
++        const bool militiaReady = combatReady && militiaProbe.fault != 2 && militiaProbe.fault != 4;
++        const bool accept = militiaReady && questProbe.fault != 2 && questProbe.fault != 4;
+         const bool complete = accept && stop >= 11;
+         const bool returned = returns && accept && stop == 23;
+         entryCheck(stopped == (accept && !returned) && alreadySaving == stopped &&
+@@ -3561,6 +3583,7 @@
+         entryCheck(postalProbe.plans == postalProbe.checks && postalProbe.plans == (!campaignReady ? 0u : postalProbe.fault ? 2u : 1u));
+         entryCheck(combatProbe.plans == combatProbe.checks && combatProbe.plans == (!postalReady ? 0u : combatProbe.fault ? 2u : 1u));
+         entryCheck(militiaProbe.plans == militiaProbe.checks && militiaProbe.plans == (!combatReady ? 0u : militiaProbe.fault ? 2u : 1u));
++        entryCheck(questProbe.plans == questProbe.checks && questProbe.plans == (!militiaReady ? 0u : questProbe.fault ? 2u : 1u));
+ #endif
+         if (descriptions) {
+             const auto cap = description.capacity;
+@@ -3575,7 +3598,17 @@
+         }
+     };
+     auto follow = [&] { run(0, normal, GAME_SCREEN, MAP_SCREEN, true, 11, 0); };
+-    if (writerMilitia) {
++    if (writerQuest) {
++        for (unsigned edge = 0; edge < 30; ++edge) {
++            for (unsigned fault : {1,2,3,4}) {
++                questProbe = {0, 0, fault, edge};
++                run(8, normal, GAME_SCREEN, MAP_SCREEN, false, 23, 0);
++                questProbe = {};
++                run(0, normal, MAP_SCREEN, GAME_SCREEN, true, 23, 0);
++            }
++        }
++        std::puts("PASS: writer quest retries and rejection before effects with clean followup");
++    } else if (writerMilitia) {
+         for (unsigned edge = 0; edge < 32; ++edge) {
+             for (unsigned fault : {1,2,3,4}) {
+                 militiaProbe = {0, 0, fault, edge};
+@@ -3992,6 +4025,7 @@
+     if (argc == 2 && !std::strcmp(argv[1], "--writer-postal-effects")) return saveEntryMatrix(true, false, false, false, true, false, false, false, true);
+     if (argc == 2 && !std::strcmp(argv[1], "--writer-combat-effects")) return saveEntryMatrix(true, false, false, false, true, false, false, false, false, true);
+     if (argc == 2 && !std::strcmp(argv[1], "--writer-militia-effects")) return saveEntryMatrix(true, false, false, false, true, false, false, false, false, false, true);
++    if (argc == 2 && !std::strcmp(argv[1], "--writer-quest-effects")) return saveEntryMatrix(true, false, false, false, true, false, false, false, false, false, false, true);
+     if (argc == 2 && !std::strcmp(argv[1], "--save-pause-effects")) return saveEntryMatrix(true, false, false, false, true, true);
+ #endif
+     if (argc == 2 && !std::strcmp(argv[1], "--save-return")) return saveEntryMatrix(false, false, false, false, true);
