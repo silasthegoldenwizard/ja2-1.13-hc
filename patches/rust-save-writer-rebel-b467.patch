@@ -1,0 +1,120 @@
+diff --git a/Strategic/Rebel Command.cpp b/Strategic/Rebel Command.cpp
+--- a/Strategic/Rebel Command.cpp
++++ b/Strategic/Rebel Command.cpp
+@@ -60,6 +60,9 @@
+ */
+ #include <cstddef>
+ #include "Rebel Command.h"
++#ifdef P710_RUST_SAVE
++#include "ObjectWriteHost.h"
++#endif
+ 
+ #include "ASD.h"
+ #include "Button System.h"
+@@ -4261,12 +4264,22 @@
+ 
+ BOOLEAN Save(HWFILE file)
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(sizeof(SaveInfo) == 1996);
++    UINT32 written = 0;
++    auto action = [&](uint8_t op, uint32_t, bool) -> uint32_t {
++        if (op != 0) return 0;
++        return FileWrite(file, &rebelCommandSaveInfo, sizeof(SaveInfo), &written);
++    };
++    return RunHostedWrite(action, ja2_save_rebel_write);
++#else
+ 	UINT32 uiNumBytesWritten = 0;
+ 
+ 	if (!FileWrite(file, &rebelCommandSaveInfo, sizeof(RebelCommand::SaveInfo), &uiNumBytesWritten))
+ 		return FALSE;
+ 	
+ 	return TRUE;
++#endif
+ }
+ 
+ void SetupInfo()
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -395,6 +395,7 @@
+                           "${P710_ENGINE_ROOT}/Strategic/Strategic Movement.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/LuaInitNPCs.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Map Screen Interface Map.cpp"
++                          "${P710_ENGINE_ROOT}/Strategic/Rebel Command.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/ASD.cpp" "${P710_ENGINE_ROOT}/Strategic/MilitiaIndividual.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/MilitiaSquads.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Scheduling.cpp"
+@@ -1039,6 +1040,16 @@
+   add_test(NAME save.general_span_dispatch COMMAND p710_native_general_save_tests --general-span-dispatch)
+   add_test(NAME save.general_dispatch COMMAND p710_native_general_save_tests --general-dispatch)
+ endif()
++
++add_executable(p710_native_rebel_write_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_rebel_write_tests.cpp")
++target_link_libraries(p710_native_rebel_write_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++target_link_options(p710_native_rebel_write_tests PRIVATE "LINKER:--wrap=_Z9FileWritejPKvjPj" "LINKER:--wrap=_Z9FileClosej")
++if(P710_RUST_SAVE)
++  target_compile_definitions(p710_native_rebel_write_tests PRIVATE P710_RUST_SAVE)
++endif()
++add_test(NAME save.rebel_write_matrix COMMAND p710_native_rebel_write_tests)
+ 
+ add_executable(p710_native_asd_militia_write_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_asd_militia_write_tests.cpp")
+diff --git a/tests/native-core/native_rebel_write_tests.cpp b/tests/native-core/native_rebel_write_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_rebel_write_tests.cpp
+@@ -0,0 +1,51 @@
++#include "Rebel Command.h"
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <type_traits>
++
++namespace {
++using RebelCommand::rebelCommandSaveInfo;
++static_assert(sizeof(RebelCommand::SaveInfo) == 1996);
++static_assert(std::is_trivially_copyable_v<RebelCommand::SaveInfo>);
++struct Failure { unsigned id; };
++unsigned cases, calls, status, length;
++bool throwing;
++unsigned char expected[1996];
++void check(bool ok) {
++    if (!ok) { std::fprintf(stderr, "rebel case %u call %u\n", cases, calls); std::abort(); }
++}
++void run(unsigned rc, unsigned bytes, bool raises) {
++    ++cases;
++    calls = 0;
++    status = rc;
++    length = bytes;
++    throwing = raises;
++    // Treat all fields, including invalid reader inputs and padding, as raw bytes.
++    for (unsigned i = 0; i < sizeof expected; ++i)
++        expected[i] = static_cast<unsigned char>(i * 197 + cases * 73 + (i >> 3));
++    std::memcpy(&rebelCommandSaveInfo, expected, sizeof expected);
++    try {
++        const BOOLEAN result = RebelCommand::Save(29);
++        check(!raises && result == (rc != 0));
++    } catch (Failure e) { check(raises && e.id == cases); }
++    check(calls == 1 && !std::memcmp(&rebelCommandSaveInfo, expected, sizeof expected));
++}
++}
++extern "C" void __wrap__Z9FileClosej(HWFILE) { check(false); }
++extern "C" BOOLEAN __wrap__Z9FileWritejPKvjPj(HWFILE f, const void* ptr, UINT32 n, UINT32* out) {
++    check(++calls == 1 && f == 29 && ptr == &rebelCommandSaveInfo && n == sizeof expected);
++    check(out && !*out && !std::memcmp(ptr, expected, n));
++    *out = length;
++    if (throwing) throw Failure{cases};
++    return status;
++}
++int main() {
++    for (unsigned rc = 0; rc < 256; ++rc)
++        for (unsigned n : {0u, 1995u, 1996u, 1997u, 0xffffffffu})
++            for (bool raises : {false, true}) {
++                run(rc, n, raises);
++                run(1, 1996, false);
++            }
++    std::printf("PASS: %u rebel writes, live bytes and status only\n", cases);
++}

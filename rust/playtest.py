@@ -13,7 +13,7 @@ from statistics import median
 
 from game_probe import DISPLAY, build_window, digest, observer_link
 from parity import PROFILES, Run, check_adapter, check_game, cmake_build
-from playtest.calls import check_load_slot, check_input_flow, check_header_flow, check_gate_steps, check_prefix_steps, check_chain_steps, check_handoff_steps, check_teardown, check_pool_routes, check_pool_steps, check_entry_visits, check_reinforce_visits, check_resume_visits
+from playtest.calls import check_block_visits, check_save_entry, check_load_slot, check_input_flow, check_header_flow, check_gate_steps, check_prefix_steps, check_chain_steps, check_handoff_steps, check_teardown, check_pool_routes, check_pool_steps, check_entry_visits, check_reinforce_visits, check_resume_visits
 from parity_cache import CACHE, RUST, SWITCHES, directory, engine_options, locked, require, write_atomic
 from playtest import bink, intro, late_load, levels, loading, menu, player, playlist, position, progress, smkaudio, smkplay, splash, xml_post
 from playtest.backends import complete_exports, all_adapters, check_pair
@@ -684,8 +684,9 @@ def launch(run, games, side, name, extra):
             required.update(check_campaign_visits(counts, attempts))
             required.add("ja2_save_leave_action")
             leave = counts["ja2_save_leave_action"]
-            require(leave["aufrufe"] == 520 * attempts and leave["status_abweichend"] == 0,
-                    "Pro Ladung 260 leere Hinterlassenschaften und ihre Eigentümer erwartet")
+            shells = counts["ja2_save_object_shell_read"]
+            require(leave["aufrufe"] == 520 * attempts + shells["listen"] and leave["status_abweichend"] == 0,
+                    "Je Ladung 260 Plätze und Eigentümer sowie eine Anzahl je belegter Liste erwartet")
             required.add("ja2_save_delivery_action")
             delivery = counts["ja2_save_delivery_action"]
             require(delivery["aufrufe"] == 8 * attempts and delivery["status_abweichend"] == 0,
@@ -697,7 +698,12 @@ def launch(run, games, side, name, extra):
             required.update(check_table_visits(counts, attempts))
             required.update(check_quote_visits(counts, attempts))
             required.update(check_knowledge_visits(counts, attempts, cold=cold))
-            required.update(check_sector_file_visits(counts, attempts, cold=cold))
+            required.update(check_block_visits(counts, attempts))
+            required.update(check_sector_file_visits(counts, attempts, cold=cold,
+                                                      a9_three_items=run.args.expect_a9_three_items))
+            if run.args.expect_a9_three_items:
+                run.info.setdefault("a9_drei_gegenstaende", {})[name] = {
+                    "kalt": cold, "versuche": attempts}
             required.update(check_embedded_visits(counts, attempts))
             required.update(check_transfer_visits(counts, attempts))
             slot_call, keys_call = soldier_calls(counts)
@@ -710,6 +716,7 @@ def launch(run, games, side, name, extra):
             require(minimum <= keys["aufrufe"] <= soldiers["aufrufe"] and keys["status_abweichend"] == 0,
                     "Unerwartete Schlüsselbundprüfung beim Laden")
             check_soldier_visits(counts, attempts)
+            required.update(check_save_entry(counts, 0 if cold else loads, active=keys["aufrufe"]))
             required.add("ja2_save_soldier_checked_prefix_187")
             if keys["aufrufe"]:
                 required.add("ja2_save_soldier_target_187_checked")
@@ -744,7 +751,7 @@ def launch(run, games, side, name, extra):
                     "Pro Ladung allgemeine Daten bis Milizbewegung innerhalb der Puffergrenzen erwartet")
             required.add("ja2_save_physics_step")
             physics = counts["ja2_save_physics_step"]
-            require(physics["aufrufe"] >= attempts and physics["status_abweichend"] == 0,
+            require(physics["aufrufe"] == attempts + shells["physikplaetze"] and physics["status_abweichend"] == 0,
                     "Pro Ladung einen vollständigen Aufbau der Physiktabelle erwartet")
             require(counts["ja2_save_flight_span_187"]["aufrufe"] == 0, "Keine alte Objektpräfix-ABI im Normalpfad erwartet")
             required.add("ja2_save_flight_prefix_checked_187")
@@ -859,15 +866,21 @@ def launch(run, games, side, name, extra):
                     and counts["ja2_save_sector_decode"]["aufrufe"] == attempts,
                     "Anzahl unterirdischer Sektortabellen abweichend")
             required.update(check_schedule_visits(counts, attempts))
-            require(counts["ja2_save_schedule_count"]["aufrufe"] == (0 if cold else attempts),
+            require(counts["ja2_save_schedule_write"]["aufrufe"] == (0 if cold else attempts),
                     "Anzahl gespeicherter Tagesplantabellen abweichend")
+            require(counts["ja2_save_cursor_write"]["aufrufe"] == (0 if cold else attempts),
+                    "Anzahl gespeicherter Gegenstandscursor abweichend")
             require(all(row["status_abweichend"] == 0 for key, row in counts.items()
                         if key.startswith("ja2_save_patrol_")), "Patrouillenfelder abweichend")
-            for suffix, total in (("slots", attempts if cold else attempts * 2), ("encode", 0 if cold else attempts * 30),
+            # Separate count and late group encodings for every written slot.
+            for suffix, total in (("slots", attempts if cold else attempts * 2),
+                                  ("encode", 0 if cold else attempts * 30 * 2),
                                   ("count", attempts * 30), ("group", attempts * 30)):
                 require(counts["ja2_save_patrol_" + suffix]["aufrufe"] == total,
                         "Anzahl Patrouillenfelder abweichend für " + suffix)
             require(counts["ja2_save_vehicle_count"]["aufrufe"] == attempts and
+                    counts["ja2_save_vehicle_write"]["aufrufe"] == (0 if cold else attempts) and
+                    counts["ja2_save_vehicle_movement_write"]["aufrufe"] == (0 if cold else attempts) and
                     counts["ja2_save_vehicle_groups"]["aufrufe"] == (attempts if cold else attempts * 2),
                     "Unerwartete Anzahl Fahrzeuglisten oder Bewegungsgruppen")
             if not cold:
@@ -1536,6 +1549,8 @@ def main():
     parser.add_argument("--audio-points", action="store_true", help="Zusätzliche Pegelprobe an 81 Kacheln in A9")
     parser.add_argument("--sector-scroll", action="store_true", help="In A9 nach rechts scrollen und wechselseitig laden")
     parser.add_argument("--sector-cross", action="store_true", help="Zusätzlich A9 in beide Richtungen kaltladen")
+    parser.add_argument("--expect-a9-three-items", action="store_true",
+                        help="Nur Debug: Aufrufzahlen für A9 mit einem Itemsektor und drei Objekten prüfen")
     parser.add_argument("--sector-save", action="store_true", help="In A9 den belegten Trupp speichern und laden")
     parser.add_argument("--time-button", action="store_true", help="Über die Zeitanzeige in den Startsektor wechseln")
     parser.add_argument("--hire", action="store_true", help="Im privaten Laptop-Test einen Wochenvertrag abschließen")
@@ -1606,6 +1621,10 @@ def main():
         args.sector_cross = True
     if args.sector_cross:
         args.sector_save = True
+    if args.expect_a9_three_items and not (args.profile == "gesamt" and args.sector_cross and args.rust_calls):
+        parser.error("--expect-a9-three-items benötigt gesamt --sector-cross --rust-calls")
+    if args.expect_a9_three_items and args.release:
+        parser.error("--expect-a9-three-items benötigt Debug: Inlining kann die A9-Aufrufstellen verändern")
     if args.laptop_clip:
         args.mail = args.rust_calls = True
     if args.flower_gallery:

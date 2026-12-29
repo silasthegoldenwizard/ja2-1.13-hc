@@ -1429,9 +1429,21 @@ def status_test(name):
     if name == "ja2_save_message_plan":
         return ("!route_calls::matches(channel, priority, disabled, compressed, filter, build, color, "
                 "debug_color, dialogue_color, beta_color, test_color, observed)")
+    if name in SHELL_TRACES:
+        return "!shell.valid(observed)"
+    if name in MAP_REWRITE or name in MAP_ROOFS:
+        return "observed > 1"  # Boolean result; 2 signals a callback abort.
+    if name == "ja2_save_map_apply_window":
+        return "observed > 1"  # A missing window is a valid negative result.
+    if name in INSERT_RESULTS:
+        return "observed > 1"
+    if name in PROFILE_READERS or name in PREFIX_READERS or name in PREFIX_WRITERS or name in EMBEDDED_READERS or name in MAP_EFFECTS or name in MAP_TRANSFERS:
+        return "observed != 1"
+    if name in (INCIDENT_READER, MILITIA_READER, MINE_LIST_READER) or name in DEALER_ITEM_READERS or name in BLOCK_READERS or name in QUOTE_READERS or name in LEGACY_READERS or name in GROUP_READERS or name == "ja2_save_merc_path_read":
+        return "observed != 1"
     if name == "ja2_save_object_read":
         return "!object_read.valid(observed)"
-    if name == "ja2_save_object_write":
+    if name in QUOTE_WRITERS or name in SHIPPING_WRITERS or name in LEAVE_WRITERS or name in TURN_WRITERS or name in FLIGHT or name in {"ja2_save_object_write", "ja2_save_dealer_write", "ja2_save_dealer_item_write", "ja2_save_explosion_write", "ja2_save_strategic_ai_write"}:
         return "!object_write.valid(observed)"
     if name == "ja2_save_world_io":
         return "!world_io.valid(observed)"
@@ -1506,8 +1518,9 @@ def status_test(name):
         return "observed != uint32_t(count) + (hosed ? 256u : 0u)"
     if name == "ja2_save_schedule_publication":
         return "expected > 511 || staged != expected || observed != uint8_t(staged + 1)"
-    if name == "ja2_save_schedule_count":
-        return "observed != (count > 32 ? 32 : count)"
+    if name in GENERAL_AND_DIVISION_WRITERS or name in ARCHIVE_WRITERS or name in STATS_WRITERS or name in CAMPAIGN_WRITERS or name in ("ja2_save_schedule_write", "ja2_save_vehicle_write", "ja2_save_vehicle_movement_write",
+                "ja2_save_cursor_write"):
+        return "!object_write.valid(observed)"
     if name == "ja2_save_schedule_order":
         return ("[&] { for (int i = 0; i < 3; ++i) { int b = i; "
                 "for (int j = i + 1; j < 4; ++j) if (input.times[j] < input.times[b]) b = j; "
@@ -1826,6 +1839,125 @@ def status_test(name):
                 "(!accepted && previous != 2) || observed != (accepted ? previous + 1 : 0)")
     if name == "ja2_save_handoff_step_confirm":
         return "handoffInvalid || observed != 1"
+    if name == "ja2_save_writer_tail_plan":
+        return ("writerTailInvalid || [&]{ const uint8_t expected[] = {1,2,3,4,5,0,6,7,8,9,10}; "
+                "return std::memcmp(expected, observed.next, sizeof expected) != 0; }()")
+    if name == "ja2_save_writer_tail_plan_confirm":
+        return "writerTailInvalid || observed != 1"
+    if name == "ja2_save_writer_campaign_plan":
+        return ("writerCampaignInvalid || [&]{ const uint8_t expected[] = {1,10,11,4,5,6,7,8,9,0,2,12,3,13,14,15,15,16,17,18,19,19}; "
+                "return std::memcmp(expected, observed.next, sizeof expected) != 0; }()")
+    if name == "ja2_save_writer_campaign_plan_confirm":
+        return "writerCampaignInvalid || observed != 1"
+    if name == "ja2_save_writer_postal_plan":
+        return ("writerPostalInvalid || [&]{ const uint8_t expected[] = {1,11,12,13,14,15,16,17,18,19,0,2,3,4,5,6,7,8,9,10,20,21,22,23,24,25,26,27,28,28}; "
+                "return std::memcmp(expected, observed.next, sizeof expected) != 0; }()")
+    if name == "ja2_save_writer_postal_plan_confirm":
+        return "writerPostalInvalid || observed != 1"
+    if name == "ja2_save_writer_combat_plan":
+        return ("writerCombatInvalid || [&]{ const uint8_t expected[] = {1,11,12,13,14,15,16,17,18,19,20,2,3,4,5,6,7,8,9,10,0,21,22,23,24,25,26,27,28,29,30}; "
+                "return std::memcmp(expected, observed.next, sizeof expected) != 0; }()")
+    if name == "ja2_save_writer_combat_plan_confirm":
+        return "writerCombatInvalid || observed != 1"
+    if name == "ja2_save_writer_militia_plan":
+        return ("writerMilitiaInvalid || [&]{ const uint8_t expected[] = {1,11,12,13,14,15,16,17,18,19,20,2,3,4,5,6,7,8,9,10,21,0,22,23,24,25,26,27,28,29,30,31}; "
+                "return std::memcmp(expected, observed.next, sizeof expected) != 0; }()")
+    if name == "ja2_save_writer_militia_plan_confirm":
+        return "writerMilitiaInvalid || observed != 1"
+    if name == "ja2_save_writer_quest_plan":
+        return ("writerQuestInvalid || [&]{ const uint8_t expected[] = {1,10,11,12,13,14,15,16,17,18,2,3,19,20,6,7,8,9,0,4,5,21,22,23,24,25,26,27,28,29}; "
+                "return std::memcmp(expected, observed.next, sizeof expected) != 0; }()")
+    if name == "ja2_save_writer_quest_plan_confirm":
+        return "writerQuestInvalid || observed != 1"
+    if name == "ja2_save_writer_laptop_plan":
+        return ("writerLaptopInvalid || [&]{ const uint8_t expected[] = {1,10,11,12,13,14,15,16,17,18,2,19,4,20,6,7,8,9,21,3,5,0,22,23,24,25,26,27,28,29,30}; "
+                "return std::memcmp(expected, observed.next, sizeof expected) != 0; }()")
+    if name == "ja2_save_writer_laptop_plan_confirm":
+        return "writerLaptopInvalid || observed != 1"
+    if name == "ja2_save_writer_prefix_plan":
+        return ("writerPrefixInvalid || [&]{ const uint8_t expected[] = {1,2,3,4,5,6,7,8,9,0,10,11,12}; "
+                "return std::memcmp(expected, observed.next, sizeof expected) != 0; }()")
+    if name == "ja2_save_writer_prefix_plan_confirm":
+        return "writerPrefixInvalid || observed != 1"
+    if name == "ja2_save_writer_fixed_plan":
+        return ("writerFixedInvalid || [&]{ const uint8_t expected[] = {0,244,2,1,2,0,2,2,0,3,1,0,4,24,30,5,12,15,6,12,15,7,12,15,8,136,0}; "
+                "return std::memcmp(expected, observed.pieces, sizeof expected) != 0; }()")
+    if name == "ja2_save_writer_fixed_plan_confirm":
+        return "writerFixedInvalid || observed != 1"
+    if name == "ja2_save_writer_tables_plan":
+        return ("writerTablesInvalid || [&]{ const uint8_t expected[] = {0,248,7,3,4,0,4,0,4,1,20,5,2,252,62}; "
+                "return std::memcmp(expected, observed.pieces, sizeof expected) != 0; }()")
+    if name == "ja2_save_writer_tables_plan_confirm":
+        return "writerTablesInvalid || observed != 1"
+    if name == "ja2_save_return_plan":
+        return ("saveReturnInvalid || [&]{ const uint8_t expected[] = {"
+                "1,2,3,4,5,6,7,8,9,10,17,12,13,14,15,16,17,18,19,20,21,22,17,14,19}; "
+                "return std::memcmp(expected, observed.next, sizeof expected) != 0; }()")
+    if name == "ja2_save_return_plan_confirm":
+        return "saveReturnInvalid || observed != 1"
+    if name == "ja2_save_header_sector_plan":
+        return ("headerSectorInvalid || [&]{ const uint8_t expected[] = {"
+                "1,2,0,4,5,6,0,8,9,10,11,12,13,0,8,16,17,18,13,16,3,7,0,15,14,2,19}; "
+                "return std::memcmp(expected, observed.next, sizeof expected) != 0; }()")
+    if name == "ja2_save_header_sector_plan_confirm":
+        return "headerSectorInvalid || observed != 1"
+    if name == "ja2_save_description_plan":
+        return ("descriptionInvalid || [&]{ const uint8_t expected[] = {"
+                "uint8_t(id == 0 ? 1 : 5),2,4,4,5,6,0,3,0}; "
+                "return std::memcmp(expected, observed.next, sizeof expected) != 0; }()")
+    if name == "ja2_save_description_plan_confirm":
+        return "descriptionInvalid || observed != 1"
+    if name == "ja2_save_header_state_plan":
+        return ("headerStateInvalid || [&]{ constexpr uint8_t expected[] = {"
+                "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,18,17,18,19,20,21,0,8,16}; "
+                "return std::memcmp(expected, observed.next, sizeof expected) != 0; }()")
+    if name == "ja2_save_header_state_plan_confirm":
+        return "headerStateInvalid || observed != 1"
+    if name == "ja2_save_entry_plan":
+        return ("saveEntryInvalid || [&]{ uint8_t expected[] = {"
+                "2,17,3,4,5,6,7,10,11,11,11,12,13,14,15,16,17,18,22,22,22,22,23,24,0,7,"
+                "22,22,22,22,22,19,22,22,22,20,22,22,22,22,22,22,22,21,22}; "
+                "if (id > 255 || id == 247) expected[0] = 1; "
+                "if (id >= 1 && id <= 5) expected[7] = 8; else if (id == 248) expected[7] = 9; "
+                "return std::memcmp(expected, observed.next, sizeof expected) != 0; }()")
+    if name == "ja2_save_entry_plan_confirm":
+        return "saveEntryInvalid || observed != 1"
+    if name == "ja2_save_load_return_plan":
+        return ("loadReturnPlanInvalid || [&]{ constexpr uint8_t expected[] = {"
+                "1,2,3,4,5,6,7,8,9,10,10,11,11,11,11,11,11,10}; "
+                "return std::memcmp(observed.next, expected, sizeof expected); }()")
+    if name == "ja2_save_load_return_plan_confirm":
+        return "loadReturnPlanInvalid || observed != 1"
+    if name == "ja2_save_section_final_plan":
+        return ("sectionFinalPlanInvalid || [&]{ constexpr uint8_t expected[] = {"
+                "1,2,3,4,5,6,7,8,9,10,11,12,0,15,15,16,0,16,13,14,11}; "
+                "return std::memcmp(observed.next, expected, sizeof expected); }()")
+    if name == "ja2_save_section_final_plan_confirm":
+        return "sectionFinalPlanInvalid || observed != 1"
+    if name == "ja2_save_key_mines_plan":
+        return ("keyMinesPlanInvalid || [&]{ constexpr uint8_t expected[] = {"
+                "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,0,32,32,32,32,32,32,33,0,26,33,27,28,29,30,31}; "
+                "return std::memcmp(observed.next, expected, sizeof expected); }()")
+    if name == "ja2_save_key_mines_plan_confirm":
+        return "keyMinesPlanInvalid || observed != 1"
+    if name == "ja2_save_quest_npc_plan":
+        return ("questNpcPlanInvalid || [&]{ constexpr uint8_t expected[] = {"
+                "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,0,26,26,26,26,26,27,0,9,21,22,23,24,25,28}; "
+                "return std::memcmp(observed.next, expected, sizeof expected); }()")
+    if name == "ja2_save_quest_npc_plan_confirm":
+        return "questNpcPlanInvalid || observed != 1"
+    if name == "ja2_save_group_maps_plan":
+        return ("groupMapsPlanInvalid || [&]{ constexpr uint8_t expected[] = {"
+                "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,0,24,24,24,25,0,21,22,23,25}; "
+                "return std::memcmp(observed.next, expected, sizeof expected); }()")
+    if name == "ja2_save_group_maps_plan_confirm":
+        return "groupMapsPlanInvalid || observed != 1"
+    if name == "ja2_save_soldier_mail_plan":
+        return ("soldierMailPlanInvalid || [&]{ constexpr uint8_t expected[] = {"
+                "1,2,3,4,5,6,7,8,9,10,11,12,13,14,0,18,18,18,19,0,15,19,16,17}; "
+                "return std::memcmp(observed.next, expected, sizeof expected); }()")
+    if name == "ja2_save_soldier_mail_plan_confirm":
+        return "soldierMailPlanInvalid || observed != 1"
     if name == "ja2_save_event_prefix_plan":
         return ("eventPlanInvalid || [&]{ constexpr uint8_t expected[] = {"
                 "4,14,21,2,3,7,22,1,9,5,11,13,22,15,10,19,18,22,0,20,16,8,6,12,17}; "
@@ -2623,6 +2755,47 @@ def source(headers, names, *, subset=False, imp_page=False, test_version=False):
             require(name not in prototypes, f"Doppelte ABI-Deklaration {name}")
             prototypes[name] = signature
     require(prototypes.keys() == names, "Unvollständige ABI-Deklarationen für die Aufrufzähler")
+    if names.intersection(INSERT_NATIVE):
+        lines += ["#include <map>", "#include <mutex>"]
+    if names.intersection(POOL_HOSTS):
+        # Native calls within Handle Items.cpp do not pass through --wrap.
+        # Observe the actual host at entry, before forwarding to Rust. The
+        # driver resolves its ASLR-independent offset in the linked game.
+        lines += ["""
+struct PoolHostVisits {
+    std::atomic<decltype(Ja2ObjectWriteHost::event)> first{nullptr};
+    std::atomic<unsigned long long> visits{0};
+    void observe(Ja2ObjectWriteHost host) {
+        if (!host.event || !host.context) return;
+        auto expected = first.load();
+        if (!expected) first.compare_exchange_strong(expected, host.event);
+        if (!expected || expected == host.event) ++visits;
+    }
+    unsigned long long offset(unsigned long long wrapper) const {
+        auto event = first.load();
+        return event ? reinterpret_cast<unsigned long long>(event) - wrapper : 0;
+    }
+};
+"""]
+    # These three void(INT32, UINT16) entries are called from other translation
+    # units. Count the native calls even when the Rust export is never reached.
+    for name, native in MAP_RECORD_NATIVE.items():
+        if name in names:
+            lines += [
+                f"static std::atomic<unsigned long long> native_{name}{{0}}, mismatch_{name}{{0}};",
+                f"static thread_local unsigned long long visits_{name};",
+                f'extern "C" void __real_{native}(int, unsigned short);',
+                f'extern "C" void __wrap_{native}(int grid, unsigned short index) {{',
+                f"    ++native_{name};",
+                "    struct CheckVisit {",
+                f"        unsigned long long before = visits_{name};",
+                "        ~CheckVisit() noexcept {",
+                f"            if (visits_{name} != before + 1) ++mismatch_{name};",
+                "        }",
+                "    } check;",
+                f"    __real_{native}(grid, index);",
+                "}",
+            ]
     if imp_page:
         require({"ja2_input_gui_wrap", "ja2_input_gui_line"} <= names, "Fehlender I.M.P.-Zeilenbeobachter")
         lines.append('#include "imp_calls.h"')
@@ -2760,9 +2933,10 @@ def source(headers, names, *, subset=False, imp_page=False, test_version=False):
         lines.append('#include "message_calls.h"')
     if "ja2_save_message_decode" in names:
         lines.append("static std::atomic<unsigned long long> messageTimes{0}, messagePadding{0};")
-    if "ja2_save_object_read" in names:
+    if "ja2_save_object_read" in names or SHELL_TRACES.keys() & names:
         lines += ['#include "object_read_calls.h"']
-    if "ja2_save_object_write" in names:
+    vehicle_writers = {"ja2_save_vehicle_write", "ja2_save_vehicle_movement_write"}
+    if (GENERAL_AND_DIVISION_WRITERS | ARCHIVE_WRITERS | STATS_WRITERS | CAMPAIGN_WRITERS.keys() | vehicle_writers | QUOTE_WRITERS.keys() | SHIPPING_WRITERS | LEAVE_WRITERS | TURN_WRITERS | FLIGHT.keys() | {"ja2_save_object_write", "ja2_save_dealer_write", "ja2_save_dealer_item_write", "ja2_save_explosion_write", "ja2_save_strategic_ai_write", "ja2_save_schedule_write", "ja2_save_cursor_write"}) & names:
         lines += ['#include "object_write_calls.h"']
     if "ja2_save_world_io" in names:
         lines += ['#include "world_io_calls.h"']
@@ -2808,6 +2982,71 @@ def source(headers, names, *, subset=False, imp_page=False, test_version=False):
         lines += ["thread_local uint64_t handoffTotal{}, handoffInitial{};",
                   "thread_local unsigned handoffPrevious{}, handoffAccepted{}, handoffCandidate{};",
                   "thread_local bool handoffPending{}, handoffInvalid{};"]
+    if {"ja2_save_writer_tail_plan", "ja2_save_writer_tail_plan_confirm"} & names:
+        lines += ["thread_local Ja2WriterTailPlan writerTailCandidate{};",
+                  "thread_local bool writerTailReady{}, writerTailPending{}, writerTailInvalid{};"]
+    if {"ja2_save_writer_campaign_plan", "ja2_save_writer_campaign_plan_confirm"} & names:
+        lines += ["thread_local Ja2WriterCampaignPlan writerCampaignCandidate{};",
+                  "thread_local bool writerCampaignReady{}, writerCampaignPending{}, writerCampaignInvalid{};"]
+    if {"ja2_save_writer_postal_plan", "ja2_save_writer_postal_plan_confirm"} & names:
+        lines += ["thread_local Ja2WriterPostalPlan writerPostalCandidate{};",
+                  "thread_local bool writerPostalReady{}, writerPostalPending{}, writerPostalInvalid{};"]
+    if {"ja2_save_writer_combat_plan", "ja2_save_writer_combat_plan_confirm"} & names:
+        lines += ["thread_local Ja2WriterCombatPlan writerCombatCandidate{};",
+                  "thread_local bool writerCombatReady{}, writerCombatPending{}, writerCombatInvalid{};"]
+    if {"ja2_save_writer_militia_plan", "ja2_save_writer_militia_plan_confirm"} & names:
+        lines += ["thread_local Ja2WriterMilitiaPlan writerMilitiaCandidate{};",
+                  "thread_local bool writerMilitiaReady{}, writerMilitiaPending{}, writerMilitiaInvalid{};"]
+    if {"ja2_save_writer_quest_plan", "ja2_save_writer_quest_plan_confirm"} & names:
+        lines += ["thread_local Ja2WriterQuestPlan writerQuestCandidate{};",
+                  "thread_local bool writerQuestReady{}, writerQuestPending{}, writerQuestInvalid{};"]
+    if {"ja2_save_writer_laptop_plan", "ja2_save_writer_laptop_plan_confirm"} & names:
+        lines += ["thread_local Ja2WriterLaptopPlan writerLaptopCandidate{};",
+                  "thread_local bool writerLaptopReady{}, writerLaptopPending{}, writerLaptopInvalid{};"]
+    if {"ja2_save_writer_prefix_plan", "ja2_save_writer_prefix_plan_confirm"} & names:
+        lines += ["thread_local Ja2WriterPrefixPlan writerPrefixCandidate{};",
+                  "thread_local bool writerPrefixReady{}, writerPrefixPending{}, writerPrefixInvalid{};"]
+    if {"ja2_save_writer_fixed_plan", "ja2_save_writer_fixed_plan_confirm"} & names:
+        lines += ["thread_local Ja2WriterFixedPlan writerFixedCandidate{};",
+                  "thread_local bool writerFixedReady{}, writerFixedPending{}, writerFixedInvalid{};"]
+    if {"ja2_save_writer_tables_plan", "ja2_save_writer_tables_plan_confirm"} & names:
+        lines += ["thread_local Ja2WriterTablesPlan writerTablesCandidate{};",
+                  "thread_local bool writerTablesReady{}, writerTablesPending{}, writerTablesInvalid{};"]
+    if {"ja2_save_return_plan", "ja2_save_return_plan_confirm"} & names:
+        lines += ["thread_local Ja2SaveReturnPlan saveReturnCandidate{};",
+                  "thread_local bool saveReturnReady{}, saveReturnPending{}, saveReturnInvalid{};"]
+    if {"ja2_save_header_sector_plan", "ja2_save_header_sector_plan_confirm"} & names:
+        lines += ["thread_local Ja2HeaderSectorPlan headerSectorCandidate{};",
+                  "thread_local bool headerSectorReady{}, headerSectorPending{}, headerSectorInvalid{};"]
+    if {"ja2_save_description_plan", "ja2_save_description_plan_confirm"} & names:
+        lines += ["thread_local Ja2DescriptionPlan descriptionCandidate{};",
+                  "thread_local int32_t descriptionId{};",
+                  "thread_local bool descriptionReady{}, descriptionPending{}, descriptionInvalid{};"]
+    if {"ja2_save_header_state_plan", "ja2_save_header_state_plan_confirm"} & names:
+        lines += ["thread_local Ja2HeaderStatePlan headerStateCandidate{};",
+                  "thread_local bool headerStateReady{}, headerStatePending{}, headerStateInvalid{};"]
+    if {"ja2_save_entry_plan", "ja2_save_entry_plan_confirm"} & names:
+        lines += ["thread_local Ja2SaveEntryPlan saveEntryCandidate{};",
+                  "thread_local int32_t saveEntryId{};",
+                  "thread_local bool saveEntryPending{}, saveEntryInvalid{};"]
+    if {"ja2_save_load_return_plan", "ja2_save_load_return_plan_confirm"} & names:
+        lines += ["thread_local Ja2LoadReturnPlan loadReturnCandidate{};",
+                  "thread_local bool loadReturnPlanPending{}, loadReturnPlanInvalid{}, loadReturnPlanConfirmed{};"]
+    if {"ja2_save_section_final_plan", "ja2_save_section_final_plan_confirm"} & names:
+        lines += ["thread_local Ja2SectionFinalPlan sectionFinalCandidate{};",
+                  "thread_local bool sectionFinalPlanPending{}, sectionFinalPlanInvalid{}, sectionFinalPlanConfirmed{};"]
+    if {"ja2_save_key_mines_plan", "ja2_save_key_mines_plan_confirm"} & names:
+        lines += ["thread_local Ja2KeyMinesPlan keyMinesCandidate{};",
+                  "thread_local bool keyMinesPlanPending{}, keyMinesPlanInvalid{}, keyMinesPlanConfirmed{};"]
+    if {"ja2_save_quest_npc_plan", "ja2_save_quest_npc_plan_confirm"} & names:
+        lines += ["thread_local Ja2QuestNpcPlan questNpcCandidate{};",
+                  "thread_local bool questNpcPlanPending{}, questNpcPlanInvalid{}, questNpcPlanConfirmed{};"]
+    if {"ja2_save_group_maps_plan", "ja2_save_group_maps_plan_confirm"} & names:
+        lines += ["thread_local Ja2GroupMapsPlan groupMapsCandidate{};",
+                  "thread_local bool groupMapsPlanPending{}, groupMapsPlanInvalid{}, groupMapsPlanConfirmed{};"]
+    if {"ja2_save_soldier_mail_plan", "ja2_save_soldier_mail_plan_confirm"} & names:
+        lines += ["thread_local Ja2SoldierMailPlan soldierMailCandidate{};",
+                  "thread_local bool soldierMailPlanPending{}, soldierMailPlanInvalid{}, soldierMailPlanConfirmed{};"]
     if {"ja2_save_event_prefix_plan", "ja2_save_event_prefix_plan_confirm"} & names:
         lines += ["thread_local Ja2EventPrefixPlan eventCandidate{};",
                   "thread_local bool eventPlanPending{}, eventPlanInvalid{}, eventPlanConfirmed{};"]
@@ -2841,6 +3080,10 @@ def source(headers, names, *, subset=False, imp_page=False, test_version=False):
     lines.append("thread_local uint8_t pendingFile{}, pendingAction{};")
     lines.append("thread_local unsigned long long restoredFiles{};")
     lines.append("thread_local unsigned long long soldierSlots{}, embeddedPrefixes{}, mailLists{}, mapFiles{}, knowledgeFields{}, npcLists{}, savedTables{};")
+    lines.append("thread_local unsigned long long completedMailSections{};")
+    lines.append("static thread_local bool awaitingMail;")
+    lines.append("static thread_local unsigned long long sectionRestores;")
+    lines.append("void resetMailSection() { awaitingMail = false; sectionRestores = 0; }")
     lines.append("thread_local unsigned sectionVersion{}, sectionAction{};")
     lines.append("thread_local unsigned campaignVersion{}, campaignAction{};")
     lines.append("thread_local unsigned repairInputs[4]{}, repairAction{};")
@@ -2891,10 +3134,21 @@ def source(headers, names, *, subset=False, imp_page=False, test_version=False):
             require(args == "depth, dispatch, host", "Unerwartete Aufrufe zur Schaltflächenfreigabe")
             args = "depth, dispatch, sweep.host()"
         object_read = name == "ja2_save_object_read"
+        if name in SHELL_TRACES:
+            require(args == "host", "Unerwartete Übergabe für den Hüllenleser")
+            args = "shell.host()"
         if object_read:
             require(args == "host, kind", "Unerwartete Objektleser-Schnittstelle")
             args = "object_read.host(), kind"
         object_write = name == "ja2_save_object_write"
+        dealer_write = name in {"ja2_save_dealer_write", "ja2_save_dealer_item_write"}
+        explosion_write = name == "ja2_save_explosion_write"
+        ai_write = name == "ja2_save_strategic_ai_write"
+        schedule_write = name == "ja2_save_schedule_write"
+        cursor_write = name == "ja2_save_cursor_write"
+        if name in GENERAL_AND_DIVISION_WRITERS or name in ARCHIVE_WRITERS or name in STATS_WRITERS or name in CAMPAIGN_WRITERS or dealer_write or name in FLIGHT or explosion_write or ai_write or schedule_write or cursor_write or name in vehicle_writers or name in TURN_WRITERS or name in LEAVE_WRITERS or name in SHIPPING_WRITERS or name in QUOTE_WRITERS:
+            require(args == "host", "Unerwartete Writer-Host-Schnittstelle")
+            args = "object_write.host()"
         if object_write:
             require(args == "host, kind, map", "Unerwartete Objektwriter-Schnittstelle")
             args = "object_write.host(), kind, map"
@@ -2947,7 +3201,22 @@ def source(headers, names, *, subset=False, imp_page=False, test_version=False):
             f"static std::atomic<unsigned long long> calls_{name}{{0}};",
             f"static std::atomic<unsigned long long> other_{name}{{0}};",
             f'extern "C" decltype({name}) __real_{name};',
+            *([f"static PoolHostVisits host_{name};"] if name in POOL_HOSTS else []),
+            *([f"static std::atomic<unsigned long long> results_{name}[2]{{}};"] if name in INSERT_RESULTS else []),
+            *([f"static std::atomic<unsigned long long> native_{name}{{0}};",
+               f"static std::map<unsigned long long, unsigned long long> sites_{name};",
+               f"static std::mutex lock_{name};",
+               f'extern "C" void count_{name}(void* caller) {{',
+               f"    std::lock_guard guard(lock_{name});",
+               f"    ++sites_{name}[reinterpret_cast<unsigned long long>(caller) -",
+               f"                    reinterpret_cast<unsigned long long>(&count_{name})];",
+               f"    ++native_{name};",
+               "}"] if name in INSERT_NATIVE else []),
             f'extern "C" {result} __wrap_{name}({params}) {{',
+            *([f"    host_{name}.observe(host);"] if name in POOL_HOSTS else []),
+            *([f"    ++visits_{name};"] if name in MAP_RECORD_NATIVE else []),
+            *(["    const bool complete = awaitingMail && sectionRestores == 3;",
+               "    awaitingMail = false;"] if name == "ja2_save_load_mail" else []),
             *(["    const int incoming = errno;"] if name == "ja2_ini_numbers" else []),
             *(["    world_calls::Trace world(flags, step_x, step_y, center, check, context, visit);"]
               if directions else []),
@@ -2956,7 +3225,49 @@ def source(headers, names, *, subset=False, imp_page=False, test_version=False):
             *(["    canvas_calls::Trace canvas(context, visit);"] if drawing else []),
             *(["    sweep_calls::Trace sweep(depth, dispatch, host);"] if sweeping else []),
             *(["    object_read_calls::Trace object_read(host, kind);"] if object_read else []),
+            *([f"    object_read_calls::ShellTrace shell(host, object_read_calls::ShellTrace::{SHELL_TRACES[name]});"]
+              if name in SHELL_TRACES else []),
             *(["    object_write_calls::Trace object_write(host, kind, map);"] if object_write else []),
+            *(["    object_write_calls::AsdTrace object_write(host);"] if name == "ja2_save_asd_write" else []),
+            *(["    object_write_calls::GeneralTrace object_write(host);"] if name == "ja2_save_general_write" else []),
+            *(["    object_write_calls::MinesTrace object_write(host);"] if name == "ja2_save_mines_write" else []),
+            *(["    object_write_calls::PatrolTrace object_write(host);"] if name == "ja2_save_patrol_write" else []),
+            *(["    object_write_calls::MovementTrace object_write(host);"] if name == "ja2_save_movement_write" else []),
+            *(["    object_write_calls::SectorTrace object_write(host);"] if name == "ja2_save_sector_write" else []),
+            *(["    object_write_calls::KnowledgeTrace object_write(host, 0, 1);"] if name == "ja2_save_knowledge_write" else []),
+            *(["    object_write_calls::KnowledgeTrace object_write(host, 2, 2);"] if name == "ja2_save_lua_write" else []),
+            *(["    object_write_calls::KnowledgeTrace object_write(host, 3, 10);"] if name == "ja2_save_opponent_write" else []),
+            *(["    object_write_calls::MessageTrace object_write(host);"] if name == "ja2_save_message_write" else []),
+            *(["    object_write_calls::MapTempTrace object_write(host);"] if name == "ja2_save_map_temp_write" else []),
+            *([f"    object_write_calls::MercTrace object_write(host, {MERC_WRITERS.index(name)});"]
+              if name in MERC_WRITERS else []),
+            *(["    object_write_calls::EmbeddedTrace object_write(host);"] if name == "ja2_save_embedded_write" else []),
+            *([f"    object_write_calls::MilitiaTrace object_write(host, {int(name == 'ja2_save_militia_record_write')});"]
+              if name in MILITIA_WRITERS else []),
+            *([f"    object_write_calls::HistoryTrace object_write(host, {int(name == 'ja2_save_dynamic_dialogue_write')});"]
+              if name in ARCHIVE_WRITERS else []),
+            *([f"    object_write_calls::StatsTrace object_write(host, {int(name == 'ja2_save_incident_stats_write')});"]
+              if name in STATS_WRITERS else []),
+            *([f"    object_write_calls::CampaignTrace object_write(host, {CAMPAIGN_WRITERS[name]});"]
+              if name in CAMPAIGN_WRITERS else []),
+            *(["    object_write_calls::CursorTrace object_write(host);"] if cursor_write else []),
+            *([f"    object_write_calls::DealerTrace object_write(host, {int(name == 'ja2_save_dealer_item_write')});"]
+              if dealer_write else []),
+            *([f"    object_write_calls::FlightTrace object_write(host, {FLIGHT[name]});"]
+              if name in FLIGHT else []),
+            *(["    object_write_calls::ExplosionTrace object_write(host);"] if explosion_write else []),
+            *(["    object_write_calls::StrategicAiTrace object_write(host);"] if ai_write else []),
+            *(["    object_write_calls::ScheduleTrace object_write(host);"] if schedule_write else []),
+            *([f"    object_write_calls::VehicleTrace object_write(host, {int(name.endswith('_movement_write'))});"]
+              if name in vehicle_writers else []),
+            *([f"    object_write_calls::LeaveTrace object_write(host, {int(name == 'ja2_save_renewal_write')});"]
+              if name in LEAVE_WRITERS else []),
+            *([f"    object_write_calls::ShippingTrace object_write(host, {int(name == 'ja2_save_orders_write')});"]
+              if name in SHIPPING_WRITERS else []),
+            *([f"    object_write_calls::QuoteTrace object_write(host, {QUOTE_WRITERS[name]});"]
+              if name in QUOTE_WRITERS else []),
+            *([f"    object_write_calls::TurnTrace object_write(host, {int(name == 'ja2_save_team_turn_write')});"]
+              if name in TURN_WRITERS else []),
             *(["    world_io_calls::Trace world_io(host, source);"] if world_io else []),
             *(["    pool_write_calls::Trace pool_write(host);"] if writing_pool else []),
             *(["    pool_read_calls::Trace pool_read(host);"] if reading_pool else []),
@@ -3068,6 +3379,234 @@ def source(headers, names, *, subset=False, imp_page=False, test_version=False):
             *(["    if (!clockPending || candidate != clockCandidate) clockPlanInvalid = true;",
                "    clockPending = false; clockConfirmed = observed == 1;"]
               if name == "ja2_save_tactical_clock_plan_confirm" else []),
+            *(["    if (writerTailReady || writerTailPending) writerTailInvalid = true;",
+               "    writerTailReady = observed == 1;"]
+              if name == "ja2_save_return_plan_confirm" and "ja2_save_writer_tail_plan" in names else []),
+            *(["    if (!writerTailReady) writerTailInvalid = true;"]
+              if name == "ja2_save_writer_tail_plan" and "ja2_save_return_plan_confirm" in names else []),
+            *(["    if (writerTailPending) writerTailInvalid = true;",
+               "    writerTailReady = false; writerTailPending = true; writerTailCandidate = observed;"]
+              if name == "ja2_save_writer_tail_plan" else []),
+            *(["    if (!writerTailPending || std::memcmp(candidate.next, writerTailCandidate.next, 11)) writerTailInvalid = true;",
+               "    writerTailPending = false;"]
+              if name == "ja2_save_writer_tail_plan_confirm" else []),
+            *(["    if (writerCampaignReady || writerCampaignPending) writerCampaignInvalid = true;",
+               "    writerCampaignReady = observed == 1;"]
+              if name == "ja2_save_writer_tail_plan_confirm" and "ja2_save_writer_campaign_plan" in names else []),
+            *(["    if (!writerCampaignReady) writerCampaignInvalid = true;"]
+              if name == "ja2_save_writer_campaign_plan" and "ja2_save_writer_tail_plan_confirm" in names else []),
+            *(["    if (writerCampaignPending) writerCampaignInvalid = true;",
+               "    writerCampaignReady = false; writerCampaignPending = true; writerCampaignCandidate = observed;"]
+              if name == "ja2_save_writer_campaign_plan" else []),
+            *(["    if (!writerCampaignPending || std::memcmp(candidate.next, writerCampaignCandidate.next, 22)) writerCampaignInvalid = true;",
+               "    writerCampaignPending = false;"]
+              if name == "ja2_save_writer_campaign_plan_confirm" else []),
+            *(["    if (writerPostalReady || writerPostalPending) writerPostalInvalid = true;",
+               "    writerPostalReady = observed == 1;"]
+              if name == "ja2_save_writer_campaign_plan_confirm" and "ja2_save_writer_postal_plan" in names else []),
+            *(["    if (!writerPostalReady) writerPostalInvalid = true;"]
+              if name == "ja2_save_writer_postal_plan" and "ja2_save_writer_campaign_plan_confirm" in names else []),
+            *(["    if (writerPostalPending) writerPostalInvalid = true;",
+               "    writerPostalReady = false; writerPostalPending = true; writerPostalCandidate = observed;"]
+              if name == "ja2_save_writer_postal_plan" else []),
+            *(["    if (!writerPostalPending || std::memcmp(candidate.next, writerPostalCandidate.next, 30)) writerPostalInvalid = true;",
+               "    writerPostalPending = false;"]
+              if name == "ja2_save_writer_postal_plan_confirm" else []),
+            *(["    if (writerCombatReady || writerCombatPending) writerCombatInvalid = true;",
+               "    writerCombatReady = observed == 1;"]
+              if name == "ja2_save_writer_postal_plan_confirm" and "ja2_save_writer_combat_plan" in names else []),
+            *(["    if (!writerCombatReady) writerCombatInvalid = true;"]
+              if name == "ja2_save_writer_combat_plan" and "ja2_save_writer_postal_plan_confirm" in names else []),
+            *(["    if (writerCombatPending) writerCombatInvalid = true;",
+               "    writerCombatReady = false; writerCombatPending = true; writerCombatCandidate = observed;"]
+              if name == "ja2_save_writer_combat_plan" else []),
+            *(["    if (!writerCombatPending || std::memcmp(candidate.next, writerCombatCandidate.next, 31)) writerCombatInvalid = true;",
+               "    writerCombatPending = false;"]
+              if name == "ja2_save_writer_combat_plan_confirm" else []),
+            *(["    if (writerMilitiaReady || writerMilitiaPending) writerMilitiaInvalid = true;",
+               "    writerMilitiaReady = observed == 1;"]
+              if name == "ja2_save_writer_combat_plan_confirm" and "ja2_save_writer_militia_plan" in names else []),
+            *(["    if (!writerMilitiaReady) writerMilitiaInvalid = true;"]
+              if name == "ja2_save_writer_militia_plan" and "ja2_save_writer_combat_plan_confirm" in names else []),
+            *(["    if (writerMilitiaPending) writerMilitiaInvalid = true;",
+               "    writerMilitiaReady = false; writerMilitiaPending = true; writerMilitiaCandidate = observed;"]
+              if name == "ja2_save_writer_militia_plan" else []),
+            *(["    if (!writerMilitiaPending || std::memcmp(candidate.next, writerMilitiaCandidate.next, 32)) writerMilitiaInvalid = true;",
+               "    writerMilitiaPending = false;"]
+              if name == "ja2_save_writer_militia_plan_confirm" else []),
+            *(["    if (writerQuestReady || writerQuestPending) writerQuestInvalid = true;",
+               "    writerQuestReady = observed == 1;"]
+              if name == "ja2_save_writer_militia_plan_confirm" and "ja2_save_writer_quest_plan" in names else []),
+            *(["    if (!writerQuestReady) writerQuestInvalid = true;"]
+              if name == "ja2_save_writer_quest_plan" and "ja2_save_writer_militia_plan_confirm" in names else []),
+            *(["    if (writerQuestPending) writerQuestInvalid = true;",
+               "    writerQuestReady = false; writerQuestPending = true; writerQuestCandidate = observed;"]
+              if name == "ja2_save_writer_quest_plan" else []),
+            *(["    if (!writerQuestPending || std::memcmp(candidate.next, writerQuestCandidate.next, 30)) writerQuestInvalid = true;",
+               "    writerQuestPending = false;"]
+              if name == "ja2_save_writer_quest_plan_confirm" else []),
+            *(["    if (writerLaptopReady || writerLaptopPending) writerLaptopInvalid = true;",
+               "    writerLaptopReady = observed == 1;"]
+              if name == "ja2_save_writer_quest_plan_confirm" and "ja2_save_writer_laptop_plan" in names else []),
+            *(["    if (!writerLaptopReady) writerLaptopInvalid = true;"]
+              if name == "ja2_save_writer_laptop_plan" and "ja2_save_writer_quest_plan_confirm" in names else []),
+            *(["    if (writerLaptopPending) writerLaptopInvalid = true;",
+               "    writerLaptopReady = false; writerLaptopPending = true; writerLaptopCandidate = observed;"]
+              if name == "ja2_save_writer_laptop_plan" else []),
+            *(["    if (!writerLaptopPending || std::memcmp(candidate.next, writerLaptopCandidate.next, 31)) writerLaptopInvalid = true;",
+               "    writerLaptopPending = false;"]
+              if name == "ja2_save_writer_laptop_plan_confirm" else []),
+            *(["    if (writerPrefixReady || writerPrefixPending) writerPrefixInvalid = true;",
+               "    writerPrefixReady = observed == 1;"]
+              if name == "ja2_save_writer_laptop_plan_confirm" and "ja2_save_writer_prefix_plan" in names else []),
+            *(["    if (!writerPrefixReady) writerPrefixInvalid = true;"]
+              if name == "ja2_save_writer_prefix_plan" and "ja2_save_writer_laptop_plan_confirm" in names else []),
+            *(["    if (writerPrefixPending) writerPrefixInvalid = true;",
+               "    writerPrefixReady = false; writerPrefixPending = true; writerPrefixCandidate = observed;"]
+              if name == "ja2_save_writer_prefix_plan" else []),
+            *(["    if (!writerPrefixPending || std::memcmp(candidate.next, writerPrefixCandidate.next, 13)) writerPrefixInvalid = true;",
+               "    writerPrefixPending = false;"]
+              if name == "ja2_save_writer_prefix_plan_confirm" else []),
+            *(["    if (writerFixedReady || writerFixedPending) writerFixedInvalid = true;",
+               "    writerFixedReady = observed == 1;"]
+              if name == "ja2_save_writer_prefix_plan_confirm" and "ja2_save_writer_fixed_plan" in names else []),
+            *(["    if (!writerFixedReady) writerFixedInvalid = true;"]
+              if name == "ja2_save_writer_fixed_plan" and "ja2_save_writer_prefix_plan_confirm" in names else []),
+            *(["    if (writerFixedPending) writerFixedInvalid = true;",
+               "    writerFixedReady = false; writerFixedPending = true; writerFixedCandidate = observed;"]
+              if name == "ja2_save_writer_fixed_plan" else []),
+            *(["    if (!writerFixedPending || std::memcmp(candidate.pieces, writerFixedCandidate.pieces, 27)) writerFixedInvalid = true;",
+               "    writerFixedPending = false;"]
+              if name == "ja2_save_writer_fixed_plan_confirm" else []),
+            *(["    if (writerTablesReady || writerTablesPending) writerTablesInvalid = true;",
+               "    writerTablesReady = observed == 1;"]
+              if name == "ja2_save_writer_fixed_plan_confirm" and "ja2_save_writer_tables_plan" in names else []),
+            *(["    if (!writerTablesReady) writerTablesInvalid = true;"]
+              if name == "ja2_save_writer_tables_plan" and "ja2_save_writer_fixed_plan_confirm" in names else []),
+            *(["    if (writerTablesPending) writerTablesInvalid = true;",
+               "    writerTablesReady = false; writerTablesPending = true; writerTablesCandidate = observed;"]
+              if name == "ja2_save_writer_tables_plan" else []),
+            *(["    if (!writerTablesPending || std::memcmp(candidate.pieces, writerTablesCandidate.pieces, 15)) writerTablesInvalid = true;",
+               "    writerTablesPending = false;"]
+              if name == "ja2_save_writer_tables_plan_confirm" else []),
+            *(["    if (saveReturnReady || saveReturnPending) saveReturnInvalid = true;",
+               "    saveReturnReady = observed == 1;"]
+              if name == "ja2_save_header_sector_plan_confirm" and "ja2_save_return_plan" in names else []),
+            *(["    if (!saveReturnReady) saveReturnInvalid = true;"]
+              if name == "ja2_save_return_plan" and "ja2_save_header_sector_plan_confirm" in names else []),
+            *(["    if (saveReturnPending) saveReturnInvalid = true;",
+               "    saveReturnReady = false; saveReturnPending = true; saveReturnCandidate = observed;"]
+              if name == "ja2_save_return_plan" else []),
+            *(["    if (!saveReturnPending || std::memcmp(candidate.next, saveReturnCandidate.next, 25)) saveReturnInvalid = true;",
+               "    saveReturnPending = false;"]
+              if name == "ja2_save_return_plan_confirm" else []),
+            *(["    if (headerSectorReady || headerSectorPending) headerSectorInvalid = true;",
+               "    headerSectorReady = observed == 1;"]
+              if name == "ja2_save_description_plan_confirm" and "ja2_save_header_sector_plan" in names else []),
+            *(["    if (!headerSectorReady) headerSectorInvalid = true;"]
+              if name == "ja2_save_header_sector_plan" and "ja2_save_description_plan_confirm" in names else []),
+            *(["    if (headerSectorPending) headerSectorInvalid = true;",
+               "    headerSectorReady = false; headerSectorPending = true; headerSectorCandidate = observed;"]
+              if name == "ja2_save_header_sector_plan" else []),
+            *(["    if (!headerSectorPending || std::memcmp(candidate.next, headerSectorCandidate.next, 27)) headerSectorInvalid = true;",
+               "    headerSectorPending = false;"]
+              if name == "ja2_save_header_sector_plan_confirm" else []),
+            *(["    if (descriptionReady || descriptionPending) descriptionInvalid = true;",
+               "    descriptionReady = observed == 1;"]
+              if name == "ja2_save_header_state_plan_confirm" and "ja2_save_description_plan" in names else []),
+            *(["    if (!descriptionReady) descriptionInvalid = true;"]
+              if name == "ja2_save_description_plan" and "ja2_save_header_state_plan_confirm" in names else []),
+            *(["    if (id != saveEntryId) descriptionInvalid = true;"]
+              if name == "ja2_save_description_plan" and "ja2_save_entry_plan" in names else []),
+            *(["    if (descriptionPending) descriptionInvalid = true;",
+               "    descriptionReady = false; descriptionPending = true; descriptionId = id; descriptionCandidate = observed;"]
+              if name == "ja2_save_description_plan" else []),
+            *(["    if (!descriptionPending || id != descriptionId || std::memcmp(candidate.next, descriptionCandidate.next, 9)) descriptionInvalid = true;",
+               "    descriptionPending = false;"]
+              if name == "ja2_save_description_plan_confirm" else []),
+            *(["    if (headerStateReady || headerStatePending) headerStateInvalid = true;",
+               "    headerStateReady = observed == 1 && candidate.next[0] == 2;"]
+              if name == "ja2_save_entry_plan_confirm" and "ja2_save_header_state_plan" in names else []),
+            *(["    if (!headerStateReady) headerStateInvalid = true;"]
+              if name == "ja2_save_header_state_plan" and "ja2_save_entry_plan_confirm" in names else []),
+            *(["    if (headerStatePending) headerStateInvalid = true;",
+               "    headerStateReady = false; headerStatePending = true; headerStateCandidate = observed;"]
+              if name == "ja2_save_header_state_plan" else []),
+            *(["    if (!headerStatePending || std::memcmp(candidate.next, headerStateCandidate.next, 24)) headerStateInvalid = true;",
+               "    headerStatePending = false;"]
+              if name == "ja2_save_header_state_plan_confirm" else []),
+            *(["    if (saveEntryPending) saveEntryInvalid = true;",
+               "    saveEntryPending = true; saveEntryId = id; saveEntryCandidate = observed;"]
+              if name == "ja2_save_entry_plan" else []),
+            *(["    if (!saveEntryPending || id != saveEntryId || std::memcmp(candidate.next, saveEntryCandidate.next, 45)) saveEntryInvalid = true;",
+               "    saveEntryPending = false;"]
+              if name == "ja2_save_entry_plan_confirm" else []),
+            *(["    if (!sectionFinalPlanConfirmed || sectionFinalPlanPending) loadReturnPlanInvalid = true;"]
+              if name == "ja2_save_load_return_plan" and "ja2_save_section_final_plan" in names else []),
+            *(["    if (loadReturnPlanPending || loadReturnPlanConfirmed) loadReturnPlanInvalid = true;",
+               "    loadReturnPlanPending = true; loadReturnCandidate = observed;"]
+              if name == "ja2_save_load_return_plan" else []),
+            *(["    if (!loadReturnPlanPending || std::memcmp(candidate.next, loadReturnCandidate.next, 18)) loadReturnPlanInvalid = true;",
+               "    loadReturnPlanPending = false; loadReturnPlanConfirmed = observed == 1;"]
+              if name == "ja2_save_load_return_plan_confirm" else []),
+            *(["    if (!loadReturnPlanConfirmed || loadReturnPlanPending) teardownInvalid = true;",
+               "    loadReturnPlanConfirmed = false;"]
+              if name == "ja2_save_teardown_plan" and "ja2_save_load_return_plan" in names else []),
+            *(["    if (!keyMinesPlanConfirmed || keyMinesPlanPending) sectionFinalPlanInvalid = true;"]
+              if name == "ja2_save_section_final_plan" and "ja2_save_key_mines_plan" in names else []),
+            *(["    if (sectionFinalPlanPending || sectionFinalPlanConfirmed) sectionFinalPlanInvalid = true;",
+               "    sectionFinalPlanPending = true; sectionFinalCandidate = observed;"]
+              if name == "ja2_save_section_final_plan" else []),
+            *(["    if (!sectionFinalPlanPending || std::memcmp(candidate.next, sectionFinalCandidate.next, 21)) sectionFinalPlanInvalid = true;",
+               "    sectionFinalPlanPending = false; sectionFinalPlanConfirmed = observed == 1;"]
+              if name == "ja2_save_section_final_plan_confirm" else []),
+            *(["    if (!sectionFinalPlanConfirmed || sectionFinalPlanPending) teardownInvalid = true;",
+               "    sectionFinalPlanConfirmed = false;"]
+              if name == "ja2_save_teardown_plan" and "ja2_save_section_final_plan" in names else []),
+            *(["    if (!questNpcPlanConfirmed || questNpcPlanPending) keyMinesPlanInvalid = true;"]
+              if name == "ja2_save_key_mines_plan" and "ja2_save_quest_npc_plan" in names else []),
+            *(["    if (keyMinesPlanPending || keyMinesPlanConfirmed) keyMinesPlanInvalid = true;",
+               "    keyMinesPlanPending = true; keyMinesCandidate = observed;"]
+              if name == "ja2_save_key_mines_plan" else []),
+            *(["    if (!keyMinesPlanPending || std::memcmp(candidate.next, keyMinesCandidate.next, 41)) keyMinesPlanInvalid = true;",
+               "    keyMinesPlanPending = false; keyMinesPlanConfirmed = observed == 1;"]
+              if name == "ja2_save_key_mines_plan_confirm" else []),
+            *(["    if (!keyMinesPlanConfirmed || keyMinesPlanPending) teardownInvalid = true;",
+               "    keyMinesPlanConfirmed = false;"]
+              if name == "ja2_save_teardown_plan" and "ja2_save_key_mines_plan" in names else []),
+            *(["    if (!groupMapsPlanConfirmed || groupMapsPlanPending) questNpcPlanInvalid = true;"]
+              if name == "ja2_save_quest_npc_plan" and "ja2_save_group_maps_plan" in names else []),
+            *(["    if (questNpcPlanPending || questNpcPlanConfirmed) questNpcPlanInvalid = true;",
+               "    questNpcPlanPending = true; questNpcCandidate = observed;"]
+              if name == "ja2_save_quest_npc_plan" else []),
+            *(["    if (!questNpcPlanPending || std::memcmp(candidate.next, questNpcCandidate.next, 35)) questNpcPlanInvalid = true;",
+               "    questNpcPlanPending = false; questNpcPlanConfirmed = observed == 1;"]
+              if name == "ja2_save_quest_npc_plan_confirm" else []),
+            *(["    if (!questNpcPlanConfirmed || questNpcPlanPending) teardownInvalid = true;",
+               "    questNpcPlanConfirmed = false;"]
+              if name == "ja2_save_teardown_plan" and "ja2_save_quest_npc_plan" in names else []),
+            *(["    if (!soldierMailPlanConfirmed || soldierMailPlanPending) groupMapsPlanInvalid = true;"]
+              if name == "ja2_save_group_maps_plan" and "ja2_save_soldier_mail_plan" in names else []),
+            *(["    if (groupMapsPlanPending || groupMapsPlanConfirmed) groupMapsPlanInvalid = true;",
+               "    groupMapsPlanPending = true; groupMapsCandidate = observed;"]
+              if name == "ja2_save_group_maps_plan" else []),
+            *(["    if (!groupMapsPlanPending || std::memcmp(candidate.next, groupMapsCandidate.next, 30)) groupMapsPlanInvalid = true;",
+               "    groupMapsPlanPending = false; groupMapsPlanConfirmed = observed == 1;"]
+              if name == "ja2_save_group_maps_plan_confirm" else []),
+            *(["    if (!groupMapsPlanConfirmed || groupMapsPlanPending) teardownInvalid = true;",
+               "    groupMapsPlanConfirmed = false;"]
+              if name == "ja2_save_teardown_plan" and "ja2_save_group_maps_plan" in names else []),
+            *(["    if (!eventPlanConfirmed || eventPlanPending) soldierMailPlanInvalid = true;"]
+              if name == "ja2_save_soldier_mail_plan" and "ja2_save_event_prefix_plan" in names else []),
+            *(["    if (soldierMailPlanPending || soldierMailPlanConfirmed) soldierMailPlanInvalid = true;",
+               "    soldierMailPlanPending = true; soldierMailCandidate = observed;"]
+              if name == "ja2_save_soldier_mail_plan" else []),
+            *(["    if (!soldierMailPlanPending || std::memcmp(candidate.next, soldierMailCandidate.next, 24)) soldierMailPlanInvalid = true;",
+               "    soldierMailPlanPending = false; soldierMailPlanConfirmed = observed == 1;"]
+              if name == "ja2_save_soldier_mail_plan_confirm" else []),
+            *(["    if (!soldierMailPlanConfirmed || soldierMailPlanPending) teardownInvalid = true;",
+               "    soldierMailPlanConfirmed = false;"]
+              if name == "ja2_save_teardown_plan" and "ja2_save_soldier_mail_plan" in names else []),
             *(["    if (!clockConfirmed || clockPending) eventPlanInvalid = true;"]
               if name == "ja2_save_event_prefix_plan" and "ja2_save_tactical_clock_plan" in names else []),
             *(["    if (eventPlanPending || eventPlanConfirmed) eventPlanInvalid = true;",
@@ -3153,6 +3692,14 @@ def source(headers, names, *, subset=False, imp_page=False, test_version=False):
             *(["    soldierStep = soldierStep == 4 && !soldierNodes ? 0 : 3;"]
               if name == keys_call else []),
             *(["    if (event == 2) ++embeddedPrefixes;"] if name == embedded_call else []),
+            *(["    if (awaitingMail) ++other_ja2_save_soldier_table_read;",
+               "    awaitingMail = observed == 1;",
+               "    sectionRestores = 0;"] if name == "ja2_save_soldier_table_read" else []),
+            *(["    if (awaitingMail && observed == 1) ++sectionRestores;"]
+              if name == "ja2_save_restore_file" else []),
+            *(["    if (!complete) ++other_ja2_save_load_mail;",
+               "    else if (observed == 1) ++completedMailSections;"]
+              if name == "ja2_save_load_mail" else []),
             *(["    ++mailLists;"] if name == "ja2_save_mail_count" else []),
             *(["    imp_calls::line.step(state.cursor, remaining, code, limit, measured, observed.action, "
                "observed.end, observed.next);"] if imp_page and name == "ja2_input_gui_wrap" else []),
@@ -3313,6 +3860,8 @@ def source(headers, names, *, subset=False, imp_page=False, test_version=False):
             ]
         if condition:
             lines.append(f"    if ({condition}) other_{name}.fetch_add(1, std::memory_order_relaxed);")
+        if name in INSERT_RESULTS:
+            lines.append(f"    else ++results_{name}[observed];")
         if name == "ja2_save_file_next":
             lines.append("    pendingFile = file; pendingAction = observed;")
         if name == "ja2_save_file_next_confirm":
@@ -3370,11 +3919,27 @@ def source(headers, names, *, subset=False, imp_page=False, test_version=False):
         lines += ["    return observed;", "}",
                   f"static_assert(std::is_same_v<decltype({name}), decltype(__wrap_{name})>);"]
         extra, values = "", ""
+        if name in POOL_HOSTS:
+            extra = " %llu %llu"
+            values = (f", host_{name}.visits.load(), "
+                      f"host_{name}.offset(reinterpret_cast<unsigned long long>(&__wrap_{name}))")
+        if name in INSERT_RESULTS:
+            extra += " %llu %llu"
+            values += f", results_{name}[0].load(), results_{name}[1].load()"
+        if name in INSERT_NATIVE:
+            extra += " %llu"
+            values += f", native_{name}.load()"
+        if name in MAP_RECORD_NATIVE:
+            extra, values = " %llu %llu", f", native_{name}.load(), mismatch_{name}.load()"
         if name in ACTION_FIELDS:
             length = len(ACTION_FIELDS[name])
             extra, values = " %llu" * length, "".join(f", actions_{name}[{i}].load()" for i in range(length))
         if name == "ja2_save_soldier_checked_prefix_187":
             extra, values = " %llu %llu", ", earlySoldierTargets.load(), earlySoldierBodies.load()"
+        if name == SHELL_READER:
+            extra = " %llu" * len(SHELL_FIELDS)
+            values = "".join(f", object_read_calls::ShellTrace::{field}.load()"
+                             for field in ("visits[0]", "visits[1]", "visits[2]", "slots", "lists", "items"))
         if name == "ja2_save_pool_step":
             extra, values = " %llu %llu", ", poolStarts.load(), poolSelections.load()"
         if name == "ja2_save_read_header":
@@ -3385,6 +3950,8 @@ def source(headers, names, *, subset=False, imp_page=False, test_version=False):
             extra, values = " %llu %llu", ", ioReads.load(), ioWrites.load()"
         if name == "ja2_save_message_decode":
             extra, values = " %llu %llu", ", messageTimes.load(), messagePadding.load()"
+        if name == "ja2_save_individual_militia_write":
+            extra, values = " %llu", ", object_write_calls::MilitiaTrace::members.load()"
         if name == "ja2_save_message_display":
             extra, values = " %llu", ", displayRows.load()"
         if name == "ja2_save_message_plan":
@@ -3413,8 +3980,14 @@ def source(headers, names, *, subset=False, imp_page=False, test_version=False):
             size = len(XML_FIELDS[XML_RECORD])
             extra = " %llu" * size
             values = "".join(f", record_calls::totals[{idx}].load()" for idx in range(size))
-        rows.append(f'    if (std::fprintf(file, "{name} %llu %llu{extra}\\n", calls_{name}.load(), '
+        end = "" if name in INSERT_NATIVE else "\\n"
+        rows.append(f'    if (std::fprintf(file, "{name} %llu %llu{extra}{end}", calls_{name}.load(), '
                     f'other_{name}.load(){values}) < 0) ok = false;')
+        if name in INSERT_NATIVE:
+            rows += ["    {", f"        std::lock_guard guard(lock_{name});",
+                     f"        for (auto [offset, count] : sites_{name})",
+                     '            if (std::fprintf(file, " %llu %llu", offset, count) < 0) ok = false;',
+                     "        if (std::fputc('\\n', file) == EOF) ok = false;", "    }"]
     if {"ja2_audio_slots", "ja2_audio_emitter"} <= names:
         lines += ["unsigned long long soundSourceCalls(unsigned i) {",
                   "    return i < 4 ? actions_ja2_audio_slots[i].load() : actions_ja2_audio_emitter[i - 4].load();",
@@ -3448,6 +4021,48 @@ def source(headers, names, *, subset=False, imp_page=False, test_version=False):
                   "}"]
     if {"ja2_save_soldier_checked_prefix_187", "ja2_save_soldier_target_187_checked", keys_call} <= names:
         rows.insert(0, "    if (pendingSoldierTargets.load() || pendingSoldierBodies.load()) ++other_ja2_save_soldier_checked_prefix_187;")
+    if "ja2_save_writer_tail_plan" in names:
+        rows.insert(0, "    if (writerTailReady || writerTailPending) ++other_ja2_save_writer_tail_plan;")
+    if "ja2_save_writer_campaign_plan" in names:
+        rows.insert(0, "    if (writerCampaignReady || writerCampaignPending) ++other_ja2_save_writer_campaign_plan;")
+    if "ja2_save_writer_postal_plan" in names:
+        rows.insert(0, "    if (writerPostalReady || writerPostalPending) ++other_ja2_save_writer_postal_plan;")
+    if "ja2_save_writer_combat_plan" in names:
+        rows.insert(0, "    if (writerCombatReady || writerCombatPending) ++other_ja2_save_writer_combat_plan;")
+    if "ja2_save_writer_militia_plan" in names:
+        rows.insert(0, "    if (writerMilitiaReady || writerMilitiaPending) ++other_ja2_save_writer_militia_plan;")
+    if "ja2_save_writer_quest_plan" in names:
+        rows.insert(0, "    if (writerQuestReady || writerQuestPending) ++other_ja2_save_writer_quest_plan;")
+    if "ja2_save_writer_laptop_plan" in names:
+        rows.insert(0, "    if (writerLaptopReady || writerLaptopPending) ++other_ja2_save_writer_laptop_plan;")
+    if "ja2_save_writer_prefix_plan" in names:
+        rows.insert(0, "    if (writerPrefixReady || writerPrefixPending) ++other_ja2_save_writer_prefix_plan;")
+    if "ja2_save_writer_fixed_plan" in names:
+        rows.insert(0, "    if (writerFixedReady || writerFixedPending) ++other_ja2_save_writer_fixed_plan;")
+    if "ja2_save_writer_tables_plan" in names:
+        rows.insert(0, "    if (writerTablesReady || writerTablesPending) ++other_ja2_save_writer_tables_plan;")
+    if "ja2_save_return_plan" in names:
+        rows.insert(0, "    if (saveReturnReady || saveReturnPending) ++other_ja2_save_return_plan;")
+    if "ja2_save_header_sector_plan" in names:
+        rows.insert(0, "    if (headerSectorReady || headerSectorPending) ++other_ja2_save_header_sector_plan;")
+    if "ja2_save_description_plan" in names:
+        rows.insert(0, "    if (descriptionReady || descriptionPending) ++other_ja2_save_description_plan;")
+    if "ja2_save_header_state_plan" in names:
+        rows.insert(0, "    if (headerStateReady || headerStatePending) ++other_ja2_save_header_state_plan;")
+    if "ja2_save_entry_plan" in names:
+        rows.insert(0, "    if (saveEntryPending) ++other_ja2_save_entry_plan;")
+    if "ja2_save_load_return_plan" in names:
+        rows.insert(0, "    if (loadReturnPlanPending || loadReturnPlanConfirmed) ++other_ja2_save_load_return_plan;")
+    if "ja2_save_section_final_plan" in names:
+        rows.insert(0, "    if (sectionFinalPlanPending || sectionFinalPlanConfirmed) ++other_ja2_save_section_final_plan;")
+    if "ja2_save_key_mines_plan" in names:
+        rows.insert(0, "    if (keyMinesPlanPending || keyMinesPlanConfirmed) ++other_ja2_save_key_mines_plan;")
+    if "ja2_save_quest_npc_plan" in names:
+        rows.insert(0, "    if (questNpcPlanPending || questNpcPlanConfirmed) ++other_ja2_save_quest_npc_plan;")
+    if "ja2_save_group_maps_plan" in names:
+        rows.insert(0, "    if (groupMapsPlanPending || groupMapsPlanConfirmed) ++other_ja2_save_group_maps_plan;")
+    if "ja2_save_soldier_mail_plan" in names:
+        rows.insert(0, "    if (soldierMailPlanPending || soldierMailPlanConfirmed) ++other_ja2_save_soldier_mail_plan;")
     if "ja2_save_event_prefix_plan" in names:
         rows.insert(0, "    if (eventPlanPending || eventPlanConfirmed) ++other_ja2_save_event_prefix_plan;")
     if "ja2_save_tactical_clock_plan" in names:
@@ -3513,6 +4128,36 @@ def parse(data, expected):
         counts[name] = {"aufrufe": calls, "status_abweichend": other}
         fields = XML_FIELDS.get(name, ())
         values = [int(n) for n in match[4].split()]
+        if name in MOVE_HOSTS or name in INSERT_HOSTS:
+            if name in INSERT_RESULTS:
+                require(len(values) == (9 if name in INSERT_NATIVE else 4) and other == 0
+                        and values[2] + values[3] == calls, f"Ungültige Einfügeergebnisse bei {name}")
+                counts[name].update(null=values[2], erfolg=values[3])
+                if name in INSERT_NATIVE:
+                    require(sum(values[5:]) == values[4] <= calls, f"Abweichende Aufrufstellen bei {name}")
+                    counts[name].update(zip(("nativ", "karte", "extra", "laden", "sonstige"), values[4:], strict=True))
+                values = values[:2]
+            require(values == [POOL_HOSTS[name], calls], f"Abweichender Pool-Host bei {name}")
+            counts[name][name.removeprefix("ja2_save_pool_") + "_host"] = calls
+            continue
+        if name in GRAPHIC_HOSTS:
+            require(values == [GRAPHIC_HOSTS[name], calls], f"Abweichender Grafik-Host bei {name}")
+            counts[name][name.removeprefix("ja2_save_pool_graphic_") + "_host"] = calls
+            continue
+        if name in POOL_HOSTS:
+            require(len(values) == 2 and values[POOL_HOSTS[name]] == calls and sum(values) == calls,
+                    f"Abweichender nativer Pool-Host bei {name}: {values}, Rust {calls}")
+            counts[name].update(pool_query_host=values[0], pool_locator_host=values[1])
+            continue
+        if name in MAP_RECORD_NATIVE:
+            require(values == [calls, 0], f"Abweichende native Kartenaufrufe bei {name}: {values}, Rust {calls}")
+            counts[name].update(nativ=values[0], zuordnung_falsch=values[1])
+            continue
+        if name == SHELL_READER:
+            require(len(values) == len(SHELL_FIELDS) and sum(values[:3]) == calls,
+                    "Unvollständige Aufteilung der Hüllenleser")
+            counts[name].update(zip(SHELL_FIELDS, values))
+            continue
         if name == "ja2_save_soldier_checked_prefix_187":
             require(len(values) == 2, "Fehlende tatsächliche Soldatenbesuche")
             counts[name].update(zip(("ziele", "koerper"), values))
@@ -3543,6 +4188,10 @@ def parse(data, expected):
         if name == "ja2_save_message_decode":
             require(len(values) == 2 and max(values) <= calls, "Ungültige Zähler für Kartenmeldungen")
             counts[name].update(zip(("zeit_ungleich_null", "fuellbytes_ungleich_null"), values))
+            continue
+        if name == "ja2_save_individual_militia_write":
+            require(len(values) == 1 and (calls or not values[0]), "Ungültige Milizanzahl")
+            counts[name]["mitglieder"] = values[0]
             continue
         if name == "ja2_save_message_display":
             require(len(values) == 1 and values[0] <= 255 * calls, "Ungültige Anzahl gezeichneter Kartenmeldungen")
@@ -4247,6 +4896,102 @@ def field_cycles(data, *, save, cold, sector_save=False, empty_messages=False, r
     return cycles
 
 
+FLIGHT = {"ja2_save_bullet_write": 1000, "ja2_save_physics_write": 50, "ja2_save_real_object_write": 0}
+TURN_WRITERS = {"ja2_save_team_turn_write", "ja2_save_creature_write"}
+MILITIA_WRITERS = {"ja2_save_individual_militia_write", "ja2_save_militia_record_write"}
+MERC_WRITERS = ("ja2_save_merc_profiles_write", "ja2_save_merc_profile_write",
+                "ja2_save_soldiers_write", "ja2_save_soldier_write", "ja2_save_merc_path_write")
+GENERAL_AND_DIVISION_WRITERS = MILITIA_WRITERS | set(MERC_WRITERS) | {
+    "ja2_save_asd_write", "ja2_save_general_write", "ja2_save_mines_write", "ja2_save_patrol_write",
+    "ja2_save_movement_write", "ja2_save_sector_write", "ja2_save_knowledge_write", "ja2_save_lua_write",
+    "ja2_save_opponent_write", "ja2_save_message_write", "ja2_save_map_temp_write", "ja2_save_embedded_write"}
+ARCHIVE_WRITERS = {"ja2_save_dynamic_dialogue_write", "ja2_save_pmc_write"}
+STATS_WRITERS = {"ja2_save_campaign_stats_write", "ja2_save_incident_stats_write"}
+CAMPAIGN_WRITERS = {
+    "ja2_save_merc_availability_write": 0,
+    "ja2_save_lua_globals_write": 1,
+    "ja2_save_autosave_slots_write": 2,
+    "ja2_save_email_data_write": 3,
+    "ja2_save_hidden_towns_write": 4,
+    "ja2_save_briefing_write": 5,
+    "ja2_save_encyclopedia_write": 6,
+    "ja2_save_rebel_write": 6,
+}
+LEAVE_WRITERS = {"ja2_save_renewal_write", "ja2_save_leave_write"}
+SHIPPING_WRITERS = {"ja2_save_orders_write", "ja2_save_shipping_write"}
+QUOTE_WRITERS = {"ja2_save_npc_quotes_write": 0, "ja2_save_civ_quotes_write": 1,
+                 "ja2_save_backup_quotes_write": 2}
+
+
+def check_save_entry(counts, saves, *, active):
+    # The standard save scenes have an empty history and one current incident.
+    names = {"ja2_save_asd_write", "ja2_save_individual_militia_write"} | ARCHIVE_WRITERS | STATS_WRITERS | CAMPAIGN_WRITERS.keys() | QUOTE_WRITERS.keys() | SHIPPING_WRITERS | LEAVE_WRITERS | TURN_WRITERS | {"ja2_save_bullet_write", "ja2_save_physics_write", "ja2_save_explosion_write", "ja2_save_strategic_ai_write",
+             "ja2_save_schedule_write", "ja2_save_vehicle_write", "ja2_save_vehicle_movement_write",
+             "ja2_save_cursor_write", "ja2_save_general_write", "ja2_save_mines_write",
+             "ja2_save_patrol_write",
+             "ja2_save_movement_write",
+             "ja2_save_sector_write",
+             "ja2_save_knowledge_write", "ja2_save_lua_write",
+             "ja2_save_opponent_write",
+             "ja2_save_message_write", "ja2_save_map_temp_write",
+             "ja2_save_merc_profiles_write", "ja2_save_soldiers_write",
+             "ja2_save_dealer_write", "ja2_save_entry_plan", "ja2_save_entry_plan_confirm",
+             "ja2_save_header_state_plan", "ja2_save_header_state_plan_confirm",
+             "ja2_save_description_plan", "ja2_save_description_plan_confirm",
+             "ja2_save_header_sector_plan", "ja2_save_header_sector_plan_confirm",
+             "ja2_save_writer_tail_plan", "ja2_save_writer_tail_plan_confirm",
+             "ja2_save_writer_campaign_plan", "ja2_save_writer_campaign_plan_confirm",
+             "ja2_save_writer_postal_plan", "ja2_save_writer_postal_plan_confirm",
+             "ja2_save_writer_combat_plan", "ja2_save_writer_combat_plan_confirm",
+             "ja2_save_writer_militia_plan", "ja2_save_writer_militia_plan_confirm",
+             "ja2_save_writer_quest_plan", "ja2_save_writer_quest_plan_confirm",
+             "ja2_save_writer_laptop_plan", "ja2_save_writer_laptop_plan_confirm",
+             "ja2_save_writer_prefix_plan", "ja2_save_writer_prefix_plan_confirm",
+             "ja2_save_writer_fixed_plan", "ja2_save_writer_fixed_plan_confirm",
+             "ja2_save_writer_tables_plan", "ja2_save_writer_tables_plan_confirm",
+             "ja2_save_return_plan", "ja2_save_return_plan_confirm"} | PREFIX_WRITERS
+    require(names <= counts.keys(), "Fehlende Zähler für den Speichereinstieg")
+    for name in names:
+        require(counts[name]["aufrufe"] == saves and counts[name]["status_abweichend"] == 0,
+                f"Pro Speicherung genau ein korrekter Aufruf erwartet: {name}")
+    # Three laptop files and NPC quotes; map temp files depend on the scene.
+    embedded = "ja2_save_embedded_write"
+    require(embedded in counts and counts[embedded]["status_abweichend"] == 0
+            and (counts[embedded]["aufrufe"] >= 4 * saves if saves else not counts[embedded]["aufrufe"]),
+            "Fehlende oder falsche eingebettete Schreibvorgänge")
+    names.add(embedded)
+    profile, soldier, path = MERC_WRITERS[1], MERC_WRITERS[3], MERC_WRITERS[4]
+    # Each warm save is loaded once. Cold attempts (including rejected IPQ)
+    # read a supplied save and never invoke either nested writer.
+    written = active if saves else 0
+    require(all(n in counts and counts[n]["status_abweichend"] == 0 for n in (profile, soldier, path))
+            and counts[profile]["aufrufe"] == 255 * saves
+            and 0 <= written <= 1284 * saves
+            and counts[soldier]["aufrufe"] == counts[path]["aufrufe"] == written,
+            "Abweichende Profil-, Soldaten- oder Pfadschreiber im Spieltest")
+    names.add(profile)
+    if written:
+        names.update((soldier, path))
+    record = "ja2_save_militia_record_write"
+    members = counts["ja2_save_individual_militia_write"].get("mitglieder")
+    require(record in counts and counts[record]["status_abweichend"] == 0
+            and members == counts[record]["aufrufe"] and (saves or not members),
+            "Abweichende verschachtelte Milizschreiber im Spieltest")
+    if members:
+        names.add(record)
+    item = "ja2_save_dealer_item_write"
+    require(item in counts and counts[item]["status_abweichend"] == 0
+            and (counts[item]["aufrufe"] > 0) == bool(saves),
+            "Abweichende Händlerposten im Spieltest")
+    real = "ja2_save_real_object_write"
+    require(real in counts and counts[real]["status_abweichend"] == 0
+            and 0 <= counts[real]["aufrufe"] <= 50 * saves,
+            "Abweichende Physikobjekte im Spieltest")
+    if counts[real]["aufrufe"]:
+        names.add(real)
+    return names | {item} if saves else set()
+
+
 def check_load_slot(counts, attempts):
     names = {"ja2_save_load_slot", "ja2_save_load_slot_confirm"}
     require(names <= counts.keys(), "Fehlende Zähler für Platzwahl oder Bestätigung")
@@ -4316,6 +5061,12 @@ def check_teardown(counts, loads, rejected_ipq):
     names = {"ja2_save_teardown_plan", "ja2_save_teardown_plan_confirm",
              "ja2_save_inventory_init_plan", "ja2_save_inventory_init_plan_confirm",
              "ja2_save_tactical_clock_plan", "ja2_save_tactical_clock_plan_confirm",
+             "ja2_save_load_return_plan", "ja2_save_load_return_plan_confirm",
+             "ja2_save_section_final_plan", "ja2_save_section_final_plan_confirm",
+             "ja2_save_key_mines_plan", "ja2_save_key_mines_plan_confirm",
+             "ja2_save_quest_npc_plan", "ja2_save_quest_npc_plan_confirm",
+             "ja2_save_group_maps_plan", "ja2_save_group_maps_plan_confirm",
+             "ja2_save_soldier_mail_plan", "ja2_save_soldier_mail_plan_confirm",
              "ja2_save_event_prefix_plan", "ja2_save_event_prefix_plan_confirm"}
     require(all(counts.get(n) == dict(aufrufe=loads + rejected_ipq, status_abweichend=0)
                 for n in names), "Fehlender oder abweichender Plan vor Weltabbau")
@@ -4514,7 +5265,273 @@ def check_schedule_visits(counts, attempts, *, legacy=False):
     return names
 
 
-def check_sector_file_visits(counts, attempts, *, cold, legacy=False):
+MAP_TRANSFERS = {"ja2_save_map_" + op for op in ("next", "visit", "load", "add", "retrieve")}
+MAP_ITEMS = {"ja2_save_map_items_" + op for op in ("save", "load", "count", "restore", "flush")}
+MAP_DOORS = {"ja2_save_map_doors_" + op for op in (
+    "trash_table", "save_table", "load_table", "trash_status", "save_status", "load_status")}
+MAP_CORPSES = {"ja2_save_map_corpses_" + op for op in ("save", "load", "append", "sector_save", "sector_load")}
+SECTOR_FLOW = {"ja2_save_sector_flow_" + op for op in ("save", "load", "get", "get_at", "set", "set_at")}
+WORLD_STORE = {"ja2_save_world_store_" + op for op in
+               ("find", "contains", "add", "remove", "update", "clear", "amount", "prune")}
+WORLD_BOMBS = {"ja2_save_world_bombs_" + op for op in
+               ("free", "used", "add", "remove", "remove_item", "find", "buried", "tripwire")}
+WORLD_SLOTS = {"ja2_save_world_slots_" + op for op in ("free", "used", "resize", "add", "remove")}
+SECTOR_TRANSFER = {"ja2_save_sector_transfer_" + op for op in ("movable", "world", "objects", "reach", "load")}
+NPC_TEMP = {"ja2_save_npc_temp_" + op for op in ("profiles", "init", "save", "load", "change")}
+WORLD_MAP = {"ja2_save_world_map_" + op for op in ("panic", "save", "terrorists", "queen", "refresh", "load", "item")}
+MAP_NESTED = {"ja2_save_map_nested_" + op for op in ("lbe", "placement", "stack", "object", "inventory")}
+PLACEMENT = {"ja2_save_placement_" + op for op in ("init", "kill", "add", "remove", "basic", "load")}
+ORDER = {"ja2_save_order_" + op for op in ("count", "sort", "original", "alternate", "profile16", "profile8")}
+LINKS = {"ja2_save_links_" + op for op in ("save", "legacy", "enemy", "civilian", "look")}
+PRESERVED = {"ja2_save_preserved_" + op for op in ("enemy", "civilian", "count")}
+POOL_QUERY = {"ja2_save_pool_query_" + op for op in
+              ("class", "index", "any", "all", "structure", "height", "lookup", "ground", "roof")}
+POOL_GRAPHIC = {"ja2_save_pool_graphic_" + op for op in ("add", "remove", "loop", "handle", "toggle")}
+MOVE_HOSTS = {"ja2_save_pool_move_" + op: i for i, op in
+              enumerate(("clear", "unburied", "remove", "transfer", "drag"), 4)}
+INSERT_HOSTS = {"ja2_save_pool_insert_" + op: i for i, op in
+                enumerate(("start", "finish", "add", "indexed", "internal"), 9)}
+INSERT_NATIVE = {
+    "ja2_save_pool_insert_add": "_Z13AddItemToPooliP10OBJECTTYPEahtas",
+    "ja2_save_pool_insert_indexed": "_Z24AddItemToPoolAndGetIndexiP10OBJECTTYPEahta9SoldierIDPi",
+}
+INSERT_RESULTS = INSERT_NATIVE.keys() | {"ja2_save_pool_insert_internal"}
+POOL_LOCATOR = {"ja2_save_pool_locator_" + op for op in
+                     ("set", "callback", "free", "recount", "add", "remove", "handle")}
+POOL_VISIBILITY = {"ja2_save_pool_visibility_" + op for op in
+                     ("look", "reveal", "loop", "obscured", "on", "hidden", "adjust")}
+POOL_ACCESS = {"ja2_save_pool_access_" + op for op in
+               ("exists", "type", "marbles", "count", "visible", "display", "pickup")}
+MAP_TRANSFERS.update(PRESERVED | LINKS | ORDER | PLACEMENT | MAP_NESTED | SECTOR_FLOW | WORLD_STORE | WORLD_BOMBS | WORLD_SLOTS | SECTOR_TRANSFER | NPC_TEMP
+                     | WORLD_MAP | POOL_QUERY | POOL_ACCESS | POOL_VISIBILITY | POOL_LOCATOR | POOL_GRAPHIC
+                     | MOVE_HOSTS.keys() | INSERT_HOSTS.keys())
+MAP_REVEALED = {"ja2_save_map_revealed_" + op for op in ("save", "load", "set_bit", "apply", "capture")}
+MAP_REPLAY = "ja2_save_map_replay_load"
+MAP_ROOFS = {"ja2_save_map_replay_roof", "ja2_save_map_replay_on_roof"}
+MAP_REWRITE = {"ja2_save_map_rewrite_graphic", "ja2_save_map_rewrite_openable"}
+GRAPHIC_HOSTS = {"ja2_save_pool_graphic_add": 2, "ja2_save_pool_graphic_remove": 3}
+POOL_HOSTS = {"ja2_save_pool_query_lookup": 0, "ja2_save_pool_locator_handle": 1, **GRAPHIC_HOSTS, **MOVE_HOSTS, **INSERT_HOSTS}
+MAP_RECORD_NATIVE = {
+    "ja2_save_map_record_add_struct": "_Z22AddStructToMapTempFileit",
+    "ja2_save_map_record_remove_struct": "_Z27RemoveStructFromMapTempFileit",
+    "ja2_save_map_record_remove_object": "_Z28AddRemoveObjectToMapTempFileit",
+}
+MAP_RECORD = {"ja2_save_map_record_" + op for op in (
+    "add_struct", "add_object", "remove_object", "remove_struct", "remove_roof", "remove_on_roof",
+    "mines", "remove_mine", "sector_add_struct", "sector_add_object",
+    "sector_remove_struct", "sector_remove_object", "exit_grid", "openable", "window")}
+MAP_APPLY = {"ja2_save_map_apply_" + op for op in (
+    "blood", "add_mine", "remove_mine", "damage", "decal", "window", "openable")}
+MAP_CACHE = {"ja2_save_map_cache_" + op for op in ("enable", "get", "open", "write", "close", "save")}
+MAP_TRANSFERS.update(MAP_ITEMS | MAP_DOORS | MAP_CORPSES | MAP_REVEALED | MAP_CACHE | MAP_APPLY | MAP_RECORD | MAP_REWRITE | MAP_ROOFS | {MAP_REPLAY})
+
+
+def check_sector_file_visits(counts, attempts, *, cold, legacy=False, a9_three_items=False):
+    if a9_three_items:
+        require(not legacy and attempts > 0, "A9 mit drei Gegenständen braucht aktuelle Aufrufzähler")
+        # Warm A9 also enters a fresh sector before saving. Cold loads start
+        # with the saved sector. Both entries initialize the world and clock.
+        saves, loads = (0, attempts) if cold else (attempts, attempts + 1)
+        # GameLoop also resizes while a mouse button is down. Its frame count
+        # varies, but every resize must perform exactly one occupancy scan.
+        for pair, minimum in ((("add", "free", "remove"), 3 * attempts), (("resize", "used"), 1)):
+            keys = ["ja2_save_world_slots_" + op for op in pair]
+            visits = [counts.get(key, {}).get("aufrufe") for key in keys]
+            for key, n in zip(keys, visits, strict=True):
+                require(type(n) is int and n >= minimum and counts[key].get("status_abweichend") == 0,
+                        f"A9: {key} erwartet mindestens {minimum} korrekt, erhalten {n}")
+            for key, n in zip(keys, visits, strict=True):
+                expected = minimum if cold and pair[0] == "add" else visits[0]
+                require(n == expected, f"A9: {keys} erwartet {expected}, erhalten {n}")
+        # Reachability checks ownership for existing, untrapped items before
+        # saving. The initial A9 population varies; cold loads skip this pass.
+        added = counts["ja2_save_world_slots_add"]["aufrufe"]
+        ownership = "ja2_save_pool_access_type"
+        row = counts.get(ownership, {})
+        visits = row.get("aufrufe")
+        limit = 0 if cold else added
+        require(type(visits) is int and saves <= visits <= limit and row.get("status_abweichend") == 0,
+                f"A9: {ownership} erwartet {saves} bis {limit} korrekt, erhalten {visits}")
+        # Each ownership check also looks up the pool. Frame-dependent
+        # queries can increase the total beyond these mandatory calls.
+        lookup = "ja2_save_pool_query_lookup"
+        minimum = 2 * added + visits
+        row = counts.get(lookup, {})
+        n = row.get("aufrufe")
+        require(type(n) is int and n >= minimum and row.get("status_abweichend") == 0
+                and row.get("pool_query_host") == n and row.get("pool_locator_host") == 0,
+                f"A9: {lookup} erwartet mindestens {minimum} korrekt, erhalten {n}")
+        # A9 adds and removes each item. Two visible items per load trigger
+        # a second marking pass both on insertion and before freeing the node.
+        adjustments = 2 * added
+        marks = adjustments + 4 * attempts
+        for op, expected in (("adjust", adjustments), ("obscured", marks), ("loop", marks)):
+            symbol = "ja2_save_pool_visibility_" + op
+            row = counts.get(symbol, {})
+            require(row == dict(aufrufe=expected, status_abweichend=0),
+                    f"A9: {symbol} erwartet {expected}, erhalten {row.get('aufrufe')}, "
+                    f"Statusabweichungen {row.get('status_abweichend')}")
+        idle = {"ja2_save_pool_visibility_" + op for op in ("look", "reveal", "on", "hidden")}
+        # Tactical frames vary with timing. Only completed timer intervals
+        # run the nested recount, even with no active locators.
+        handle = "ja2_save_pool_locator_handle"
+        recount = "ja2_save_pool_locator_recount"
+        for symbol in (handle, recount):
+            row = counts.get(symbol, {})
+            n = row.get("aufrufe")
+            require(type(n) is int and n > 0 and row.get("status_abweichend") == 0,
+                    f"A9: {symbol} erwartet positive korrekte Aufrufe, erhalten {n}")
+        require(counts[recount]["aufrufe"] <= counts[handle]["aufrufe"],
+                f"A9: {recount} häufiger als {handle}")
+        require(counts[handle].get("pool_locator_host") == counts[handle]["aufrufe"]
+                and counts[handle].get("pool_query_host") == 0,
+                f"A9: falscher nativer Pool-Host bei {handle}")
+        idle |= POOL_LOCATOR - {handle, recount}
+        idle |= POOL_GRAPHIC - GRAPHIC_HOSTS.keys()
+        # Fresh sectors also place randomly selected map items through the
+        # indexed wrapper. The three saved items per load use the plain wrapper.
+        indexed = "ja2_save_pool_insert_indexed"
+        selected = counts.get(indexed, {}).get("karte")
+        require(type(selected) is int and (selected == 0 if cold else 0 < selected <= added - 3 * attempts),
+                f"A9: {indexed} erwartet passende Karteneinträge, erhalten {selected}")
+        for symbol in (indexed, *sorted(INSERT_HOSTS.keys() - {indexed})):
+            expected = {"ja2_save_pool_insert_add": added - selected, indexed: selected,
+                        "ja2_save_pool_insert_internal": added}.get(symbol, 0)
+            field = symbol.removeprefix("ja2_save_pool_") + "_host"
+            row = {"aufrufe": expected, "status_abweichend": 0, field: expected}
+            if symbol in INSERT_RESULTS:
+                row.update(null=0, erfolg=expected)
+            if symbol == indexed:
+                row.update(nativ=expected, karte=expected, extra=0, laden=0, sonstige=0)
+            if symbol == "ja2_save_pool_insert_add":
+                loaded = 3 * attempts
+                row.update(nativ=expected, karte=0, extra=expected - loaded, laden=loaded, sonstige=0)
+            require(counts.get(symbol) == row,
+                    f"A9: {symbol} erwartet {expected} mit passendem Insert-Host, erhalten {counts.get(symbol, {}).get('aufrufe')}")
+        for symbol in MOVE_HOSTS:
+            expected = added if symbol == "ja2_save_pool_move_remove" else 0
+            field = symbol.removeprefix("ja2_save_pool_") + "_host"
+            require(counts.get(symbol) == {"aufrufe": expected, "status_abweichend": 0, field: expected},
+                    f"A9: {symbol} erwartet {expected} mit passendem Move-Host, erhalten {counts.get(symbol, {}).get('aufrufe')}")
+        for op in ("add", "remove"):
+            symbol = "ja2_save_pool_graphic_" + op
+            require(counts.get(symbol) == {"aufrufe": added, "status_abweichend": 0, op + "_host": added},
+                    f"A9: {symbol} erwartet {added} mit passendem Grafik-Host, "
+                    f"erhalten {counts.get(symbol, {}).get('aufrufe')}")
+        for symbol in (POOL_QUERY | POOL_ACCESS | idle) - {lookup, ownership}:
+            row = counts.get(symbol, {})
+            require(row == dict(aufrufe=0, status_abweichend=0),
+                    f"A9: {symbol} erwartet 0, erhalten {row.get('aufrufe')}, "
+                    f"Statusabweichungen {row.get('status_abweichend')}")
+        # The three prepared A9 items are unarmed. Missing observations must
+        # remain distinguishable from measured zero calls.
+        for symbol in WORLD_BOMBS:
+            row = counts.get(symbol, {})
+            require(row == dict(aufrufe=0, status_abweichend=0),
+                    f"A9: {symbol} erwartet 0, erhalten {row.get('aufrufe')}, "
+                    f"Statusabweichungen {row.get('status_abweichend')}")
+        for prefix, visits in (
+                # A9 5.25: four records on entry, fixed-size skip on reload.
+                ("world_map", dict(panic=loads, save=0, terrorists=saves, queen=0, refresh=0,
+                                   load=loads, item=0 if cold else 4)),
+                # A9 5.25 embeds the old inventory in each detailed placement.
+                ("map_nested", dict(placement=10*loads, inventory=0, object=0, stack=0, lbe=0)),
+                ("placement", dict(init=loads, kill=4*loads, add=36*loads, remove=36*loads,
+                                   basic=36*loads, load=loads)),
+                # Only first entry populates A9 from the map; reload restores soldiers.
+                ("order", dict(count=0, sort=0 if cold else 4, original=2*loads, alternate=2*loads,
+                               profile16=0, profile8=0)),
+                ("links", dict(save=saves, legacy=0, enemy=attempts, civilian=0, look=0)),
+                ("preserved", dict(enemy=0, civilian=2*saves, count=0)),
+                ("npc_temp", dict(profiles=saves, init=2+attempts, save=2*saves, load=0, change=0)),
+                ("sector_transfer", dict(movable=0, world=0, objects=0, reach=saves, load=attempts)),
+                ("world_store", dict(add=loads, amount=0, clear=loads, contains=2*loads+3*saves,
+                                     find=4*loads+3*saves, prune=saves, remove=attempts if cold else 0,
+                                     update=2*loads+saves)),
+                ("sector_flow", dict(save=saves, load=loads, get=loads, set=loads+saves, set_at=0, get_at=0)),
+                ("map_corpses", dict(sector_save=saves, sector_load=loads, save=saves+(0 if cold else 2),
+                                     load=attempts, append=0 if cold else 2))):
+            for op, expected in visits.items():
+                symbol = f"ja2_save_{prefix}_{op}"
+                row = counts.get(symbol, {})
+                require(row == dict(aufrufe=expected, status_abweichend=0),
+                        f"A9: {symbol} erwartet {expected}, erhalten {row.get('aufrufe')}, "
+                        f"Statusabweichungen {row.get('status_abweichend')}")
+        # One occupied item sector, three objects. These exports count files, not objects.
+        for op in ("save", "load", "count", "restore", "flush"):
+            symbol = "ja2_save_map_items_" + op
+            expected = 0 if cold and op in ("save", "flush") else attempts
+            row = counts.get(symbol, {})
+            actual = row.get("aufrufe")
+            require(actual == expected and row.get("status_abweichend") == 0,
+                    f"A9: {symbol} erwartet {expected}, erhalten {actual}, "
+                    f"Statusabweichungen {row.get('status_abweichend')}")
+        # The prepared A9 scene has 136 revealed tiles per capture.
+        # Cold runs only read and apply the saved bitmap.
+        for op, per_attempt in (("load", 1), ("apply", 1), ("capture", 0 if cold else 1),
+                                ("save", 0 if cold else 1), ("set_bit", 0 if cold else 136)):
+            symbol = "ja2_save_map_revealed_" + op
+            expected = per_attempt * attempts
+            row = counts.get(symbol, {})
+            require(row == dict(aufrufe=expected, status_abweichend=0),
+                    f"A9: {symbol} erwartet {expected}, erhalten {row.get('aufrufe')}, "
+                    f"Statusabweichungen {row.get('status_abweichend')}")
+        # Prepared A9 m_A9.DAT: six blood/smell and 62 openable records.
+        # Neither kind is re-emitted on load. Each save/load brackets the
+        # cache with two switches; successful handles close by destructor.
+        records = 0 if cold else 6 + 62
+        for op, per_attempt in (("enable", 2 if cold else 4), ("save", records), ("get", records),
+                                ("open", records), ("write", records), ("close", 0)):
+            symbol = "ja2_save_map_cache_" + op
+            expected = per_attempt * attempts
+            row = counts.get(symbol, {})
+            require(row == dict(aufrufe=expected, status_abweichend=0),
+                    f"A9: {symbol} erwartet {expected}, erhalten {row.get('aufrufe')}, "
+                    f"Statusabweichungen {row.get('status_abweichend')}")
+        # Compare variable calls to this run's native entries, including
+        # suppressed writes. Each A9 import adds a net 1742 structures.
+        entries = {} if cold else {"mines": attempts, "openable": 62 * attempts}
+        # Each A9 load consumes one modification file without roof records.
+        for symbol in MAP_ROOFS | {MAP_REPLAY}:
+            expected = attempts if symbol == MAP_REPLAY else 0
+            require(counts.get(symbol) == dict(aufrufe=expected, status_abweichend=0),
+                    f"A9: {symbol} erwartet {expected} Aufrufe ohne Statusabweichung")
+        for symbol in MAP_REWRITE:
+            require(counts.get(symbol) == dict(aufrufe=0, status_abweichend=0),
+                    f"A9: {symbol} erwartet keinen Umschreibvorgang")
+        for symbol in MAP_RECORD:
+            expected = entries.get(symbol.removeprefix("ja2_save_map_record_"), 0)
+            row = counts.get(symbol, {})
+            reference = {}
+            if symbol in MAP_RECORD_NATIVE:
+                expected = row.get("nativ")
+                require(type(expected) is int and 0 <= expected < 2**64, f"A9: {symbol} ohne native Referenz")
+                reference = dict(nativ=expected, zuordnung_falsch=0)
+            require(row == dict(aufrufe=expected, status_abweichend=0, **reference),
+                    f"A9: {symbol} erwartet {expected}, erhalten {row.get('aufrufe')}, "
+                    f"Statusabweichungen {row.get('status_abweichend')}")
+        added = counts["ja2_save_map_record_add_struct"]["nativ"]
+        removed = counts["ja2_save_map_record_remove_struct"]["nativ"]
+        require(removed > 0 and added - removed == 1742 * (attempts + int(not cold)),
+                "A9: ja2_save_map_record_add_struct / ja2_save_map_record_remove_struct: falsche Bilanz")
+        require(not cold or counts["ja2_save_map_record_remove_object"]["nativ"] == 0,
+                "A9: ja2_save_map_record_remove_object beim Kaltladen")
+        # Warm and cold loads consume the same records, once per attempt.
+        for symbol in MAP_APPLY:
+            expected = {"ja2_save_map_apply_blood": 6, "ja2_save_map_apply_openable": 62}.get(symbol, 0) * attempts
+            row = counts.get(symbol, {})
+            require(row == dict(aufrufe=expected, status_abweichend=0),
+                    f"A9: {symbol} erwartet {expected}, erhalten {row.get('aufrufe')}, "
+                    f"Statusabweichungen {row.get('status_abweichend')}")
+        # A9: initial map, replacement on load, then world teardown. Each
+        # map import clears its table; each temp-file load clears its owner.
+        for kind, trash in (("table", 3 if cold else 5), ("status", 2 if cold else 3)):
+            for op, expected in (("save", 0 if cold else attempts), ("load", attempts), ("trash", trash)):
+                symbol = f"ja2_save_map_doors_{op}_{kind}"
+                row = counts.get(symbol, {})
+                require(row == dict(aufrufe=expected, status_abweichend=0),
+                        f"A9: {symbol} erwartet {expected}, erhalten {row.get('aufrufe')}, "
+                        f"Statusabweichungen {row.get('status_abweichend')}")
     name = "ja2_save_sector_file"
     names = (name,) if legacy else (name, name + "_confirm")
     minimum = 256 * attempts * (1 if cold else 2)
@@ -4524,7 +5541,115 @@ def check_sector_file_visits(counts, attempts, *, cold, legacy=False):
                 f"Erwartet mindestens {minimum} korrekte Kartendateiaufrufe: {symbol}")
     require(counts[name]["aufrufe"] == counts[names[-1]]["aufrufe"],
             f"Abweichende Anzahl für {name} und {names[-1]}")
-    return names
+    if legacy:
+        return names
+    for symbol in MAP_TRANSFERS:
+        require(counts.get(symbol, {}).get("status_abweichend") == 0, f"Kartentransfer abgewiesen: {symbol}")
+    require(counts["ja2_save_map_next"]["aufrufe"] == counts[name]["aufrufe"],
+            "Abweichende Anzahl für ja2_save_map_next und ja2_save_sector_file")
+    visits = counts["ja2_save_map_visit"]["aufrufe"]
+    searches = counts[name]["aufrufe"]
+    require(minimum <= visits <= searches, "Abweichende Anzahl für ja2_save_map_visit")
+    # Each search after the first in a visit requires a completed transfer.
+    transfers = counts["ja2_save_map_add"]["aufrufe"] + counts["ja2_save_map_retrieve"]["aufrufe"]
+    require(searches - visits <= transfers,
+            f"Zu wenige Kartentransfers: {transfers} bei {searches} Suchen und {visits} Besuchen")
+    require(counts["ja2_save_map_load"]["aufrufe"] == attempts, "Abweichende Anzahl für ja2_save_map_load")
+    items = {key: counts["ja2_save_map_items_" + key]["aufrufe"]
+             for key in ("save", "load", "count", "restore", "flush")}
+    require(items["flush"] == (0 if cold else attempts), "Abweichende Anzahl für ja2_save_map_items_flush")
+    require(items["load"] <= items["restore"] <= items["count"], "Abweichende Anzahl für ja2_save_map_items_restore")
+    require(items["restore"] <= counts["ja2_save_map_retrieve"]["aufrufe"],
+            "Mehr ja2_save_map_items_restore als Kartendateien")
+    return (*names, *(symbol for symbol in MAP_TRANSFERS if counts[symbol]["aufrufe"]))
+
+
+DEALER_ITEM_READERS = ("ja2_save_dealer_special_read", "ja2_save_dealer_restore_read")
+SHELL_READER = "ja2_save_object_shell_read"
+SHELL_TRACES = {SHELL_READER: "Shell", "ja2_save_physics_read": "Physics",
+                "ja2_save_leave_fields_read": "Leave", "ja2_save_item_cursor_read": "Cursor"}
+SHELL_FIELDS = ("physik", "hinterlassenschaften", "cursor", "physikplaetze", "listen", "posten")
+BLOCK_READERS = {"ja2_save_keys_read", "ja2_save_dealer_count_read", "ja2_save_dealer_inventory_read",
+                 "ja2_save_quests_read", "ja2_save_opponents_read", "ja2_save_prerandom_read",
+                 "ja2_save_strategic_status_read", "ja2_save_watched_read", "ja2_save_meanwhile_read",
+                 "ja2_save_merc_availability_read",
+                 "ja2_save_lua_globals_read",
+                 "ja2_save_autosave_slots_read",
+                 "ja2_save_email_versions_read",
+                 "ja2_save_hidden_towns_read",
+                 "ja2_save_briefing_read",
+                 "ja2_save_encyclopedia_read",
+                 "ja2_save_bullets_read",
+                 "ja2_save_physics_read",
+                 "ja2_save_air_raid_read",
+                 "ja2_save_team_turns_read",
+                 "ja2_save_explosions_read",
+                 "ja2_save_town_loyalty_read",
+                 "ja2_save_creatures_read",
+                 "ja2_save_light_effects_read", "ja2_save_legacy_smoke",
+                 "ja2_save_item_cursor_read",
+                 "ja2_save_civ_quotes_read", "ja2_save_squads_read", "ja2_save_movement_groups_read",
+                 "ja2_save_vehicles_read", "ja2_save_militia_paths_read", "ja2_save_pending_vehicle_groups_read",
+                 "ja2_save_renewals_read", "ja2_save_leave_fields_read", "ja2_save_bobby_orders_read", "ja2_save_postal_list_read", "ja2_save_leave_list_read",
+                 "ja2_save_main_quotes_read", "ja2_save_backup_quotes_read", "ja2_save_schedule_list_read",
+                 "ja2_save_campaign_stats_read", "ja2_save_dynamic_dialogue_read", "ja2_save_pmc_read", "ja2_save_asd_read",
+                 "ja2_save_strategic_events_read", "ja2_save_individual_militia_read", "ja2_save_refresh_missions_read", "ja2_save_rebel_read",
+                 "ja2_save_strategic_info_read", "ja2_save_underground_read", "ja2_save_mines_read", "ja2_save_map_messages_read"}
+MINE_LIST_READER = "ja2_save_mine_list_read"
+MILITIA_READER = "ja2_save_militia_record_read"
+INCIDENT_READER = "ja2_save_incident_stats_read"
+QUOTE_READERS = {"ja2_save_quote_block_read", "ja2_save_quote_slot_read", "ja2_save_replace_quotes_read"}
+GROUP_READERS = {"ja2_save_player_group_read", "ja2_save_enemy_group_read", "ja2_save_waypoints_read"}
+LEGACY_READERS = {"ja2_save_profile_types_read", "ja2_save_obsolete_vehicles_read", "ja2_save_legacy_vehicle_groups_read"}
+MAP_EFFECTS = {"ja2_save_write_map_smoke", "ja2_save_read_map_smoke",
+               "ja2_save_write_map_light", "ja2_save_read_map_light"}
+
+
+def check_block_visits(counts, attempts):
+    shell = counts.get(SHELL_READER, {})
+    require(shell.keys() == {"aufrufe", "status_abweichend", *SHELL_FIELDS},
+            "Fehlende Hüllenzähler")
+    slots, lists, items = shell["physikplaetze"], shell["listen"], shell["posten"]
+    require(0 <= slots <= 50 * attempts and 0 <= lists <= 260 * attempts and lists <= items <= 1000 * lists
+            and shell["status_abweichend"] == 0 and shell["aufrufe"] == slots + items + attempts
+            and (shell["physik"], shell["hinterlassenschaften"], shell["cursor"]) == (slots, items, attempts),
+            "Je Physikplatz, Hinterlassenschaft und Cursor genau ein erfolgreicher Hüllenleser erwartet")
+    for symbol in LEGACY_READERS:
+        require(not counts.get(symbol, {}).get("aufrufe"), f"Unerwarteter Altformatleser: {symbol}")
+    for symbol in BLOCK_READERS:
+        require(counts.get(symbol) == dict(aufrufe=attempts, status_abweichend=0),
+                f"Pro Ladeversuch ein erfolgreicher Blockleser erwartet: {symbol}")
+    groups = counts["ja2_save_movement_layout"]["aufrufe"]
+    require(counts["ja2_save_waypoints_read"]["aufrufe"] == groups,
+            "Eine Wegpunktliste je Gruppenkopf erwartet")
+    require(sum(counts[n]["aufrufe"] for n in GROUP_READERS) <= groups * 2,
+            "Zu viele Gruppeninhalte")
+    for symbol in GROUP_READERS:
+        require(counts[symbol]["status_abweichend"] == 0, f"Gruppenleser abgewiesen: {symbol}")
+    path = counts["ja2_save_merc_path_read"]
+    require(path == dict(aufrufe=counts["ja2_save_soldier_path_count"]["aufrufe"], status_abweichend=0),
+            "Ein erfolgreicher Pfadleser je Soldatenzähler erwartet")
+    for symbol, per_load in (("ja2_save_replace_quotes_read", 2), ("ja2_save_quote_slot_read", 530)):
+        require(counts[symbol] == dict(aufrufe=per_load * attempts, status_abweichend=0),
+                f"Beide Profillisten und zivile Sektoren erwartet: {symbol}")
+    blocks = counts["ja2_save_quote_block_read"]
+    require(0 <= blocks["aufrufe"] <= 510 * attempts and blocks["status_abweichend"] == 0,
+            "Ungültige Zahl geladener NPC-Blöcke oder abgelehnter Block")
+    visited = {n for n in QUOTE_READERS if counts[n]["aufrufe"]}
+    incidents = counts[INCIDENT_READER]
+    require(incidents["aufrufe"] >= attempts and incidents["status_abweichend"] == 0,
+            "Aktueller Vorfall oder gespeicherter Bericht fehlt oder abgewiesen")
+    militia = counts[MILITIA_READER]
+    require(militia["status_abweichend"] == 0, "Milizdatensatz abgewiesen")
+    if militia["aufrufe"]:
+        visited.add(MILITIA_READER)
+    require(counts.get(MINE_LIST_READER) == dict(aufrufe=attempts * 3, status_abweichend=0),
+            "Drei erfolgreiche Minenlisten je Ladung erwartet")
+    for symbol in MAP_EFFECTS:
+        require(counts.get(symbol, {}).get("status_abweichend") == 0, f"Karteneffekt abgewiesen: {symbol}")
+        if counts[symbol]["aufrufe"]:
+            visited.add(symbol)
+    return visited | BLOCK_READERS | {SHELL_READER, MINE_LIST_READER, INCIDENT_READER} | ({"ja2_save_merc_path_read"} if path["aufrufe"] else set()) | {n for n in GROUP_READERS if counts[n]["aufrufe"]}
 
 
 def check_knowledge_visits(counts, attempts, *, cold, legacy=False):
@@ -4565,7 +5690,7 @@ def check_dealer_visits(counts, attempts, *, legacy=False):
     table, item = "ja2_save_dealer_status_count", "ja2_save_dealer_item"
     names = (table, item)
     if not legacy:
-        names += (table + "_confirm", item + "_confirm")
+        names += (table + "_confirm", item + "_confirm") + DEALER_ITEM_READERS
     for symbol in names:
         expected = attempts if symbol.startswith(table) else counts.get(item, {}).get("aufrufe", 0)
         require(symbol in counts and expected > 0 and counts[symbol]["aufrufe"] == expected
@@ -4637,12 +5762,21 @@ def embedded_calls(names):
     return checked if any(name in names for name in checked) else pair
 
 
+EMBEDDED_READERS = {"ja2_save_restore_file": 3, "ja2_save_load_mail": 1}
+
+
 def check_embedded_visits(counts, attempts):
     step, restore = embedded_calls(counts)
     for name, minimum in ((step, 4 * attempts), (restore, 8 * attempts)):
         require(name in counts and counts[name]["aufrufe"] >= minimum and counts[name]["status_abweichend"] == 0,
                 f"Fehlende oder falsche Schritte für eingebettete Dateien: {name}")
-    return step, restore
+    # The wrapper checks exactly three successful restores between each table
+    # and mail entry. Map and quote files can add calls outside that interval.
+    for name, minimum in EMBEDDED_READERS.items():
+        visits = counts.get(name, {}).get("aufrufe", -1)
+        valid = visits == attempts if name == "ja2_save_load_mail" else visits >= minimum * attempts
+        require(valid and counts[name]["status_abweichend"] == 0, f"Fehlende oder falsche Übernahme beim Laden: {name}")
+    return step, restore, *EMBEDDED_READERS
 
 
 def profile_calls(names):
@@ -4651,9 +5785,18 @@ def profile_calls(names):
     return "ja2_save_profile_count" + suffix, "ja2_save_profile_action" + suffix
 
 
+PREFIX_READERS = {"ja2_save_tactical_read", "ja2_save_clock_read", "ja2_save_laptop_read",
+                  "ja2_save_soldier_table_read"}
+PREFIX_WRITERS = {"ja2_save_clock_write", "ja2_save_laptop_write"}
+PROFILE_READERS = {"ja2_save_profile_table_read": 1, "ja2_save_profile_inventory_read": 255,
+                   "ja2_save_profile_opinions_read": 255}
+
+
 def check_profile_visits(counts, attempts):
     count, action = profile_calls(counts)
     expected = {count: attempts, "ja2_save_profile_items": 255 * attempts, action: 255 * attempts}
+    expected.update({name: n * attempts for name, n in PROFILE_READERS.items()})
+    expected.update({name: attempts for name in PREFIX_READERS})
     for name, visits in expected.items():
         require(name in counts and counts[name]["aufrufe"] == visits and counts[name]["status_abweichend"] == 0,
                 f"Unerwartete Profilübernahme beim Laden: {name}")

@@ -1,0 +1,500 @@
+diff --git a/Tactical/Tactical Save.cpp b/Tactical/Tactical Save.cpp
+--- a/Tactical/Tactical Save.cpp
++++ b/Tactical/Tactical Save.cpp
+@@ -991,6 +991,105 @@
+ extern BOOLEAN gfInMeanwhile;
+ extern BOOLEAN EnableModifiedFileSetCache(BOOLEAN value);
+ 
++#ifdef P710_RUST_SAVE
++namespace {
++static_assert(ROTTING_CORPSE_FIND_SWEETSPOT_FROM_GRIDNO == 1 &&
++	ROTTING_CORPSE_USE_NORTH_ENTRY_POINT == 2 && ROTTING_CORPSE_USE_SOUTH_ENTRY_POINT == 4 &&
++	ROTTING_CORPSE_USE_EAST_ENTRY_POINT == 8 && ROTTING_CORPSE_USE_WEST_ENTRY_POINT == 16);
++
++// Synchronous loan only. The caller keeps the vector alive through the
++// remaining sector operations. Nested saves still receive their own copy.
++struct CorpseFileHost {
++	INT16 x, y;
++	INT8 z;
++	std::vector<ROTTING_CORPSE_DEFINITION>& records;
++	ROTTING_CORPSE_DEFINITION* extra = nullptr;
++	BOOLEAN* used = nullptr;
++	CHAR8 name[128]{};
++	HWFILE file{};
++	UINT32 count = 0, bytes = 0;
++	size_t next = 0;
++	ROTTING_CORPSE_DEFINITION def{};
++
++	UINT32 operator()(UINT8 action, UINT32 value, bool writing)
++	{
++		constexpr UINT32 flag = SF_ROTTING_CORPSE_TEMP_FILE_EXISTS;
++		switch (action)
++		{
++		case 0: GetMapTempFileName(flag, name, x, y, z); break;
++		case 1: return DoesTempFileExistsForMap(flag, x, y, z);
++		case 2: return FileExists(name);
++		case 3:
++			file = FileOpen(name, writing ? FILE_ACCESS_WRITE | FILE_OPEN_ALWAYS :
++				FILE_ACCESS_READ | FILE_OPEN_EXISTING, FALSE);
++			return file != 0;
++		case 4:
++			if (writing)
++			{
++				count = static_cast<UINT32>(records.size());
++				FileWrite(file, &count, sizeof count, &bytes);
++			}
++			else FileRead(file, &count, sizeof count, &bytes);
++			return bytes;
++		case 5: return count;
++		case 6:
++			if (writing) FileWrite(file, &records.at(next++), sizeof def, &bytes);
++			else FileRead(file, &def, sizeof def, &bytes);
++			return bytes;
++		case 7: FileClose(file); break;
++		case 8:
++			if (value) SetSectorFlag(x, y, z, flag);
++			else ReSetSectorFlag(x, y, z, flag);
++			break;
++		case 9: return next < records.size();
++		case 10: RemoveCorpses(); break;
++		case 11: return static_cast<INT8>(GetTownIdForSector(gWorldSectorX, gWorldSectorY)) != BLANK_SECTOR;
++		case 12: return def.usFlags;
++		case 13:
++			def.sGridNo = FindNearestAvailableGridNoForCorpse(&def, static_cast<INT8>(value));
++			return !TileIsOutOfBounds(def.sGridNo);
++		case 14:
++			switch (value)
++			{
++			case 2: def.sGridNo = gMapInformation.sNorthGridNo; break;
++			case 4: def.sGridNo = gMapInformation.sSouthGridNo; break;
++			case 8: def.sGridNo = gMapInformation.sEastGridNo; break;
++			case 16: def.sGridNo = gMapInformation.sWestGridNo; break;
++			}
++			break;
++		case 15: {
++			INT16 cx, cy;
++			ConvertGridNoToCenterCellXY(def.sGridNo, &cx, &cy);
++			def.dXPos = cx;
++			def.dYPos = cy;
++			break;
++		}
++		case 16: return (gTacticalStatus.uiFlags & LOADING_SAVED_GAME) != 0;
++		case 17: return (extra ? z : gbWorldSectorZ) == 0;
++		case 18: return FloorAtGridNo(def.sGridNo);
++		case 19: return GetWorldTotalMin();
++		case 20: return def.uiTimeOfDeath;
++		case 21: return AddRottingCorpse(&def);
++		case 22:
++			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Failed to add a corpse to GridNo # %d", def.sGridNo));
++			break;
++		case 23: HandleRottingCorpses(); break;
++		case 24: records.push_back(value ? *extra : def); break;
++		case 25: return SaveRottingCorpsesToTempCorpseFile(x, y, z, records);
++		case 26: SectorInfo[SECTOR(x, y)].usNumCorpses = records.size(); break;
++		case 27: return giNumRottingCorpse;
++		case 28: return gRottingCorpse.at(value).fActivated;
++		case 29: records.push_back(gRottingCorpse.at(value).def); break;
++		case 30: *used = TRUE; break;
++		case 31: return LoadRottingCorpsesFromTempCorpseFile(gWorldSectorX, gWorldSectorY, gbWorldSectorZ);
++		case 32: return sizeof def;
++		}
++		return 0;
++	}
++};
++}
++#endif
++
+ BOOLEAN SaveCurrentSectorsInformationToTempItemFile( )
+ {
+ 	BOOLEAN fShouldBeInMeanwhile = FALSE;
+@@ -1029,6 +1128,10 @@
+ 
+ 	std::vector<ROTTING_CORPSE_DEFINITION> corpsedefvector;
+ 
++#ifdef P710_RUST_SAVE
++	CorpseFileHost host{gWorldSectorX, gWorldSectorY, gbWorldSectorZ, corpsedefvector};
++	if (!RunHostedWrite(host, ja2_save_map_corpses_sector_save))
++#else
+ 	//Determine how many rotting corpses there are
+ 	for ( INT32 iCount = 0; iCount < giNumRottingCorpse; ++iCount )
+ 	{
+@@ -1038,6 +1141,7 @@
+ 
+ 	//Save the rotting corpse array to the temp rotting corpse file
+ 	if( !SaveRottingCorpsesToTempCorpseFile( gWorldSectorX, gWorldSectorY, gbWorldSectorZ, corpsedefvector ) )
++#endif
+ 	{
+ 		DebugMsg( TOPIC_JA2, DBG_LEVEL_3, String("SaveCurrentSectorsInformationToTempItemFile:  failed in SaveRottingCorpsesToTempCorpseFile()" ) );
+ 		EnableModifiedFileSetCache(cacheResetValue);
+@@ -1316,12 +1420,20 @@
+ 	}
+ 
+ 	//If there is a rotting corpse temp file, load the data from the temp file
++#ifdef P710_RUST_SAVE
++	{
++		std::vector<ROTTING_CORPSE_DEFINITION> records;
++		CorpseFileHost host{gWorldSectorX, gWorldSectorY, gbWorldSectorZ, records, nullptr, &fUsedTempFile};
++		if (!RunHostedWrite(host, ja2_save_map_corpses_sector_load)) return FALSE;
++	}
++#else
+ 	if( DoesTempFileExistsForMap( SF_ROTTING_CORPSE_TEMP_FILE_EXISTS, gWorldSectorX, gWorldSectorY, gbWorldSectorZ ) )
+ 	{
+ 		fUsedTempFile = TRUE;
+ 		if( !LoadRottingCorpsesFromTempCorpseFile( gWorldSectorX, gWorldSectorY, gbWorldSectorZ ) )
+ 			return( FALSE );
+ 	}
++#endif
+ 
+ 	//if there is a door table temp file, load the data from the temp file
+ 	if( DoesTempFileExistsForMap( SF_DOOR_TABLE_TEMP_FILES_EXISTS, gWorldSectorX, gWorldSectorY, gbWorldSectorZ ) )
+@@ -1721,6 +1833,10 @@
+ 
+ BOOLEAN SaveRottingCorpsesToTempCorpseFile( INT16 sMapX, INT16 sMapY, INT8 bMapZ, std::vector<ROTTING_CORPSE_DEFINITION> aCorpseDefVector )
+ {
++#ifdef P710_RUST_SAVE
++	CorpseFileHost host{sMapX, sMapY, bMapZ, aCorpseDefVector};
++	return RunHostedWrite(host, ja2_save_map_corpses_save);
++#else
+ 	HWFILE	hFile;
+ 	UINT32	uiNumBytesWritten=0;
+ 	CHAR8	zMapName[ 128 ];
+@@ -1773,6 +1889,7 @@
+ 	SetSectorFlag( sMapX, sMapY, bMapZ, SF_ROTTING_CORPSE_TEMP_FILE_EXISTS );
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ BOOLEAN DeleteTempItemMapFile( INT16 sMapX, INT16 sMapY, INT8 bMapZ )
+@@ -1796,6 +1913,11 @@
+ 
+ BOOLEAN LoadRottingCorpsesFromTempCorpseFile( INT16 sMapX, INT16 sMapY, INT8 bMapZ )
+ {
++#ifdef P710_RUST_SAVE
++	std::vector<ROTTING_CORPSE_DEFINITION> records;
++	CorpseFileHost host{sMapX, sMapY, bMapZ, records};
++	return RunHostedWrite(host, ja2_save_map_corpses_load);
++#else
+ 	HWFILE	hFile;
+ 	UINT32	uiNumBytesRead=0;
+ 	CHAR8		zMapName[ 128 ];
+@@ -1927,6 +2049,7 @@
+ 	HandleRottingCorpses( );
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ 
+@@ -2386,6 +2509,11 @@
+ 
+ BOOLEAN AddRottingCorpseToUnloadedSectorsRottingCorpseFile( INT16 sMapX, INT16 sMapY, INT8 bMapZ, ROTTING_CORPSE_DEFINITION *pRottingCorpseDef )
+ {
++#ifdef P710_RUST_SAVE
++	std::vector<ROTTING_CORPSE_DEFINITION> records;
++	CorpseFileHost host{sMapX, sMapY, bMapZ, records, pRottingCorpseDef};
++	return RunHostedWrite(host, ja2_save_map_corpses_append);
++#else
+ 	HWFILE	hFile;
+ 	UINT32	uiNumberOfCorpses;
+ 	CHAR8	zMapName[ 128 ];
+@@ -2450,6 +2578,7 @@
+ 	}
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1444,6 +1444,35 @@
+   add_test(NAME save.map_knowledge_dispatch COMMAND p710_native_map_file_save_tests --map-knowledge-dispatch)
+   add_test(NAME save.mapfiles_dispatch COMMAND p710_native_map_file_save_tests --mapfiles-dispatch)
+ endif()
++
++add_executable(p710_native_map_corpse_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_map_corpse_tests.cpp")
++target_link_libraries(p710_native_map_corpse_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++foreach(symbol IN ITEMS
++    _Z10FileExistsPKc
++    _Z8FileOpenPcjhS_
++    _Z9FileClosej
++    _Z8FileReadjPvjPj
++    _Z9FileWritejPKvjPj
++    _Z13RemoveCorpsesv
++    _Z20HandleRottingCorpsesv
++    _Z18GetTownIdForSectorss
++    _Z35FindNearestAvailableGridNoForCorpseP25ROTTING_CORPSE_DEFINITIONa
++    _Z27ConvertGridNoToCenterCellXYiPsS_
++    _Z13FloorAtGridNoi
++    _Z16GetWorldTotalMinv
++    _Z16AddRottingCorpseP25ROTTING_CORPSE_DEFINITION
++    _Z26EnableModifiedFileSetCacheh
++    _Z48SaveBloodSmellAndRevealedStatesFromMapToTempFilev
++    _Z29SaveMineFlagFromMapToTempFilev
++    _Z16UpdateWorldItemssssjRSt6vectorI9WORLDITEMSaIS0_EE
++    _Z15PruneWorldItemsv
++    _Z32SaveDoorTableToDoorTableTempFilessa
++    _Z34LoadDoorTableFromDoorTableTempFilev)
++  target_link_options(p710_native_map_corpse_tests PRIVATE "LINKER:--wrap=${symbol}")
++endforeach()
++add_test(NAME save.map_corpses_matrix COMMAND p710_native_map_corpse_tests)
+ 
+ add_executable(p710_native_world_item_save_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_world_item_save_tests.cpp")
+diff --git a/tests/native-core/native_map_corpse_tests.cpp b/tests/native-core/native_map_corpse_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_map_corpse_tests.cpp
+@@ -0,0 +1,248 @@
++#include "GameSettings.h"
++#include "Items.h"
++#include "strategicmap.h"
++#include "Tactical Save.h"
++#include "Campaign Types.h"
++#include "SaveLoadGame.h"
++#include "Rotting Corpses.h"
++#include "Overhead.h"
++#include "Map Information.h"
++#include "FileMan.h"
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <string>
++#include <vector>
++
++using Def = ROTTING_CORPSE_DEFINITION;
++BOOLEAN SaveRottingCorpsesToTempCorpseFile(INT16, INT16, INT8, std::vector<Def>);
++BOOLEAN LoadRottingCorpsesFromTempCorpseFile(INT16, INT16, INT8);
++
++namespace {
++constexpr UINT32 flag = SF_ROTTING_CORPSE_TEMP_FILE_EXISTS;
++constexpr UINT32 door = SF_DOOR_TABLE_TEMP_FILES_EXISTS;
++struct Interrupted {};
++std::string trace;
++unsigned checks, throws, fault, step, shortRead, shortWrite, reads, writes;
++bool exists, failRead, failWrite, town, indoor, reject;
++INT32 near5, near15;
++UINT32 count, written, now;
++Def sample;
++std::vector<Def> output;
++std::vector<INT32> placed;
++auto& sector() { return SectorInfo[SECTOR(9, 1)]; }
++void check(bool ok, int line) {
++    if (!ok) {
++        std::fprintf(stderr, "corpse case %u line %d fault %u: %.140s\n", checks, line, fault, trace.c_str());
++        std::abort();
++    }
++}
++#define REQUIRE(x) check((x), __LINE__)
++void hit(char op) {
++    trace += op;
++    if (++step == fault) throw Interrupted{};
++}
++void reset() {
++    trace.clear();
++    output.clear();
++    placed.clear();
++    ++checks;
++    fault = step = reads = writes = shortRead = shortWrite = written = 0;
++    count = 1;
++    exists = true;
++    failRead = failWrite = town = indoor = reject = false;
++    near5 = 37;
++    near15 = 38;
++    now = 100;
++    std::memset(&sample, 0, sizeof sample);
++    sample.sGridNo = 41;
++    sample.uiTimeOfDeath = 70;
++    sample.ubFiller[7] = 0xa5;
++    gWorldSectorX = 9;
++    gWorldSectorY = 1;
++    gbWorldSectorZ = 0;
++    gTacticalStatus.uiFlags = 0;
++    sector().uiFlags = flag;
++    sector().usNumCorpses = 77;
++    gMapInformation.sNorthGridNo = 11;
++    gMapInformation.sSouthGridNo = 12;
++    gMapInformation.sEastGridNo = 13;
++    gMapInformation.sWestGridNo = 14;
++}
++bool save() { return SaveRottingCorpsesToTempCorpseFile(9, 1, 0, {sample, sample}); }
++bool load() { return LoadRottingCorpsesFromTempCorpseFile(9, 1, 0); }
++bool append() { return AddRottingCorpseToUnloadedSectorsRottingCorpseFile(9, 1, 0, &sample); }
++bool flush() { return SaveCurrentSectorsInformationToTempItemFile(); }
++bool restore() { sector().uiFlags |= door; return LoadCurrentSectorsInformationFromTempItemsFile(); }
++}
++
++extern "C" {
++BOOLEAN __wrap__Z10FileExistsPKc(const char* name) {
++    REQUIRE(std::strstr(name, "\\r_"));
++    hit('E');
++    return exists;
++}
++HWFILE __wrap__Z8FileOpenPcjhS_(STR name, UINT32 mode, BOOLEAN del, STR profile) {
++    REQUIRE(std::strstr(name, "\\r_") && !del && !profile);
++    if (mode == (FILE_ACCESS_READ | FILE_OPEN_EXISTING)) {
++        hit('O');
++        return failRead ? 0 : 31;
++    }
++    REQUIRE(mode == (FILE_ACCESS_WRITE | FILE_OPEN_ALWAYS));
++    hit('W');
++    return failWrite ? 0 : 32;
++}
++void __wrap__Z9FileClosej(HWFILE h) {
++    REQUIRE(h == 31 || h == 32);
++    hit(h == 31 ? 'C' : 'c');
++}
++BOOLEAN __wrap__Z8FileReadjPvjPj(HWFILE h, void* p, UINT32 n, UINT32* done) {
++    REQUIRE(h == 31 && n == (reads ? sizeof sample : sizeof count));
++    hit(reads ? 'r' : 'h');
++    auto def = sample;
++    def.sGridNo += reads;
++    ++reads;
++    *done = n - (shortRead == reads);
++    std::memcpy(p, reads == 1 ? static_cast<void*>(&count) : static_cast<void*>(&def), *done);
++    return FALSE; // The original checks only the reported length.
++}
++BOOLEAN __wrap__Z9FileWritejPKvjPj(HWFILE h, const void* p, UINT32 n, UINT32* done) {
++    REQUIRE(h == 32 && n == (writes ? sizeof sample : sizeof written));
++    hit(writes ? 'w' : 'H');
++    if (writes++) output.push_back(*static_cast<const Def*>(p));
++    else std::memcpy(&written, p, n);
++    *done = n - (shortWrite == writes);
++    return FALSE;
++}
++void __wrap__Z13RemoveCorpsesv() { hit('R'); }
++void __wrap__Z20HandleRottingCorpsesv() { hit('F'); }
++UINT8 __wrap__Z18GetTownIdForSectorss(INT16 x, INT16 y) {
++    REQUIRE(x == 9 && y == 1);
++    hit('T');
++    return town;
++}
++INT32 __wrap__Z35FindNearestAvailableGridNoForCorpseP25ROTTING_CORPSE_DEFINITIONa(Def* d, INT8 radius) {
++    REQUIRE(radius == 5 || (radius == 15 && d->sGridNo == near5));
++    hit(radius == 5 ? '5' : 'X');
++    return radius == 5 ? near5 : near15;
++}
++void __wrap__Z27ConvertGridNoToCenterCellXYiPsS_(INT32 grid, INT16* x, INT16* y) {
++    hit('Y');
++    *x = grid;
++    *y = -grid;
++}
++BOOLEAN __wrap__Z13FloorAtGridNoi(INT32) { hit('I'); return indoor; }
++UINT32 __wrap__Z16GetWorldTotalMinv() { hit('M'); return now; }
++INT32 __wrap__Z16AddRottingCorpseP25ROTTING_CORPSE_DEFINITION(Def* d) {
++    REQUIRE(d->dXPos == d->sGridNo && d->dYPos == -d->sGridNo && d->ubFiller[7] == 0xa5);
++    hit('A');
++    placed.push_back(d->sGridNo);
++    return reject ? -1 : 0;
++}
++BOOLEAN __wrap__Z26EnableModifiedFileSetCacheh(BOOLEAN on) { hit(on ? '+' : '-'); return FALSE; }
++void __wrap__Z48SaveBloodSmellAndRevealedStatesFromMapToTempFilev() {}
++void __wrap__Z29SaveMineFlagFromMapToTempFilev() {}
++void __wrap__Z16UpdateWorldItemssssjRSt6vectorI9WORLDITEMSaIS0_EE(INT16, INT16, INT16, UINT32, std::vector<WORLDITEM>&) {}
++void __wrap__Z15PruneWorldItemsv() {}
++BOOLEAN __wrap__Z32SaveDoorTableToDoorTableTempFilessa(INT16, INT16, INT8) { hit('D'); return FALSE; }
++BOOLEAN __wrap__Z34LoadDoorTableFromDoorTableTempFilev() { hit('d'); return FALSE; }
++}
++
++int main() {
++    reset();
++    REQUIRE(SaveRottingCorpsesToTempCorpseFile(9, 1, 0, {}) && trace.empty() && !sector().uiFlags);
++    REQUIRE(save() && trace == "WHwwc" && written == 2 && sector().uiFlags == flag);
++    REQUIRE(output.size() == 2 && !std::memcmp(&sample, &output.back(), sizeof sample));
++    for (unsigned i = 0; i <= 3; ++i) {
++        reset();
++        sector().uiFlags = door;
++        failWrite = !i;
++        shortWrite = i;
++        REQUIRE(!save() && sector().uiFlags == door && trace == (i ? "WH" + std::string(i-1, 'w') + "c" : "W"));
++        reset();
++        count = 2;
++        failRead = !i;
++        shortRead = i;
++        REQUIRE(!load() && placed.size() == (i == 3) && trace.back() == (i ? 'C' : 'O'));
++        reset();
++        count = 3;
++        failRead = !i;
++        shortRead = i;
++        REQUIRE(append() == (i > 1));
++        if (i <= 1) REQUIRE(trace == (i ? "EOhC" : "EO") && sector().usNumCorpses == 77);
++        else {
++            REQUIRE(trace == "EOhrrrCWHwwwc" && written == 3 && sector().usNumCorpses == 3);
++            REQUIRE(output[0].sGridNo == (i == 2 ? 43 : 42) && output[1].sGridNo == 44);
++            REQUIRE(!std::memcmp(&sample, &output[2], sizeof sample));
++        }
++    }
++    reset(); exists = false;
++    REQUIRE(load() && trace == "RE");
++    reset(); sector().uiFlags = 0; failWrite = true;
++    REQUIRE(append() && trace == "W" && sector().usNumCorpses == 1 && !sector().uiFlags);
++    reset(); exists = false; shortWrite = 2;
++    REQUIRE(append() && trace == "EWHwc" && sector().usNumCorpses == 1 && sector().uiFlags == flag);
++    reset();
++    REQUIRE(AddRottingCorpseToUnloadedSectorsRottingCorpseFile(9, 1, 1, &sample));
++    REQUIRE(trace == "WHwc" && sector().usNumCorpses == 77);
++    for (UINT32 n : {0u, 10000u, 10001u, 0xffffffffu}) {
++        reset(); count = n;
++        REQUIRE(load() && placed.size() == (n == 10000 ? n : 0));
++        if (n != 10000) REQUIRE(trace == "REOhTCF");
++    }
++    reset(); count = 10001;
++    REQUIRE(append() && written == 10002 && output.size() == written);
++    for (unsigned i = 0; i != 32; ++i) {
++        reset(); sample.usFlags = 0x10000 | i;
++        REQUIRE(load() && placed.size() == 1);
++        REQUIRE(placed[0] == (i&1 ? 37 : i&2 ? 11 : i&4 ? 12 : i&8 ? 13 : i&16 ? 14 : 42));
++    }
++    reset(); sample.usFlags = 3; near5 = -1;
++    REQUIRE(load() && trace == "REOhTr5XYACF" && placed.front() == 38);
++    reset(); sample.usFlags = 3; near5 = near15 = -1;
++    REQUIRE(load() && trace == "REOhTr5XCF");
++    for (unsigned i = 0; i < 16; ++i) {
++        for (auto age : {29u, 30u, 31u, 0xffffffffu}) {
++            reset(); town = i&1; indoor = i&2;
++            if (i&4) gTacticalStatus.uiFlags |= LOADING_SAVED_GAME;
++            gbWorldSectorZ = (i&8) != 0;
++            now = sample.uiTimeOfDeath + age;
++            REQUIRE(load() && placed.empty() == (i == 3 && age >= 30));
++            REQUIRE((trace.find('M') != std::string::npos) == (i == 3));
++        }
++    }
++    reset(); reject = true; count = 2;
++    REQUIRE(load() && trace == "REOhTrYArYACF");
++    gRottingCorpse.resize(3);
++    giNumRottingCorpse = 3;
++    for (int i = 0; i < 3; ++i) {
++        gRottingCorpse[i].fActivated = i != 1;
++        gRottingCorpse[i].def = sample;
++        gRottingCorpse[i].def.sGridNo = i;
++    }
++    reset(); failWrite = true;
++    REQUIRE(!flush() && trace == "+W-");
++    reset();
++    REQUIRE(!flush() && trace == "+WHwwcD-" && written == 2);
++    REQUIRE(output[0].sGridNo == 0 && output[1].sGridNo == 2);
++    reset(); sector().uiFlags = 0;
++    REQUIRE(!restore() && trace == "d");
++    reset(); shortRead = 2;
++    REQUIRE(!restore() && trace == "REOhTrC");
++    for (auto run : {save, load, append, flush, restore}) {
++        auto setup = [] {
++            reset(); sample.usFlags = 1; near5 = -1; town = indoor = true; now = 99;
++        };
++        setup();
++        bool result = run();
++        const auto expected = trace;
++        for (unsigned i = 1; i <= expected.size(); ++i) {
++            setup(); fault = i;
++            try { run(); REQUIRE(false); }
++            catch (Interrupted&) { ++throws; REQUIRE(trace == expected.substr(0, i)); }
++            setup();
++            REQUIRE(run() == result && trace == expected);
++        }
++    }
++    std::printf("PASS: corpse file sequences: %u, throws: %u\n", checks, throws);
++}

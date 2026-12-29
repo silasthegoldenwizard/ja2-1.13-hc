@@ -1,0 +1,433 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -11327,6 +11327,157 @@
+ 
+ BOOLEAN LoadTacticalStatusFromSavedGame(CHAR8** ppBuffer)
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(BUGFIX_NPC_DATA_FOR_BIG_MAPS == 110 && IMPROVED_INTERRUPT_SYSTEM == 130);
++    static_assert(savedTacticalTeamCount == 5 && LOAD_PREFLIGHT_ACCEPTED == 0);
++    UINT8 filler = 0;
++    struct Field { void* address; UINT32 bytes, alignment; };
++#define TACTICAL_FIELD(member, type) {&gTacticalStatus.member, sizeof(gTacticalStatus.member), sizeof(type)}
++    const Field fields[] = {
++        TACTICAL_FIELD(uiFlags, UINT32),
++        TACTICAL_FIELD(Team, UINT8),
++        TACTICAL_FIELD(ubCurrentTeam, UINT8),
++        TACTICAL_FIELD(sSlideTarget, INT32),
++        TACTICAL_FIELD(sSlideReason_UNUSED, INT16),
++        TACTICAL_FIELD(uiTimeSinceMercAIStart, UINT32),
++        TACTICAL_FIELD(fPanicFlags, INT8),
++        TACTICAL_FIELD(sPanicTriggerGridNoUnused, INT32),
++        TACTICAL_FIELD(sHandGrid, INT16),
++        TACTICAL_FIELD(ubSpottersCalledForBy, UINT16),
++        TACTICAL_FIELD(ubTheChosenOne, UINT16),
++        TACTICAL_FIELD(uiTimeOfLastInput, UINT32),
++        TACTICAL_FIELD(uiTimeSinceDemoOn, UINT32),
++        TACTICAL_FIELD(uiCountdownToRestart, UINT32),
++        TACTICAL_FIELD(fGoingToEnterDemo, BOOLEAN),
++        TACTICAL_FIELD(fNOTDOLASTDEMO, BOOLEAN),
++        TACTICAL_FIELD(fMultiplayer, BOOLEAN),
++        TACTICAL_FIELD(fCivGroupHostile, BOOLEAN),
++        TACTICAL_FIELD(ubLastBattleSectorX, UINT8),
++        TACTICAL_FIELD(ubLastBattleSectorY, UINT8),
++        TACTICAL_FIELD(fLastBattleWon, BOOLEAN),
++        TACTICAL_FIELD(bOriginalSizeOfEnemyForce, INT8),
++        TACTICAL_FIELD(bPanicTriggerIsAlarmUnused, INT8),
++        TACTICAL_FIELD(fVirginSector, BOOLEAN),
++        TACTICAL_FIELD(fEnemyInSector, BOOLEAN),
++        TACTICAL_FIELD(fInterruptOccurred, BOOLEAN),
++        TACTICAL_FIELD(bRealtimeSpeed, INT8),
++        TACTICAL_FIELD(ubEnemyIntention, UINT8),
++        TACTICAL_FIELD(ubEnemyIntendedRetreatDirection, UINT8),
++        TACTICAL_FIELD(ubEnemySightingOnTheirTurnEnemyID, UINT16),
++        TACTICAL_FIELD(ubEnemySightingOnTheirTurnPlayerID, UINT16),
++        TACTICAL_FIELD(fEnemySightingOnTheirTurn, BOOLEAN),
++        TACTICAL_FIELD(fAutoBandageMode, BOOLEAN),
++        TACTICAL_FIELD(ubAttackBusyCount, UINT8),
++        TACTICAL_FIELD(bNumEnemiesFoughtInBattleUnused, INT8),
++        TACTICAL_FIELD(ubEngagedInConvFromActionMercID, UINT16),
++        TACTICAL_FIELD(usTactialTurnLimitCounter, UINT16),
++        TACTICAL_FIELD(fInTopMessage, BOOLEAN),
++        TACTICAL_FIELD(ubTopMessageType, UINT8),
++        TACTICAL_FIELD(zTopMessageString, CHAR16),
++        TACTICAL_FIELD(usTactialTurnLimitMax, UINT16),
++        TACTICAL_FIELD(uiTactialTurnLimitClock, UINT32),
++        TACTICAL_FIELD(fTactialTurnLimitStartedBeep, BOOLEAN),
++        TACTICAL_FIELD(bBoxingState, INT8),
++        TACTICAL_FIELD(bConsNumTurnsNotSeen, INT8),
++        TACTICAL_FIELD(ubArmyGuysKilled, UINT8),
++        TACTICAL_FIELD(sPanicTriggerGridNo, INT32),
++        TACTICAL_FIELD(bPanicTriggerIsAlarm, INT8),
++        TACTICAL_FIELD(ubPanicTolerance, UINT8),
++        TACTICAL_FIELD(fAtLeastOneGuyOnMultiSelect, BOOLEAN),
++        TACTICAL_FIELD(fSaidCreatureFlavourQuote, BOOLEAN),
++        TACTICAL_FIELD(fHaveSeenCreature, BOOLEAN),
++        TACTICAL_FIELD(fKilledEnemyOnAttack, BOOLEAN),
++        TACTICAL_FIELD(ubEnemyKilledOnAttack, UINT16),
++        TACTICAL_FIELD(bEnemyKilledOnAttackLevel, INT8),
++        TACTICAL_FIELD(ubEnemyKilledOnAttackLocation, UINT16),
++        TACTICAL_FIELD(fItemsSeenOnAttack, BOOLEAN),
++        TACTICAL_FIELD(ubItemsSeenOnAttackSoldier, BOOLEAN),
++        TACTICAL_FIELD(fBeenInCombatOnce, BOOLEAN),
++        TACTICAL_FIELD(fSaidCreatureSmellQuote, BOOLEAN),
++        TACTICAL_FIELD(usItemsSeenOnAttackGridNo, UINT32),
++        TACTICAL_FIELD(fLockItemLocators, BOOLEAN),
++        TACTICAL_FIELD(ubLastQuoteSaid, UINT8),
++        TACTICAL_FIELD(ubLastQuoteProfileNUm, UINT8),
++        TACTICAL_FIELD(fCantGetThrough, BOOLEAN),
++        TACTICAL_FIELD(sCantGetThroughGridNo, INT32),
++        TACTICAL_FIELD(sCantGetThroughSoldierGridNo, INT32),
++        TACTICAL_FIELD(ubCantGetThroughID, UINT16),
++        TACTICAL_FIELD(fDidGameJustStart, BOOLEAN),
++        TACTICAL_FIELD(fStatChangeCheatOn, BOOLEAN),
++        TACTICAL_FIELD(ubLastRequesterTargetID, UINT8),
++        TACTICAL_FIELD(fGoodToAllowCrows, BOOLEAN),
++        TACTICAL_FIELD(ubNumCrowsPossible, UINT8),
++        TACTICAL_FIELD(uiTimeCounterForGiveItemSrc, UINT32),
++        TACTICAL_FIELD(fUnLockUIAfterHiddenInterrupt, BOOLEAN),
++        TACTICAL_FIELD(bNumFoughtInBattle, INT8),
++        TACTICAL_FIELD(uiDecayBloodLastUpdate, UINT32),
++        TACTICAL_FIELD(uiTimeSinceLastInTactical, UINT32),
++        TACTICAL_FIELD(fHasAGameBeenStarted, BOOLEAN),
++        TACTICAL_FIELD(bConsNumTurnsWeHaventSeenButEnemyDoes, INT8),
++        TACTICAL_FIELD(fSomeoneHit, BOOLEAN),
++        TACTICAL_FIELD(uiTimeSinceLastOpplistDecay, UINT32),
++        TACTICAL_FIELD(bMercArrivingQuoteBeingUsed, INT8),
++        TACTICAL_FIELD(ubEnemyKilledOnAttackKiller, UINT16),
++        TACTICAL_FIELD(fCountingDownForGuideDescription, BOOLEAN),
++        TACTICAL_FIELD(bGuideDescriptionCountDown, INT8),
++        TACTICAL_FIELD(ubGuideDescriptionToUse, UINT8),
++        TACTICAL_FIELD(bGuideDescriptionSectorX, INT8),
++        TACTICAL_FIELD(bGuideDescriptionSectorY, INT8),
++        TACTICAL_FIELD(fEnemyFlags, INT8),
++        TACTICAL_FIELD(fAutoBandagePending, BOOLEAN),
++        TACTICAL_FIELD(fHasEnteredCombatModeSinceEntering, BOOLEAN),
++        TACTICAL_FIELD(fDontAddNewCrows, BOOLEAN),
++        TACTICAL_FIELD(ubMorePadding, UINT8),
++        TACTICAL_FIELD(sCreatureTenseQuoteDelay, UINT16),
++        TACTICAL_FIELD(uiCreatureTenseQuoteLastUpdate, UINT32),
++        TACTICAL_FIELD(ubLastRequesterSurgeryTargetID, UINT16),
++        TACTICAL_FIELD(ubInterruptPending, UINT8),
++        TACTICAL_FIELD(ubDisablePlayerInterrupts, BOOLEAN),
++        {&filler, sizeof(filler), sizeof(UINT8)}
++    };
++#undef TACTICAL_FIELD
++    static_assert(sizeof(fields) / sizeof(*fields) == 100);
++    TacticalTeamPlan plan{};
++    auto action = [&](UINT8 op, UINT32 value) -> UINT32 {
++        if (op < 100) {
++            const auto& f = fields[op];
++            return ReadFieldByFieldFromBuffer(ppBuffer, f.address, f.bytes, f.alignment, value);
++        }
++        switch (op) {
++        case 100: return guiCurrentSaveGameVersion;
++        case 101: return gfBufferLoadFailed;
++        case 102: return sizeof(TacticalStatusType);
++        case 103: gfBufferLoadFailed = true; break;
++        case 104: plan = PlanTacticalTeams(gTacticalStatus); return plan.status;
++        case 105: ApplyTacticalTeamPlan(gTacticalStatus, plan); break;
++        case 106: {
++            if (value >= savedTacticalTeamCount) break;
++            const int team = static_cast<int>(value);
++            UINT32 maximum[savedTacticalTeamCount]{};
++            GetTacticalTeamMaximums(maximum);
++            const int count = gTacticalStatus.Team[team].bLastID -
++                gTacticalStatus.Team[team].bFirstID + 1;
++            CHAR16* errorTypes[savedTacticalTeamCount] = {
++                Additional113Text[ERROR_MAX_MERCSVEHICLES],
++                Additional113Text[ERROR_MAX_ENEMIES],
++                Additional113Text[ERROR_MAX_CREATURES],
++                Additional113Text[ERROR_MAX_MILITIA],
++                Additional113Text[ERROR_MAX_CIVILIANS]
++            };
++            CHAR16 errorMessage[512];
++            swprintf(errorMessage, Additional113Text[ADDTEXT_WRONG_TEAM_SIZE],
++                errorTypes[team], count, static_cast<int>(maximum[team]));
++            DoScreenIndependantMessageBox(errorMessage, MSG_BOX_FLAG_OK, FailedLoadingGameCallBack);
++            break;
++        }
++        case 107: LoadDataFromBuffer(&gWorldSectorX, *ppBuffer, sizeof(gWorldSectorX), "WorldSectorX"); break;
++        case 108: LoadDataFromBuffer(&gWorldSectorY, *ppBuffer, sizeof(gWorldSectorY), "WorldSectorY"); break;
++        case 109: LoadDataFromBuffer(&gbWorldSectorZ, *ppBuffer, sizeof(gbWorldSectorZ), "WorldSectorZ"); break;
++        }
++        return 0;
++    };
++    return save_block::Run(action, ja2_save_tactical_read);
++#else
+ 	UINT32	uiNumBytesRead;
+ 	INT32	numBytesRead = 0;
+ 	UINT8	filler = 0;
+@@ -11485,6 +11636,7 @@
+ 	LoadDataFromBuffer(&gbWorldSectorZ, *ppBuffer, sizeof(gbWorldSectorZ), "WorldSectorZ");
+ 
+ 	return(TRUE);
++#endif
+ }
+ 
+ 
+diff --git a/Laptop/laptop.cpp b/Laptop/laptop.cpp
+--- a/Laptop/laptop.cpp
++++ b/Laptop/laptop.cpp
+@@ -7414,8 +7414,28 @@
+ }
+ 
+ 
++#ifdef P710_RUST_SAVE
++#include "../Ja2/SaveBlockRead.h"
++#endif
+ BOOLEAN SaveLaptopInfoToSavedGame( HWFILE hFile )
+ {
++#ifdef P710_RUST_SAVE
++    UINT32 written = 0;
++    auto& info = LaptopSaveInfo;
++    auto action = [&](UINT8 op, UINT32 arg) -> UINT32 {
++        switch (op) {
++        case 0: return arg ? info.ubNumberLifeInsurancePayoutUsed : info.usNumberOfBobbyRayOrderUsed;
++        case 1: return arg ? info.ubNumberLifeInsurancePayouts : info.usNumberOfBobbyRayOrderItems;
++        case 2: return arg ? sizeof(LIFE_INSURANCE_PAYOUT) : sizeof(BobbyRayOrderStruct);
++        case 3: return sizeof(LaptopSaveInfoStruct);
++        case 4: FileWrite(hFile, &info, arg, &written); break;
++        case 5: FileWrite(hFile, info.BobbyRayOrdersOnDeliveryArray, arg, &written); break;
++        case 6: FileWrite(hFile, info.pLifeInsurancePayouts, arg, &written); break;
++        }
++        return written;
++    };
++    return save_block::Run(action, ja2_save_laptop_write);
++#else
+ 	UINT32	uiNumBytesWritten=0;
+ 	UINT32	uiSize;
+ 
+@@ -7455,11 +7475,50 @@
+ 	}
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ 
+ BOOLEAN LoadLaptopInfoFromSavedGame(CHAR8** ppBuffer)
+ {
++#ifdef P710_RUST_SAVE
++    auto& info = LaptopSaveInfo;
++    auto action = [&](UINT8 op, UINT32 arg) -> UINT32 {
++        switch (op) {
++        case 0: return arg ? info.ubNumberLifeInsurancePayoutUsed : info.usNumberOfBobbyRayOrderUsed;
++        case 1: return arg ? info.ubNumberLifeInsurancePayouts : info.usNumberOfBobbyRayOrderItems;
++        case 2: return arg ? sizeof(LIFE_INSURANCE_PAYOUT) : sizeof(BobbyRayOrderStruct);
++        case 3: return arg ? info.pLifeInsurancePayouts != nullptr : info.BobbyRayOrdersOnDeliveryArray != nullptr;
++        case 4:
++            if (arg) MemFree(info.pLifeInsurancePayouts);
++            else MemFree(info.BobbyRayOrdersOnDeliveryArray);
++            break;
++        case 5:
++            if (arg) info.pLifeInsurancePayouts = nullptr;
++            else info.BobbyRayOrdersOnDeliveryArray = nullptr;
++            break;
++        case 6: Assert(0); break;
++        case 7: LoadDataFromBuffer(&info, *ppBuffer, sizeof(LaptopSaveInfoStruct), "LaptopSaveInfo"); break;
++        case 8:
++            info.BobbyRayOrdersOnDeliveryArray = (BobbyRayOrderStruct*)MemAlloc(arg);
++            Assert(info.BobbyRayOrdersOnDeliveryArray);
++            break;
++        case 9:
++            info.pLifeInsurancePayouts = (LIFE_INSURANCE_PAYOUT*)MemAlloc(arg);
++            Assert(info.pLifeInsurancePayouts);
++            break;
++        case 10: LoadDataFromBuffer(info.BobbyRayOrdersOnDeliveryArray, *ppBuffer, arg, "BobbyRaOrderOnDeliveryArray"); break;
++        case 11: LoadDataFromBuffer(info.pLifeInsurancePayouts, *ppBuffer, arg, "LifeInsurancePayouts"); break;
++        case 12:
++            if (arg) info.ubNumberLifeInsurancePayouts = 0;
++            else info.usNumberOfBobbyRayOrderItems = 0;
++            break;
++        case 13: return gfBufferLoadFailed;
++        }
++        return 0;
++    };
++    return save_block::Run(action, ja2_save_laptop_read);
++#else
+ 	UINT32	uiNumBytesRead = 0;
+ 	UINT32	uiSize;
+ 
+@@ -7528,6 +7587,7 @@
+ 		return FALSE;
+ 	}
+ 	return(TRUE);
++#endif
+ }
+ 
+ 
+diff --git a/Strategic/Game Clock.cpp b/Strategic/Game Clock.cpp
+--- a/Strategic/Game Clock.cpp
++++ b/Strategic/Game Clock.cpp
+@@ -1112,7 +1112,10 @@
+ 
+ 
+ 
+-#ifdef P710_RUST_EVENTS
++#ifdef P710_RUST_SAVE
++#include "../Ja2/SaveBlockRead.h"
++#endif
++#if defined(P710_RUST_EVENTS) || defined(P710_RUST_SAVE)
+ namespace
+ {
+ struct ClockPiece
+@@ -1151,6 +1154,7 @@
+ }
+ 
+ static_assert(ClockBytes() == GAME_CLOCK_WIRE_BYTES);
++#ifdef P710_RUST_EVENTS
+ static_assert(sizeof(Ja2EventClockBytes) == GAME_CLOCK_WIRE_BYTES);
+ static_assert(sizeof(Ja2EventClockFields) == 64);
+ 
+@@ -1201,11 +1205,54 @@
+ 	guiLockPauseStateLastReasonId = fields.reason;
+ 	memcpy(gubUnusedTimePadding, fields.padding, TIME_PADDINGBYTES);
+ }
++#endif
+ }
+ #endif
+ 
+ BOOLEAN SaveGameClock( HWFILE hFile, BOOLEAN fGamePaused, BOOLEAN fLockPauseState )
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(sizeof(clockPieces) / sizeof(*clockPieces) == 19);
++#ifdef P710_RUST_EVENTS
++    Ja2EventClockBytes data{};
++#else
++    void* fields[] = {
++        &giTimeCompressMode, &gubClockResolution, &fGamePaused, &gfTimeInterrupt,
++        &fSuperCompression, &guiGameClock, &guiGameSecondsPerRealSecond, &ubAmbientLightLevel,
++        &guiEnvTime, &guiEnvDay, &gubEnvLightValue, &guiTimeOfLastEventQuery,
++        &fLockPauseState, &gfPauseDueToPlayerGamePause, &gfResetAllPlayerKnowsEnemiesFlags, &gfTimeCompressionOn,
++        &guiPreviousGameClock, &guiLockPauseStateLastReasonId, &gubUnusedTimePadding,
++    };
++    static_assert(sizeof(fields) / sizeof(*fields) == 19);
++    static_assert(sizeof(BOOLEAN) == 1 && sizeof(INT32) == 4 && sizeof(UINT32) == 4);
++    UINT32 written = 0;
++#endif
++    auto action = [&](UINT8 op, UINT32 offset) -> UINT32 {
++        if (op < 19) {
++            const auto& piece = clockPieces[op];
++#ifdef P710_RUST_EVENTS
++            if (offset > sizeof(data.bytes) - piece.size) return 0;
++            auto* field = data.bytes + offset;
++            UINT32 written = 0;
++#else
++            (void)offset;
++            auto* field = fields[op];
++#endif
++            FileWrite(hFile, field, piece.size, &written);
++            return written;
++        }
++        switch (op) {
++#ifdef P710_RUST_EVENTS
++        case 19: return 1;
++        case 20: data = ja2_event_clock_encode(ClockFields(fGamePaused, fLockPauseState)); break;
++#else
++        case 19: return 0;
++#endif
++        }
++        return 0;
++    };
++    return save_block::Run(action, ja2_save_clock_write);
++#else
+ #ifdef P710_RUST_EVENTS
+ 	const auto data = ja2_event_clock_encode(ClockFields(fGamePaused, fLockPauseState));
+ 	UINT32 offset = 0;
+@@ -1298,11 +1345,67 @@
+ 		return(FALSE);
+ 	return( TRUE );
+ #endif
++#endif
+ }
+ 
+ 
+ BOOLEAN LoadGameClock(CHAR8** ppBuffer)
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(sizeof(clockPieces) / sizeof(*clockPieces) == 19);
++#ifdef P710_RUST_EVENTS
++    Ja2EventClockBytes data{};
++#else
++    void* fields[] = {
++        &giTimeCompressMode, &gubClockResolution, &gfGamePaused, &gfTimeInterrupt,
++        &fSuperCompression, &guiGameClock, &guiGameSecondsPerRealSecond, &ubAmbientLightLevel,
++        &guiEnvTime, &guiEnvDay, &gubEnvLightValue, &guiTimeOfLastEventQuery,
++        &gfLockPauseState, &gfPauseDueToPlayerGamePause, &gfResetAllPlayerKnowsEnemiesFlags, &gfTimeCompressionOn,
++        &guiPreviousGameClock, &guiLockPauseStateLastReasonId, &gubUnusedTimePadding,
++    };
++    static_assert(sizeof(fields) / sizeof(*fields) == 19);
++    static_assert(sizeof(BOOLEAN) == 1 && sizeof(INT32) == 4 && sizeof(UINT32) == 4);
++#endif
++    auto action = [&](UINT8 op, UINT32 offset) -> UINT32 {
++        if (op < 19) {
++            const auto& piece = clockPieces[op];
++#ifdef P710_RUST_EVENTS
++            if (offset > sizeof(data.bytes) - piece.size) return 0;
++            auto* field = data.bytes + offset;
++#else
++            (void)offset;
++            auto* field = fields[op];
++#endif
++            LoadDataFromBuffer(field, *ppBuffer, piece.size, piece.label);
++            return 0;
++        }
++        switch (op) {
++#ifdef P710_RUST_EVENTS
++        case 19: return 1;
++        case 20: data = ja2_event_clock_encode(ClockFields(gfGamePaused, gfLockPauseState)); break;
++        case 21: ApplyClockFields(ja2_event_clock_decode(data)); break;
++#else
++        case 19: return 0;
++#endif
++        case 22: return gfBufferLoadFailed;
++        case 23:
++#ifdef P710_RUST_EVENTS
++            RefreshWorldClockFields();
++#else
++            guiDay = guiGameClock / NUM_SEC_IN_DAY;
++            guiHour = (guiGameClock - guiDay * NUM_SEC_IN_DAY) / NUM_SEC_IN_HOUR;
++            guiMin = (guiGameClock - (guiDay * NUM_SEC_IN_DAY + guiHour * NUM_SEC_IN_HOUR)) / NUM_SEC_IN_MIN;
++#endif
++            break;
++        case 24: swprintf(WORLDTIMESTR, L"%s %d, %02d:%02d", pDayStrings[0], guiDay, guiHour, guiMin); break;
++        case 25: return gfBasement;
++        case 26: return gfCaves;
++        case 27: gfDoLighting = TRUE; break;
++        }
++        return 0;
++    };
++    return save_block::Run(action, ja2_save_clock_read);
++#else
+ #ifdef P710_RUST_EVENTS
+ 	auto data = ja2_event_clock_encode(ClockFields(gfGamePaused, gfLockPauseState));
+ 	UINT32 offset = 0;
+@@ -1354,6 +1457,7 @@
+ 		gfDoLighting = TRUE;
+ 
+ 	return(TRUE);
++#endif
+ }
+ 
+ //
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -382,6 +382,7 @@
+   foreach(source IN ITEMS "${P710_ENGINE_ROOT}/Laptop/history.cpp" "${P710_ENGINE_ROOT}/Laptop/finances.cpp"
+       "${P710_ENGINE_ROOT}/Laptop/files.cpp" "${P710_ENGINE_ROOT}/Laptop/BobbyRMailOrder.cpp"
+       "${P710_ENGINE_ROOT}/Laptop/mercs.cpp" "${P710_ENGINE_ROOT}/Laptop/email.cpp"
++      "${P710_ENGINE_ROOT}/Laptop/laptop.cpp"
+       "${P710_ENGINE_ROOT}/Laptop/PMC.cpp"
+       "${P710_ENGINE_ROOT}/Laptop/CampaignStats.cpp"
+       "${P710_ENGINE_ROOT}/Laptop/BriefingRoom_Data.cpp" "${P710_ENGINE_ROOT}/Laptop/Encyclopedia_new.cpp"
+@@ -396,6 +397,7 @@
+                           "${P710_ENGINE_ROOT}/Strategic/LuaInitNPCs.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Map Screen Interface Map.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Game Events.cpp"
++                          "${P710_ENGINE_ROOT}/Strategic/Game Clock.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Rebel Command.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/ASD.cpp" "${P710_ENGINE_ROOT}/Strategic/MilitiaIndividual.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/MilitiaSquads.cpp"

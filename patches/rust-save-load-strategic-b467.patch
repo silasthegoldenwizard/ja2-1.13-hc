@@ -1,0 +1,448 @@
+diff --git a/Strategic/Creature Spreading.cpp b/Strategic/Creature Spreading.cpp
+--- a/Strategic/Creature Spreading.cpp
++++ b/Strategic/Creature Spreading.cpp
+@@ -2156,8 +2156,63 @@
+ #endif
+ }
+ 
++#ifdef P710_RUST_SAVE
++#include "SaveBlockRead.h"
++#endif
++
+ BOOLEAN LoadCreatureDirectives(CHAR8** ppBuffer, UINT32 uiSavedGameVersion)
+ {
++#ifdef P710_RUST_SAVE
++	static_assert(MAX_NUMBER_OF_INFECTIBLE_SITES == 10 && MAX_NUMBER_OF_CREATURE_SECTORS == 255);
++	BOOLEAN music;
++	auto present = [](INT16 x, INT16 y, UINT8 z) {
++		const UINT8 id = SECTOR(x, y);
++		return FindUnderGroundSector(SECTORX(id), SECTORY(id), z) != nullptr;
++	};
++	auto action = [&](uint8_t op, uint32_t i) -> uint32_t {
++		switch (op) {
++		case 0: return LoadDataFromBuffer(&giHabitatedDistance, *ppBuffer, 4, "giHabitatedDistance");
++		case 1: return LoadDataFromBuffer(&giPopulationModifier, *ppBuffer, 4, "giPopulationModifier");
++		case 2: return LoadDataFromBuffer(&giLairID, *ppBuffer, 4, "giLairID");
++		case 3: return LoadDataFromBuffer(&music, *ppBuffer, 1, "fUseCreatureMusic");
++		case 4: return !!gfBufferLoadFailed;
++		case 5: UseCreatureMusic(music); break;
++		case 6: return LoadDataFromBuffer(&giDestroyedLairID, *ppBuffer, 4, "giDestroyedLairID");
++		case 7: giDestroyedLairID = 0; break;
++		case 9: return giLairID;
++#ifdef JA2BETAVERSION
++		case 8: return !!gfClearCreatureQuest;
++		case 10:
++			giLairID = 0;
++#ifndef JA2UB
++			gfCreatureMeanwhileScenePlayed = FALSE;
++			uiMeanWhileFlags &= ~0x00000800;
++#endif
++			break;
++		case 11: gfClearCreatureQuest = FALSE; break;
++		case 15:
++			ScreenMsg(FONT_RED, MSG_ERROR, L"Invalid restoration of creature lair ID of %d.	Save game potentially hosed.", giLairID);
++			break;
++#endif
++		case 12: return MAX_NUMBER_OF_MINES;
++		case 13: return !!gMineStatus[i].fInfectible;
++		case 14: return NUMBER_OF_INFECTIBLE_SITES;
++		case 16: {
++			const auto& site = gCreaturePlacements[giLairID];
++			return present(site.sQueenX, site.sQueenY, site.ubQueenZ);
++		}
++		case 17: return !!gCreaturePlacements[giLairID].Habitat[i].fValid;
++		case 18: {
++			const auto& habitat = gCreaturePlacements[giLairID].Habitat[i];
++			return present(habitat.sX, habitat.sY, habitat.ubZ);
++		}
++		case 19: gfBufferLoadFailed = TRUE; break;
++		case 20: InitLair(giLairID); break;
++		}
++		return 0;
++	};
++	return save_block::Run(action, ja2_save_creatures_read, uiSavedGameVersion);
++#else
+ 	LoadDataFromBuffer(&giHabitatedDistance, *ppBuffer, 4, "giHabitatedDistance");
+ 	LoadDataFromBuffer(&giPopulationModifier, *ppBuffer, 4, "giPopulationModifier");
+ 	LoadDataFromBuffer(&giLairID, *ppBuffer, 4, "giLairID");
+@@ -2246,6 +2301,7 @@
+ 	}
+ 
+ 	return(TRUE);
++#endif
+ }
+ 
+ void ForceCreaturesToAvoidMineTemporarily( UINT8 ubMineIndex )
+diff --git a/Strategic/Strategic Town Loyalty.cpp b/Strategic/Strategic Town Loyalty.cpp
+--- a/Strategic/Strategic Town Loyalty.cpp
++++ b/Strategic/Strategic Town Loyalty.cpp
+@@ -1502,10 +1502,21 @@
+ 	return( TRUE );
+ }
+ 
++#ifdef P710_RUST_SAVE
++#include "SaveBlockRead.h"
++#endif
++
+ BOOLEAN LoadStrategicTownLoyaltyFromSavedGame(CHAR8**	ppBuffer)
+ {
++#ifdef P710_RUST_SAVE
++	auto action = [&](uint8_t, uint32_t) -> uint32_t {
++		return LoadDataFromBuffer(gTownLoyalty, *ppBuffer, sizeof(TOWN_LOYALTY) * MAX_TOWNS, "TOWN_LOYALTY");
++	};
++	return save_block::Run(action, ja2_save_town_loyalty_read);
++#else
+ 	//Restore the Town Loyalty
+ 	return LoadDataFromBuffer(gTownLoyalty, *ppBuffer, sizeof(TOWN_LOYALTY) * MAX_TOWNS, "TOWN_LOYALTY");
++#endif
+ }
+ 
+ 
+diff --git a/Tactical/Civ Quotes.cpp b/Tactical/Civ Quotes.cpp
+--- a/Tactical/Civ Quotes.cpp
++++ b/Tactical/Civ Quotes.cpp
+@@ -1083,8 +1083,23 @@
+ #endif
+ }
+ 
++#ifdef P710_RUST_SAVE
++#include "SaveBlockRead.h"
++#endif
++
+ BOOLEAN LoadCivQuotesFromSavedGame(CHAR8** ppBuffer)
+ {
++#ifdef P710_RUST_SAVE
++	auto action = [&](uint8_t op, uint32_t) -> uint32_t {
++		switch (op) {
++		case 0: memset(&uiTauntFinishTimes, 0, sizeof(uiTauntFinishTimes)); break;
++		case 1: return LoadDataFromBuffer(&gCivQuotes, *ppBuffer, sizeof(gCivQuotes), "gCivQuotes");
++		case 2: CopyNumEntriesIntoQuoteStruct(); break;
++		}
++		return 0;
++	};
++	return save_block::Run(action, ja2_save_civ_quotes_read);
++#else
+ 	// anv: reset uiTauntFinishTimes after game is loaded (so enemies can taunt after guiBaseJA2Clock is decreased)
+ 	memset(&uiTauntFinishTimes, 0, sizeof(uiTauntFinishTimes));
+ 
+@@ -1096,6 +1111,7 @@
+ 	CopyNumEntriesIntoQuoteStruct(); //Not used 
+ 
+ 	return(TRUE);
++#endif
+ }
+ 
+ //--------------------------------------------------------------
+diff --git a/Tactical/Interface Items.cpp b/Tactical/Interface Items.cpp
+--- a/Tactical/Interface Items.cpp
++++ b/Tactical/Interface Items.cpp
+@@ -13098,8 +13098,54 @@
+ 	return native;
+ }
+ 
++#ifdef P710_RUST_SAVE
++#include "SaveBlockRead.h"
++#include <optional>
++#endif
++
+ BOOLEAN LoadItemCursorFromSavedGame(CHAR8** ppBuffer)
+ {
++#ifdef P710_RUST_SAVE
++	struct Pending {
++		MapLBERollback rollback;
++		ITEM_CURSOR_SAVE_INFO saved;
++		SOLDIERTYPE* soldier = nullptr;
++		std::optional<OBJECTTYPE> item;
++		Pending() {}
++	};
++	std::optional<Pending> pending;
++	bool updating = false;
++	auto action = [&](uint8_t op, uint32_t source) -> uint32_t {
++		switch (op) {
++		case 0: return ppBuffer && *ppBuffer && !gfBufferLoadFailed;
++		case 1: return pending.emplace().saved.Load(ppBuffer);
++		case 2: return !!gfBufferLoadFailed;
++		case 3: return CursorSource(pending->saved);
++		case 4: return GetSoldier(&pending->soldier, pending->saved.ubSoldierID);
++		case 5: pending->item.emplace() = pending->saved.ItemPointerInfo; break;
++		case 6:
++			PublishLoadedItem(gItemPointer, *pending->item);
++			gpItemPointerSoldier = pending->soldier;
++			gbItemPointerSrcSlot = source == 256 ? NO_SLOT : static_cast<INT8>(source);
++			gpItemPointer = source == 256 ? nullptr : &gItemPointer;
++			pending->rollback.committed = true;
++			break;
++		case 7: pending.reset(); break;
++		case 8: return gpItemPointer != nullptr;
++		case 9:
++			updating = true;
++			ReEvaluateDisabledINVPanelButtons();
++			break;
++		}
++		return 0;
++	};
++	try {
++		return save_block::Run(action, ja2_save_item_cursor_read);
++	} catch (const std::bad_alloc&) {
++		if (updating) throw;
++		return FALSE;
++	}
++#else
+ 	if (!ppBuffer || !*ppBuffer || gfBufferLoadFailed) return FALSE;
+ 	try
+ 	{
+@@ -13128,6 +13174,7 @@
+ 
+ 	if (gpItemPointer) ReEvaluateDisabledINVPanelButtons();
+ 	return TRUE;
++#endif
+ }
+ 
+ BOOLEAN SaveItemCursorToSavedGame( HWFILE hFile )
+diff --git a/TileEngine/LightEffects.cpp b/TileEngine/LightEffects.cpp
+--- a/TileEngine/LightEffects.cpp
++++ b/TileEngine/LightEffects.cpp
+@@ -337,22 +337,46 @@
+ }
+ 
+ 
++#ifdef P710_RUST_SAVE
++#include "SaveBlockRead.h"
++#endif
++
+ BOOLEAN LoadLightEffectsFromSavedGame(CHAR8** ppBuffer)
+ {
++#ifdef P710_RUST_SAVE
++	static_assert(NUM_LIGHT_EFFECT_SLOTS == 500);
++	save_table::Layout plan;
++	UINT32 count = 0;
++	LIGHTEFFECT lights[NUM_LIGHT_EFFECT_SLOTS] = {};
++	auto action = [&](uint8_t op, uint32_t i) -> uint32_t {
++		switch (op) {
++		case 0: return save_table::Plan(guiCurrentSaveGameVersion, save_table::Lights, plan);
++		case 1: return plan.limit;
++		case 2: return plan.fixed;
++		case 3: return LoadDataFromBuffer(&count, *ppBuffer, sizeof(count), "guiNumLightEffects");
++		case 4: return count;
++		case 5: return LoadBufferContainsElements(*ppBuffer, i, sizeof(LIGHTEFFECT), 0, "gLightEffectData records");
++		case 6: return LoadDataFromBuffer(&lights[i], *ppBuffer, sizeof(LIGHTEFFECT), "gLightEffectData");
++		case 7:
++			memcpy(gLightEffectData, lights, sizeof(gLightEffectData));
++			guiNumLightEffects = i;
++			break;
++		case 8: return guiNumLightEffects;
++		case 9: return !!gLightEffectData[i].fAllocated;
++		case 10: UpdateLightingSprite(&gLightEffectData[i]); break;
++		}
++		return 0;
++	};
++	return save_block::Run(action, ja2_save_light_effects_read);
++#else
+ 	UINT32	uiCount;
+ 
+ 	//no longer need to load Light effects.	They are now in temp files
+ 	static_assert(NUM_LIGHT_EFFECT_SLOTS == 500);
+ 	const auto version = guiCurrentSaveGameVersion;
+-#ifdef P710_RUST_SAVE
+-	save_table::Layout plan;
+-	if (!save_table::Plan(version, save_table::Lights, plan) ||
+-		plan.limit > NUM_LIGHT_EFFECT_SLOTS || plan.fixed > plan.limit)
+-		return FALSE;
+-#else
+-	const auto plan = save_table::Plan(version, save_table::Lights,
++const auto plan = save_table::Plan(version, save_table::Lights,
+ 		{UINT16(version < 76 ? NUM_LIGHT_EFFECT_SLOTS : 0), 0});
+-#endif
++
+ 	if ( plan.limit )
+ 	{
+ 		UINT32 loadedLightCount = 0;
+@@ -391,6 +415,7 @@
+ 	}
+ 
+ 	return(TRUE);
++#endif
+ }
+ 
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -402,6 +402,7 @@
+                           "${P710_ENGINE_ROOT}/Strategic/Queen Command.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Quests.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Strategic Status.cpp"
++                          "${P710_ENGINE_ROOT}/Strategic/Strategic Town Loyalty.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Creature Spreading.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Strategic AI.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Merc Contract.cpp"
+@@ -1774,6 +1775,7 @@
+ add_test(NAME save.input_clock_entry COMMAND p710_native_save_input_tests --clock-entry)
+ add_test(NAME save.merc_writers COMMAND p710_native_save_input_tests --merc-writers)
+ target_link_options(p710_native_save_input_tests PRIVATE "LINKER:--wrap=_Z14InitVIPSectorsv")
++add_test(NAME save.load_strategic COMMAND p710_native_save_input_tests --load-strategic)
+ add_test(NAME save.load_combat COMMAND p710_native_save_input_tests --load-combat)
+ add_test(NAME save.load_campaign COMMAND p710_native_save_input_tests --load-campaign)
+ add_test(NAME save.load_blocks COMMAND p710_native_save_input_tests --load-blocks)
+diff --git a/tests/native-core/native_save_input_tests.cpp b/tests/native-core/native_save_input_tests.cpp
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -34,6 +34,142 @@
+ #include <cstring>
+ 
+ #include "screenids.h"
++#include "BufferMan.h"
++#include "Interface Items.h"
++#include "Strategic Mines.h"
++#include "Creature Spreading.h"
++#include "Campaign Types.h"
++extern INT32 giLairID, giDestroyedLairID;
++extern UINT32 guiNumLightEffects, uiTauntFinishTimes[];
++#include <vector>
++extern "C" BOOLEAN __real__Z18LoadDataFromBufferPvRPciPKc(void*, char*&, int, const char*);
++extern "C" BOOLEAN __real__Z37LoadStrategicTownLoyaltyFromSavedGamePPc(CHAR8**);
++extern "C" BOOLEAN __real__Z22LoadCreatureDirectivesPPcj(CHAR8**, UINT32);
++extern "C" BOOLEAN __real__Z29LoadLightEffectsFromSavedGamePPc(CHAR8**);
++extern "C" BOOLEAN __real__Z27LoadItemCursorFromSavedGamePPc(CHAR8**);
++extern "C" BOOLEAN __real__Z26LoadCivQuotesFromSavedGamePPc(CHAR8**);
++namespace strategic_test {
++static bool active;
++static int step, limit, fault, cases;
++static void check(bool ok) {
++    if (!ok) {
++        std::fprintf(stderr, "strategic case=%d step=%d limit=%d fault=%d\n", cases, step, limit, fault);
++        std::abort();
++    }
++}
++static BOOLEAN transfer(void* dst, char*& cursor, int size, const char* label) {
++    if (++step == limit) {
++        if (fault == 1) return FALSE;
++        if (fault == 4) { gfBufferLoadFailed = TRUE; return FALSE; }
++        if (fault == 2) throw std::bad_alloc();
++        if (fault == 3) throw 456;
++    }
++    return __real__Z18LoadDataFromBufferPvRPciPKc(dst, cursor, size, label);
++}
++using Bytes = std::vector<char>;
++using Reader = BOOLEAN (*)(char**);
++static void put(Bytes& bytes, int pos, UINT16 value) {
++    std::memcpy(bytes.data() + pos, &value, sizeof(value));
++}
++static void run(Reader read, Bytes& data, int consumed, int result, bool flag, int stop = 0, int mode = 0) {
++    ++cases;
++    limit = stop; fault = mode; step = 0;
++    gpLoadBufferStart = data.data(); giLoadBufferSize = int(data.size()); gfBufferLoadFailed = FALSE;
++    auto* p = gpLoadBufferStart;
++    active = true;
++    int rc;
++    try { rc = read(&p); }
++    catch (const std::bad_alloc&) { rc = 2; }
++    catch (int value) { check(value == 456); rc = 3; }
++    active = false;
++    check(rc == result && p == data.data() + consumed && bool(gfBufferLoadFailed) == flag);
++    gpLoadBufferStart = nullptr; giLoadBufferSize = 0;
++}
++static int test() {
++    const Reader town = __real__Z37LoadStrategicTownLoyaltyFromSavedGamePPc,
++        quotes = __real__Z26LoadCivQuotesFromSavedGamePPc,
++        light = __real__Z29LoadLightEffectsFromSavedGamePPc,
++        cursor = __real__Z27LoadItemCursorFromSavedGamePPc,
++        creature = [](char** p) { return __real__Z22LoadCreatureDirectivesPPcj(p, guiCurrentSaveGameVersion); };
++    Bytes towns(1300), civ(4160), item(sizeof(OLD_ITEM_CURSOR_SAVE_INFO_101)), lights(4 + 500 * 28);
++    put(lights, 0, 500);
++    guiCurrentSaveGameVersion = 101;
++    for (auto reader : {town, quotes, cursor}) {
++        auto& data = reader == town ? towns : reader == quotes ? civ : item;
++        for (int mode : {1, 2, 3}) {
++            uiTauntFinishTimes[1283] = 77;
++            run(reader, data, 0, mode == 1 || (reader == cursor && mode == 2) ? 0 : mode, false, 1, mode);
++            check(uiTauntFinishTimes[1283] == (reader == quotes ? 0u : 77u));
++            run(reader, data, int(data.size()), 1, false);
++        }
++        data.pop_back();
++        run(reader, data, 0, 0, true);
++        data.push_back(0);
++        run(reader, data, int(data.size()), 1, false);
++    }
++    for (unsigned v : {81, 82}) {
++        guiCurrentSaveGameVersion = v;
++        Bytes row(v == 81 ? 13 : 17);
++        if (v == 82) row[13] = 7;
++        for (int cut = 0; cut < int(row.size()); ++cut) {
++            Bytes prefix(row.begin(), row.begin() + cut);
++            prefix.reserve(17);
++            run(creature, prefix, cut >= 13 ? 13 : cut / 4 * 4 + (cut % 4 != 0), 0, true);
++            check(step == (cut < 13 ? 4 : 5));
++            run(creature, row, int(row.size()), 1, false);
++            check(giDestroyedLairID == (v == 81 ? 0 : 7));
++        }
++        for (int i = 1; i <= (v == 81 ? 4 : 5); ++i) {
++            for (int mode : {2, 3, 4}) {
++                int pos = i == 5 ? 13 : (i - 1) * 4;
++                if (mode == 4 && i < 5) pos = i == 4 ? 12 : 9;
++                run(creature, row, pos, mode == 4 ? 0 : mode, mode == 4, i, mode);
++                check(step == (mode == 4 && i < 5 ? 4 : i));
++                run(creature, row, int(row.size()), 1, false);
++            }
++        }
++    }
++    Bytes activeSite(17);
++    MAX_NUMBER_OF_MINES = NUMBER_OF_INFECTIBLE_SITES = 11;
++    gMineStatus.resize(11);
++    for (auto& mine : gMineStatus) mine.fInfectible = TRUE;
++    auto& site = gCreaturePlacements[10];
++    site.sQueenX = site.sQueenY = site.ubQueenZ = 1;
++    site.Habitat[254] = {2, 1, 1, 0, TRUE};
++    UNDERGROUND_SECTORINFO queen{};
++    queen.ubSectorX = queen.ubSectorY = queen.ubSectorZ = 1;
++    for (int id : {11, 10, 10}) {
++        activeSite[8] = id;
++        run(creature, activeSite, 17, 0, true);
++        check(giLairID == id);
++        activeSite[8] = 0;
++        run(creature, activeSite, 17, 1, false);
++        if (id == 10) gpUndergroundSectorInfoHead = &queen;
++    }
++    gpUndergroundSectorInfoHead = nullptr;
++    guiCurrentSaveGameVersion = 75;
++    for (int i : {1, 2, 251, 501}) {
++        for (int mode : {1, 2, 3}) {
++            guiNumLightEffects = 19;
++            run(light, lights, i == 1 ? 0 : 4 + 28 * (i - 2), mode == 1 ? 0 : mode, false, i, mode);
++            check(guiNumLightEffects == 19);
++            run(light, lights, int(lights.size()), 1, false);
++            check(guiNumLightEffects == 500);
++        }
++    }
++    put(lights, 0, 501);
++    run(light, lights, 4, 0, false);
++    put(lights, 0, 0);
++    run(light, lights, 4, 1, false);
++    check(guiNumLightEffects == 0);
++    guiCurrentSaveGameVersion = 76;
++    run(light, lights, 0, 1, false);
++    check(step == 0);
++    std::printf("PASS: %d strategic reads, exceptions and retries\n", cases);
++    return 0;
++}
++}
++
+ #include "BufferMan.h"
+ #include "Bullets.h"
+ #include "physics.h"
+@@ -3126,6 +3262,7 @@
+ 
+ extern "C" BOOLEAN __wrap__Z18LoadDataFromBufferPvRPciPKc(
+     void* destination, char*& cursor, int length, const char* label) {
++    if (strategic_test::active) return strategic_test::transfer(destination, cursor, length, label);
+     if (combat_test::active) return combat_test::transfer(destination, cursor, length, label);
+     if (campaign_test::active) return campaign_test::transfer(destination, cursor, length, label);
+     if (block_test::active) return block_test::transfer(destination,cursor,length,label);
+@@ -4764,6 +4901,7 @@
+ void chainCallerStart(unsigned fault, bool current);
+ unsigned chainCallerCount();
+ int main(int argc, char** argv) {
++    if (argc == 2 && !std::strcmp(argv[1], "--load-strategic")) return strategic_test::test();
+     if (argc == 2 && !std::strcmp(argv[1], "--load-combat")) return combat_test::test();
+     if (argc == 2 && !std::strcmp(argv[1], "--load-campaign")) return campaign_test::test();
+     if (argc == 2 && !std::strcmp(argv[1], "--load-blocks")) return block_test::test();

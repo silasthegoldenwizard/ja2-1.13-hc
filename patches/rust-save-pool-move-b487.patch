@@ -1,0 +1,750 @@
+diff --git a/Tactical/Handle Items.cpp b/Tactical/Handle Items.cpp
+--- a/Tactical/Handle Items.cpp
++++ b/Tactical/Handle Items.cpp
+@@ -3886,8 +3886,164 @@
+ #endif
+ }
+ 
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++#include "ObjectWriteHost.h"
++namespace {
++enum PoolMoveAction : UINT8 {
++    PMLookup = 0,
++    PMNext = 1,
++    PMBuried = 2,
++    PMMatches = 3,
++    PMGraphic = 4,
++    PMFlash = 5,
++    PMCancelFlash = 6,
++    PMPrevious = 7,
++    PMLinkPrevious = 8,
++    PMFollowing = 9,
++    PMLinkFollowing = 10,
++    PMLevel = 11,
++    PMGround = 12,
++    PMRoof = 13,
++    PMNode = 14,
++    PMItem = 15,
++    PMRebind = 16,
++    PMAdvance = 17,
++    PMClearFlag = 18,
++    PMElevated = 19,
++    PMRemaining = 20,
++    PMStructure = 21,
++    PMClearTop = 22,
++    PMInteractive = 23,
++    PMVisibility = 24,
++    PMFree = 25,
++    PMWorld = 26,
++    PMSelect = 27,
++    PMRemove = 28,
++    PMCopy = 29,
++    PMInsert = 30,
++    PMFromGround = 31,
++    PMFromRoof = 32,
++    PMActionItem = 33,
++    PMArmed = 34,
++    PMRemember = 35,
++    PMTake = 36,
++    PMWorldSlots = 37,
++};
++
++struct PoolMoveHost {
++    INT32 grid;
++    UINT8 level;
++    INT32 index = 0;
++    ITEM_POOL* pool = nullptr;
++    LEVELNODE* node = nullptr;
++    STRUCTURE* structure = nullptr;
++
++    UINT32 operator()(UINT8 action, UINT32, bool) {
++        switch (action) {
++            case PMLookup: return GetItemPool(grid, &pool, level);
++            case PMNext: pool = pool->pNext; return pool != nullptr;
++            case PMBuried: return gWorldItems[pool->iItemIndex].bVisible == BURIED;
++            case PMMatches: return pool->iItemIndex == index;
++            case PMGraphic:
++                RemoveItemGraphicFromWorld(&Item[gWorldItems[index].object.usItem], grid, level, pool->pLevelNode);
++                break;
++            case PMFlash: return pool->bFlashColor != 0;
++            case PMCancelFlash: RemoveFlashItemSlot(pool); break;
++            case PMPrevious: return pool->pPrev != nullptr;
++            case PMLinkPrevious: pool->pPrev->pNext = pool->pNext; break;
++            case PMFollowing: return pool->pNext != nullptr;
++            case PMLinkFollowing: pool->pNext->pPrev = pool->pPrev; break;
++            case PMLevel: return level;
++            case PMGround: node = gpWorldLevelData[grid].pStructHead; break;
++            case PMRoof: node = gpWorldLevelData[grid].pOnRoofHead; break;
++            case PMNode: return node != nullptr;
++            case PMItem: return node->uiFlags & LEVELNODE_ITEM;
++            case PMRebind: node->pItemPool = pool->pNext; break;
++            case PMAdvance: node = node->pNext; break;
++            case PMClearFlag: gpWorldLevelData[grid].uiFlags &= ~MAPELEMENT_ITEMPOOL_PRESENT; break;
++            case PMElevated: return pool->bRenderZHeightAboveLevel > 0;
++            case PMRemaining: {
++                ITEM_POOL* head = nullptr;
++                return GetItemPool(pool->sGridNo, &head, pool->ubLevel);
++            }
++            case PMStructure:
++                structure = FindStructure(pool->sGridNo, STRUCTURE_HASITEMONTOP);
++                return structure != nullptr;
++            case PMClearTop: structure->fFlags &= ~STRUCTURE_HASITEMONTOP; break;
++            case PMInteractive: BeginCurInteractiveTileCheck(INTILE_CHECK_SELECTIVE); break;
++            case PMVisibility: AdjustItemPoolVisibility(pool); break;
++            case PMFree: {
++                auto* detached = pool;
++                pool = nullptr;
++                MemFree(detached);
++                break;
++            }
++            case PMWorld: RemoveItemFromWorld(index); break;
++            case PMSelect: index = pool->iItemIndex; break;
++            case PMRemove:
++                pool = nullptr;
++                return RemoveItemFromPool(grid, index, level);
++            default: std::terminate();
++        }
++        return 0;
++    }
++};
++
++struct PoolMoveClearHost : PoolMoveHost {};
++struct PoolMoveUnburiedHost : PoolMoveHost {};
++struct PoolMoveRemoveHost : PoolMoveHost {};
++
++struct PoolMoveTransferHost : PoolMoveHost {
++    INT32 destination;
++    UINT8 endLevel;
++    WORLDITEM item;
++
++    PoolMoveTransferHost(INT32 start, INT32 end, INT8 from, INT8 to)
++        : PoolMoveHost{start, static_cast<UINT8>(from)}, destination(end), endLevel(to) {}
++
++    UINT32 operator()(UINT8 action, UINT32 value, bool map) {
++        switch (action) {
++            case PMWorldSlots: return static_cast<UINT32>(gWorldItems.size());
++            case PMCopy: item = gWorldItems[index]; break;
++            case PMInsert:
++                AddItemToPool(destination, &item.object, static_cast<INT8>(value), endLevel,
++                              item.usFlags, item.bRenderZHeightAboveLevel);
++                break;
++            default: return PoolMoveHost::operator()(action, value, map);
++        }
++        return 0;
++    }
++};
++
++struct PoolMoveDragHost : PoolMoveTransferHost {
++    using PoolMoveTransferHost::PoolMoveTransferHost;
++    std::vector<INT32> indices;
++    size_t cursor = 0;
++
++    UINT32 operator()(UINT8 action, UINT32 value, bool map) {
++        switch (action) {
++            case PMFromGround: return GetItemPoolFromGround(grid, &pool);
++            case PMFromRoof: return GetItemPoolFromRoof(grid, &pool);
++            case PMActionItem: return item.object.usItem == ACTION_ITEM;
++            case PMArmed: return item.usFlags & WORLD_ITEM_ARMED_BOMB;
++            case PMRemember: indices.push_back(index); break;
++            case PMTake:
++                if (cursor == indices.size()) return 0;
++                index = indices[cursor++];
++                return 1;
++            default: return PoolMoveTransferHost::operator()(action, value, map);
++        }
++        return 0;
++    }
++};
++}
++#endif
+ void RemoveItemPool( INT32 sGridNo, UINT8 ubLevel )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    PoolMoveClearHost host{{sGridNo, ubLevel}};
++    RunHostedWrite(host, ja2_save_pool_move_clear);
++#else
+ 	ITEM_POOL		*pItemPool;
+ 
+ 	// Check for and existing pool on the object layer
+@@ -3895,10 +4051,15 @@
+ 	{
+ 		RemoveItemFromPool( sGridNo, pItemPool->iItemIndex, ubLevel );
+ 	}
++#endif
+ }
+ 
+ void RemoveAllUnburiedItems( INT32 sGridNo, UINT8 ubLevel )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    PoolMoveUnburiedHost host{{sGridNo, ubLevel}};
++    RunHostedWrite(host, ja2_save_pool_move_unburied);
++#else
+ 	ITEM_POOL		*pItemPool;
+ 
+ 	// Check for and existing pool on the object layer
+@@ -3917,6 +4078,7 @@
+ 			GetItemPool( sGridNo, &pItemPool, ubLevel );
+ 		}
+ 	}
++#endif
+ }
+ 
+ void RevealAllUnburiedItems( INT32 sGridNo, UINT8 ubLevel )
+@@ -4196,6 +4358,10 @@
+ 
+ BOOLEAN RemoveItemFromPool( INT32 sGridNo, INT32 iItemIndex, UINT8 ubLevel )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    PoolMoveRemoveHost host{{sGridNo, ubLevel, iItemIndex}};
++    return RunHostedWrite(host, ja2_save_pool_move_remove);
++#else
+ 	ITEM_POOL		*pItemPool;
+ 	ITEM_POOL		*pItemPoolTemp;
+ 	BOOLEAN			fItemFound = FALSE;
+@@ -4315,10 +4481,15 @@
+ 	}
+ 
+ 	return( FALSE );
++#endif
+ }
+ 
+ BOOLEAN MoveItemPools( INT32 sStartPos, INT32 sEndPos, INT8 bStartLevel, INT8 bEndLevel )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    PoolMoveTransferHost host{sStartPos, sEndPos, bStartLevel, bEndLevel};
++    return RunHostedWrite(host, ja2_save_pool_move_transfer);
++#else
+ 	// note, only works between locations on the ground
+ 	ITEM_POOL		*pItemPool;
+ 	WORLDITEM		TempWorldItem;
+@@ -4332,10 +4503,15 @@
+ 		AddItemToPool( sEndPos, &(TempWorldItem.object), -1, bEndLevel, TempWorldItem.usFlags, TempWorldItem.bRenderZHeightAboveLevel );
+ 	}
+ 	return( TRUE );
++#endif
+ }
+ 
+ BOOLEAN MoveItemPools_ForDragging( INT32 sStartPos, INT32 sEndPos, INT8 bStartLevel, INT8 bEndLevel )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    PoolMoveDragHost host{sStartPos, sEndPos, bStartLevel, bEndLevel};
++    return RunHostedWrite(host, ja2_save_pool_move_drag);
++#else
+ 	// note, only works between locations on the ground
+ 	ITEM_POOL*		pItemPool;
+ 	WORLDITEM		TempWorldItem;
+@@ -4372,6 +4548,7 @@
+ 	}
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ BOOLEAN	GetItemPool( INT32 usMapPos, ITEM_POOL **ppItemPool, UINT8 ubLevel )
+diff --git a/Tactical/Turn Based Input.cpp b/Tactical/Turn Based Input.cpp
+--- a/Tactical/Turn Based Input.cpp
++++ b/Tactical/Turn Based Input.cpp
+@@ -1,6 +1,10 @@
+ #include <cerrno>
+ #include <climits>
+ #include <cwchar>
++#if defined(P710_RUST_POOL_COLLECTION) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++#include <set>
++#include <utility>
++#endif
+ #include <memory>
+ #include "../ModularizedTacticalAI/include/Plan.h"
+ #include "native_point.h"
+@@ -8958,11 +8962,24 @@
+ 		if ( GetSoldier( &pSoldier, gusSelectedSoldier ) )
+ 		{
+ 
++#if defined(P710_RUST_POOL_COLLECTION) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++			std::set<std::pair<INT32, bool>> stoppedSources;
++#endif
+ 			for ( UINT32 uiLoop = 0; uiLoop < guiNumWorldItems; ++uiLoop ) //for all items in sector
+ 			{
+ 				if ( (gWorldItems[ uiLoop ].bVisible == TRUE) && (gWorldItems[ uiLoop ].fExists) && (gWorldItems[ uiLoop ].usFlags & WORLD_ITEM_REACHABLE) && !(gWorldItems[ uiLoop ].usFlags & WORLD_ITEM_ARMED_BOMB) && (gWorldItems[ uiLoop ].sGridNo != pSoldier->sGridNo) )//item exists and is reachable and is not already on soldiers tile
+ 				{
++#if defined(P710_RUST_POOL_COLLECTION) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++					// Moving a stack may replace the current world slot. Save its source first.
++					const UINT8 level = gWorldItems[uiLoop].ubLevel;
++					// GetItemPool uses one roof list for every nonzero level.
++					const auto source = std::make_pair(gWorldItems[uiLoop].sGridNo, level != 0);
++					if (stoppedSources.count(source)) continue;
++					if (!MoveItemPools(source.first, pSoldier->sGridNo, level, pSoldier->pathing.bLevel))
++						stoppedSources.insert(source);
++#else
+ 					MoveItemPools(gWorldItems[ uiLoop ].sGridNo, pSoldier->sGridNo, gWorldItems[ uiLoop ].ubLevel, pSoldier->pathing.bLevel);
++#endif
+ 				}
+ 			}
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -459,6 +459,8 @@
+                       "${P710_ENGINE_ROOT}/Tactical/World Items.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Handle Items.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Tactical Save.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_save_include}")
++  set_property(SOURCE "${P710_ENGINE_ROOT}/Tactical/Turn Based Input.cpp" APPEND PROPERTY COMPILE_DEFINITIONS
++    "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,p710_engine_Tactical>:P710_RUST_POOL_COLLECTION>")
+   add_dependencies(p710_engine_Tactical p710_rust_save_header)
+ endif()
+ if(P710_RUST_KIT)
+@@ -1606,6 +1608,37 @@
+   "LINKER:--wrap=_Z14SetRenderFlagsj"
+ )
+ add_test(NAME save.pool_graphic_matrix COMMAND p710_native_pool_graphic_tests)
++
++add_executable(p710_native_pool_move_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_pool_move_tests.cpp")
++target_link_libraries(p710_native_pool_move_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++target_link_options(p710_native_pool_move_tests PRIVATE
++  "LINKER:--wrap=_Z25RemoveStructFromLevelNodeiP9LEVELNODE"
++  "LINKER:--wrap=_Z25RemoveOnRoofFromLevelNodeiP9LEVELNODE"
++  "LINKER:--wrap=_Z14SetRenderFlagsj"
++  "LINKER:--wrap=_Z13FindStructureij"
++  "LINKER:--wrap=_Z28BeginCurInteractiveTileCheckh"
++  "LINKER:--wrap=free"
++  "LINKER:--wrap=_Z19RemoveItemFromWorldi"
++  "LINKER:--wrap=_Z14GetTerrainTypei"
++  "LINKER:--wrap=_Z19FlatRoofAboveGridNoi"
++  "LINKER:--wrap=_Z13ItemSlotLimitP10OBJECTTYPEsP11SOLDIERTYPEh"
++  "LINKER:--wrap=_Z14GridNoOnScreeni"
++  "LINKER:--wrap=_Z20StructureBottomLevelP13TAG_STRUCTURE"
++  "LINKER:--wrap=_Z15StructureHeightP13TAG_STRUCTURE"
++  "LINKER:--wrap=_Z14AddItemToWorldiP10OBJECTTYPEhtaa9SoldierID"
++  "LINKER:--wrap=_Z21GetTileGraphicForItemP7INVTYPE"
++  "LINKER:--wrap=_Z15AddStructToTailit"
++  "LINKER:--wrap=_Z15AddOnRoofToHeadit"
++  "LINKER:--wrap=_Z34HandleAllReachAbleItemsInTheSectorssa"
++  "LINKER:--wrap=_Z10GetSoldierPP11SOLDIERTYPE9SoldierID"
++  "LINKER:--wrap=_Z28NotifySoldiersToLookforItemsv"
++)
++if(P710_RUST_SAVE)
++  target_compile_definitions(p710_native_pool_move_tests PRIVATE POOL_MOVE_RUST_TEST)
++endif()
++add_test(NAME save.pool_move_matrix COMMAND p710_native_pool_move_tests)
+ 
+ add_executable(p710_native_pool_locator_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_pool_locator_tests.cpp")
+diff --git a/tests/native-core/native_pool_move_tests.cpp b/tests/native-core/native_pool_move_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_pool_move_tests.cpp
+@@ -0,0 +1,413 @@
++#include "GameSettings.h"
++#include "Items.h"
++#include "Overhead.h"
++#include "World Items.h"
++#include "Handle Items.h"
++#include "worlddef.h"
++#include "structure.h"
++#include "Structure Internals.h"
++#include "renderworld.h"
++#include <cstdio>
++#include <cstdlib>
++#include <string>
++
++extern UINT32 guiNumFlashItemSlots;
++extern ITEM_POOL_LOCATOR FlashItemSlots[];
++#define CHECK(x) do { if (!(x)) { std::fprintf(stderr,"move line %d: %s\n",__LINE__,events.c_str()); std::abort(); } } while (0)
++namespace {
++MAP_ELEMENT tiles[4]{};
++LEVELNODE nodes[10]{};
++ITEM_POOL* live[4]{};
++STRUCTURE top{};
++std::string events;
++int level, removed, added, visibility, releasing, flashed;
++char fault;
++bool structure;
++bool routing;
++STRUCTURE part{},base{};
++int graphics, skipFaults;
++void step(char c) {
++    events+=c;
++    if (fault==c){
++        if(!skipFaults)throw c;
++        --skipFaults;
++    }
++}
++LEVELNODE*& head(int g,int l) { return l?tiles[g].pOnRoofHead:tiles[g].pStructHead; }
++void callback() {
++    CHECK(!FlashItemSlots[0].fAllocated && live[flashed]);
++    CHECK(live[flashed]->pPrev==live[flashed-1]);
++    CHECK(events.back()=='F');
++    ITEM_POOL* p=nullptr;
++    CHECK(!GetItemPool(0,&p,0));
++    step('C');
++}
++void seed(int l,int count,int flash=0) {
++    level=l;removed=added=releasing=0;flashed=flash;fault=0;structure=true;
++    events.clear();guiNumFlashItemSlots=0;
++    for(auto& t:tiles)t={};
++    for(auto& n:nodes)n={};
++    top.fFlags=STRUCTURE_HASITEMONTOP|STRUCTURE_GENERIC;
++    head(1,l)=nodes;
++    nodes[0].pItemPool=live[0];
++    if(count)tiles[1].uiFlags=MAPELEMENT_ITEMPOOL_PRESENT;
++    for(int i=1;i<=count;++i){
++        auto& world=gWorldItems[i];
++        world.object.usItem=i;
++        world.object.ubNumberOfObjects=1;
++        world.usFlags=0;
++        world.bVisible=i==2?BURIED:VISIBLE;
++        world.bRenderZHeightAboveLevel=i;
++        auto* p=live[i]=new(std::malloc(sizeof(ITEM_POOL))) ITEM_POOL{};
++        p->sGridNo=1;p->ubLevel=l;p->iItemIndex=i;p->pLevelNode=&nodes[i];
++        p->pPrev=live[i-1];if(i>1)live[i-1]->pNext=p;
++        p->bRenderZHeightAboveLevel=i;p->bVisible=55;
++        nodes[i-1].pNext=&nodes[i];nodes[i].uiFlags=LEVELNODE_ITEM;
++        nodes[i].pItemPool=live[1];
++        if(i==flash){
++            p->bFlashColor=3;guiNumFlashItemSlots=1;
++            FlashItemSlots[0]={};FlashItemSlots[0].fAllocated=TRUE;
++            FlashItemSlots[0].pItemPool=p;FlashItemSlots[0].Callback=callback;
++        }
++    }
++}
++void verify(int mask) {
++    auto* n=head(1,level);
++    CHECK(n==nodes && !n->pItemPool);
++    ITEM_POOL *first=nullptr,*prev=nullptr;
++    for(int i=1;i<=3;++i){
++        CHECK(bool(live[i])==bool(mask&(1<<i)));
++        if(!live[i])continue;
++        if(!first)first=live[i];
++        n=n->pNext;
++        CHECK(n==&nodes[i] && n->pItemPool==first && live[i]->pPrev==prev);
++        if(prev)CHECK(prev->pNext==live[i]);
++        prev=live[i];
++    }
++    CHECK(!n->pNext && (!prev || !prev->pNext));
++    CHECK(bool(tiles[1].uiFlags&MAPELEMENT_ITEMPOOL_PRESENT)==bool(mask));
++}
++BOOLEAN erase(int g,LEVELNODE* n,int l) {
++    CHECK(routing || ((g==1 || g==3) && l==level));
++    auto** slot=&head(g,l);
++    while(*slot!=n){CHECK(*slot);slot=&(*slot)->pNext;}
++    *slot=n->pNext;
++    if(!routing)releasing=g==3?3:n-nodes;
++    step(l?'R':'G');
++    return TRUE;
++}
++}
++extern "C" BOOLEAN __wrap__Z25RemoveStructFromLevelNodeiP9LEVELNODE(int g,LEVELNODE* n){return erase(g,n,0);}
++extern "C" BOOLEAN __wrap__Z25RemoveOnRoofFromLevelNodeiP9LEVELNODE(int g,LEVELNODE* n){return erase(g,n,1);}
++extern "C" void __wrap__Z14SetRenderFlagsj(UINT32 flags){step(flags==RENDER_FLAG_FULL?'F':'M');}
++extern "C" STRUCTURE* __wrap__Z13FindStructureij(int g,UINT32 flags){
++    if(routing && flags==STRUCTURE_BLOCKSMOVES)return tiles[g].pStructureHead;
++    if(routing && g!=1)return nullptr;
++    CHECK(g==1 && flags==STRUCTURE_HASITEMONTOP);
++    step('S');return structure?&top:nullptr;
++}
++extern "C" void __wrap__Z28BeginCurInteractiveTileCheckh(UINT8){
++    CHECK(top.fFlags==STRUCTURE_GENERIC);step('I');
++}
++extern "C" void __real_free(void*);
++extern "C" void __wrap_free(void* v){
++    if(v && releasing && v==live[releasing]){
++        auto* p=live[releasing];
++        CHECK(p->bVisible==(gWorldItems[releasing].bVisible==VISIBLE || p->pNext?VISIBLE:INVISIBLE));
++        live[releasing]=nullptr;step('D');
++    }
++    __real_free(v);
++}
++extern "C" void __real__Z19RemoveItemFromWorldi(int);
++extern "C" void __wrap__Z19RemoveItemFromWorldi(int i){
++    if(routing){__real__Z19RemoveItemFromWorldi(i);step('W');return;}
++    CHECK(i==releasing && !live[i] && events.back()=='D');
++    releasing=0;removed=removed*10+i;
++    gWorldItems[i].object.usItem=99;
++    if(i==1)gWorldItems[3].bRenderZHeightAboveLevel=17;
++    step('W');
++}
++extern "C" UINT8 __wrap__Z14GetTerrainTypei(int){return 0;}
++extern "C" BOOLEAN __wrap__Z19FlatRoofAboveGridNoi(int){return TRUE;}
++extern "C" UINT8 __wrap__Z13ItemSlotLimitP10OBJECTTYPEsP11SOLDIERTYPEh(OBJECTTYPE*,INT16,SOLDIERTYPE*,UINT8){return 1;}
++extern "C" BOOLEAN __wrap__Z14GridNoOnScreeni(int){return FALSE;}
++extern "C" INT8 __wrap__Z20StructureBottomLevelP13TAG_STRUCTURE(STRUCTURE*){return 1;}
++extern "C" INT8 __wrap__Z15StructureHeightP13TAG_STRUCTURE(STRUCTURE*){return 1;}
++extern "C" int __real__Z14AddItemToWorldiP10OBJECTTYPEhtaa9SoldierID(int,OBJECTTYPE*,UINT8,UINT16,INT8,INT8,SoldierID);
++extern "C" int __wrap__Z14AddItemToWorldiP10OBJECTTYPEhtaa9SoldierID(int g,OBJECTTYPE* obj,UINT8 l,UINT16 flags,INT8 height,INT8 visible,SoldierID soldier){
++    if(routing){
++        int index=__real__Z14AddItemToWorldiP10OBJECTTYPEhtaa9SoldierID(g,obj,l,flags,height,visible,soldier);
++        step('A');return index;
++    }
++    int i=obj->usItem;
++    CHECK(g==2 && l==1-level && i==removed%10 && visible==visibility && flags==0);
++    CHECK(height==(i==3?17:i));
++    added=added*10+i;step('A');return 4+i;
++}
++extern "C" UINT16 __wrap__Z21GetTileGraphicForItemP7INVTYPE(INVTYPE*){return 1;}
++extern "C" LEVELNODE* __wrap__Z15AddStructToTailit(int g,UINT16){
++    CHECK(graphics<10);
++    auto* n=&nodes[routing?graphics++:4+added%10];auto** slot=&head(g,0);
++    while(*slot)slot=&(*slot)->pNext;
++    return *slot=n;
++}
++extern "C" BOOLEAN __wrap__Z15AddOnRoofToHeadit(int g,UINT16){
++    CHECK(graphics<10);
++    auto* n=&nodes[routing?graphics++:4+added%10];n->pNext=head(g,1);head(g,1)=n;return TRUE;
++}
++void prepare(int count){
++    seed(0,0);routing=true;graphics=1;
++    guiNumWorldItems=gWorldItems.size();
++    for(auto& item:gWorldItems)item.fExists=FALSE;
++    for(int i=1;i<=count;++i){
++        OBJECTTYPE obj;obj.usItem=i;obj.ubNumberOfObjects=1;
++        CHECK(AddItemToPool(1,&obj,VISIBLE,0,0,count==1?0:1));
++    }
++    events.clear();
++}
++void route(int source,int target){
++    prepare(1);
++    part.fFlags=STRUCTURE_GENERIC|STRUCTURE_OPENABLE|STRUCTURE_OPEN;
++    part.sGridNo=source;part.sBaseGridNo=target;part.usStructureID=42;
++    base.fFlags=part.fFlags|STRUCTURE_BASE_TILE;base.sGridNo=target;base.usStructureID=42;
++    tiles[source].pStructureHead=&part;tiles[target].pStructureHead=&base;
++    CHECK(FindBaseStructure(&part)==&base);
++}
++// Check every live graphic and both directions of the list, including its world slots.
++void state(int g,int order){
++    ITEM_POOL *first=nullptr,*prev=nullptr;
++    int actual=0;
++    for(auto* n=head(g,0);n;n=n->pNext){
++        if(n==nodes){CHECK(!(n->uiFlags&LEVELNODE_ITEM));continue;}
++        CHECK((n->uiFlags&LEVELNODE_ITEM) && n->pItemPool);
++        if(!first)first=n->pItemPool;
++        CHECK(n->pItemPool==first);
++        auto* p=prev?prev->pNext:first;
++        CHECK(p && p->pPrev==prev && p->pLevelNode==n && p->sGridNo==g && !p->ubLevel);
++        auto& world=gWorldItems.at(p->iItemIndex);
++        CHECK(world.fExists && world.sGridNo==g && !world.ubLevel);
++        actual=actual*10+world.object.usItem;prev=p;
++    }
++    CHECK(actual==order && (!prev || !prev->pNext));
++    CHECK(bool(tiles[g].uiFlags&MAPELEMENT_ITEMPOOL_PRESENT)==bool(first));
++}
++int occupied(){
++    int mask=0;
++    for(unsigned i=0;i<gWorldItems.size();++i)if(gWorldItems[i].fExists)mask|=1<<i;
++    return mask;
++}
++void partial(bool drag,char stop,int nth){
++    prepare(3);
++    auto move=drag?MoveItemPools_ForDragging:MoveItemPools;
++    fault=stop;skipFaults=nth-1;
++    try{move(1,2,0,0);CHECK(false);}catch(char f){CHECK(f==stop);}
++    fault=0;
++    state(1,nth==2?3:0);state(2,nth==2?1:12);
++    CHECK(top.fFlags==(nth==2?(STRUCTURE_GENERIC|STRUCTURE_HASITEMONTOP):STRUCTURE_GENERIC));
++    CHECK(occupied()==(stop=='A'?7:nth==2?5:3));
++    if(stop=='A')CHECK(gWorldItems[1].sGridNo==2 && gWorldItems[1].object.usItem==2);
++    std::printf("partial %d %c %d %s %u %u %u %d\n",drag,stop,nth,events.c_str(),
++                unsigned(top.fFlags),unsigned(tiles[1].uiFlags),unsigned(tiles[2].uiFlags),occupied());
++    // Continue on the surviving pool without reseeding or repairing the interrupted insertion.
++    if(nth==2){
++        CHECK(move(1,2,0,0));state(1,0);state(2,13);
++    }else{
++        CHECK(move(2,3,0,0));state(2,0);state(3,12);
++    }
++    CHECK(top.fFlags==STRUCTURE_GENERIC);
++    CHECK(occupied()==(stop=='A'?7:3));
++    RemoveItemPool(nth==2?2:3,0);
++    if(stop=='A')RemoveItemFromWorld(1);
++    CHECK(!occupied());
++}
++STRUCTURE secondPart{},secondBase{};
++void split(bool back){
++    prepare(2);
++    auto& object=gWorldItems[0].object;
++    object.objectStack.emplace_back();
++    object.ubNumberOfObjects=2;
++    object[0]->data.objectStatus=72;
++    object[1]->data.objectStatus=83;
++    const int via=back?1:3;
++    const int last=back?3:2;
++    part.fFlags=STRUCTURE_GENERIC|STRUCTURE_OPENABLE|STRUCTURE_OPEN;
++    part.sGridNo=2;part.sBaseGridNo=via;part.usStructureID=42;
++    base.fFlags=part.fFlags|STRUCTURE_BASE_TILE;base.sGridNo=via;base.usStructureID=42;
++    secondPart.fFlags=part.fFlags;secondPart.sGridNo=via;secondPart.sBaseGridNo=last;secondPart.usStructureID=43;
++    secondBase.fFlags=base.fFlags;secondBase.sGridNo=last;secondBase.usStructureID=43;
++    part.pNext=back?nullptr:&secondBase;
++    secondPart.pNext=&base;
++    tiles[2].pStructureHead=&part;
++    tiles[via].pStructureHead=&secondPart;
++    if(back)tiles[last].pStructureHead=&secondBase;
++    CHECK(FindBaseStructure(&part)==&base && FindBaseStructure(&secondPart)==&secondBase);
++}
++void checkSplit(bool back){
++    split(back);
++    CHECK(bool(MoveItemPools(1,2,0,0))==!back);
++    CHECK(occupied()==7);
++    CHECK(gWorldItems[0].object.ubNumberOfObjects==1 && gWorldItems[0].object[0]->data.objectStatus==72);
++    CHECK(gWorldItems[2].object.ubNumberOfObjects==1 && gWorldItems[2].object[0]->data.objectStatus==83);
++    if(back){
++        CHECK(graphics==5 && events=="GMFWAMAM");
++        state(1,21);state(2,0);state(3,1);
++        auto& next=gWorldItems[1];
++        CHECK(next.sGridNo==1 && next.object.usItem==2 && next.object.ubNumberOfObjects==1);
++        CHECK(!next.usFlags && next.bVisible==VISIBLE && next.bRenderZHeightAboveLevel==1);
++        CHECK(head(1,0)->pNext==&nodes[2] && nodes[2].pItemPool->iItemIndex==1);
++    }else{
++        CHECK(graphics==6);
++        state(1,0);state(2,1);state(3,12);
++        std::printf("split %d %d %d %s\n",gWorldItems[0].sGridNo,gWorldItems[2].sGridNo,gWorldItems[1].sGridNo,events.c_str());
++    }
++    for(int g=1;g<=3;++g)RemoveItemPool(g,0);
++    CHECK(!occupied());
++}
++extern void HandleTacticalMoveItems();
++int notifications;
++extern "C" void __wrap__Z34HandleAllReachAbleItemsInTheSectorssa(INT16,INT16,INT8){}
++extern "C" BOOLEAN __wrap__Z10GetSoldierPP11SOLDIERTYPE9SoldierID(SOLDIERTYPE** soldier,SoldierID){
++    *soldier=&Menptr[0];return TRUE;
++}
++extern "C" void __wrap__Z28NotifySoldiersToLookforItemsv(){++notifications;}
++void collect(bool back){
++    if(back)split(true);else prepare(2);
++    gTacticalStatus.fEnemyInSector=FALSE;
++    Menptr[0].sGridNo=2;Menptr[0].pathing.bLevel=0;
++    notifications=0;
++    for(int i:{0,1}){
++        CHECK(gWorldItems[i].bVisible==TRUE && gWorldItems[i].fExists);
++        gWorldItems[i].usFlags=WORLD_ITEM_REACHABLE;
++    }
++    HandleTacticalMoveItems();
++    CHECK(notifications==1);
++    if(back){
++        CHECK(events=="GMFWAMAM" && graphics==5 && occupied()==7);
++        state(1,21);state(3,1);
++        const auto& next=gWorldItems[1];
++        CHECK(next.sGridNo==1 && !next.ubLevel && next.object.usItem==2 && next.object.ubNumberOfObjects==1);
++        CHECK(next.bVisible==TRUE && next.usFlags==WORLD_ITEM_REACHABLE && next.bRenderZHeightAboveLevel==1);
++        CHECK(head(1,0)->pNext==&nodes[2] && nodes[2].pItemPool->iItemIndex==1);
++    }else{
++        state(1,0);state(2,12);CHECK(occupied()==3);
++    }
++    if(back){
++        Menptr[0].sGridNo=0;
++        HandleTacticalMoveItems();
++        CHECK(notifications==2 && occupied()==7);
++        state(1,0);state(0,21);state(3,1);
++    }
++    for(int g=0;g<4;++g)RemoveItemPool(g,0);
++    CHECK(!occupied());
++}
++#ifdef POOL_MOVE_RUST_TEST
++void collectRoof(int first){
++    prepare(0);
++    for(int id:{1,2,3}){
++        OBJECTTYPE obj;obj.usItem=id;obj.ubNumberOfObjects=1;
++        int l=id==1?first:id==2?3-first:0;
++        CHECK(AddItemToPool(1,&obj,VISIBLE,l,WORLD_ITEM_REACHABLE,0));
++        CHECK(gWorldItems[id-1].bVisible==TRUE && gWorldItems[id-1].ubLevel==l);
++    }
++    part.fFlags=STRUCTURE_GENERIC|STRUCTURE_OPENABLE|STRUCTURE_OPEN;
++    part.sGridNo=2;part.sBaseGridNo=1;part.usStructureID=42;part.pNext=nullptr;
++    base.fFlags=part.fFlags|STRUCTURE_BASE_TILE;base.sGridNo=1;base.usStructureID=42;
++    part.sCubeOffset=base.sCubeOffset=STRUCTURE_ON_ROOF;
++    tiles[2].pStructureHead=&part;tiles[1].pStructureHead=&base;
++    Menptr[0].sGridNo=2;Menptr[0].pathing.bLevel=1;notifications=0;events.clear();
++    HandleTacticalMoveItems();
++    CHECK(notifications==1 && events=="RMFWAMGMFWAM" && occupied()==7);
++    ITEM_POOL* pool=nullptr;
++    CHECK(!GetItemPool(1,&pool,0) && GetItemPool(1,&pool,1));
++    CHECK(pool->iItemIndex==1 && pool->pLevelNode==&nodes[2] && !pool->pPrev);
++    CHECK(gWorldItems[1].ubLevel==3-first && gWorldItems[1].usFlags==WORLD_ITEM_REACHABLE);
++    CHECK(gWorldItems[1].bVisible==TRUE && gWorldItems[1].object.usItem==2);
++    pool=nullptr;Menptr[0].sGridNo=0;
++    HandleTacticalMoveItems();
++    CHECK(notifications==2 && !GetItemPool(1,&pool,2) && GetItemPool(0,&pool,1));
++    CHECK(occupied()==7 && gWorldItems[1].sGridNo==0);
++    pool=nullptr;RemoveItemPool(0,1);CHECK(!occupied());
++    part.sCubeOffset=base.sCubeOffset=STRUCTURE_ON_GROUND;
++}
++#endif
++int main(){
++    gpWorldLevelData=tiles;guiWorldCols=4;guiWorldRows=1;
++    gWorldItems.resize(8);
++    collect(false);
++    checkSplit(false);
++    prepare(1);
++    CHECK(MoveItemPools(1,1,0,1));
++    ITEM_POOL* roof=nullptr;
++    CHECK(!nodes[0].pNext && GetItemPool(1,&roof,1) && roof->iItemIndex==0 && !roof->pNext && !roof->pPrev);
++    CHECK(gWorldItems[0].ubLevel==1 && gWorldItems[0].sGridNo==1 && occupied()==1);
++    roof=nullptr;RemoveItemPool(1,1);CHECK(!occupied());
++    route(1,2);
++    int ok=MoveItemPools(1,1,0,0);
++    std::printf("same %d %d %d %s\n",ok,gWorldItems[0].sGridNo,graphics,events.c_str());
++    CHECK(ok && graphics==3 && occupied()==1 && events=="GMFWAM");
++    state(1,0);state(2,1);
++    RemoveItemPool(2,0);CHECK(!occupied());
++#ifdef POOL_MOVE_RUST_TEST
++    collect(true);
++    collectRoof(1);collectRoof(2);
++    // The original would reinsert indefinitely. Only run this case on the guarded path.
++    checkSplit(true);
++    route(2,1);
++    CHECK(!MoveItemPools(1,2,0,0));
++    CHECK(graphics==3 && occupied()==1 && events=="GMFWAM");
++    state(1,1);state(2,0);
++    CHECK(MoveItemPools(1,3,0,0));state(1,0);state(3,1);
++    RemoveItemPool(3,0);CHECK(!occupied());
++#endif
++    for(bool drag:{false,true}){
++        partial(drag,'W',2);partial(drag,'A',2);partial(drag,'W',3);
++    }
++    routing=false;graphics=0;skipFaults=0;
++    for(int k=0;k<2048;++k){
++        int l=k%2,i=1+(k/2)%3;
++        seed(l,3,i);
++        CHECK(!RemoveItemFromPool(1,70,l) && events.empty());
++        CHECK(RemoveItemFromPool(1,i,l));verify(14^(1<<i));
++        CHECK(events==(l?"RMFCDW":"GMFCDW"));
++        RemoveAllUnburiedItems(1,l);verify(i==2?0:4);
++        RemoveItemPool(1,l);verify(0);
++        CHECK(!(top.fFlags&STRUCTURE_HASITEMONTOP));
++        CHECK(!RemoveItemFromPool(1,i,l));
++        seed(l,1);structure=k&2;live[1]->bRenderZHeightAboveLevel=(k&4)?0:1;
++        RemoveItemPool(1,l);verify(0);
++        CHECK(events==std::string(l?"RMF":"GMF")+((k&4)?"":structure?"SI":"S")+"DW");
++        seed(l,3);visibility=k&8?1:-1;
++        if(visibility==1){
++            if(k&16)gWorldItems[2].object.usItem=ACTION_ITEM;
++            else gWorldItems[2].usFlags=WORLD_ITEM_ARMED_BOMB;
++            CHECK(MoveItemPools_ForDragging(1,2,l,1-l));verify(4);CHECK(added==13);
++        }else{
++            CHECK(MoveItemPools(1,2,l,1-l));verify(0);CHECK(added==123);
++        }
++        CHECK(added==removed);
++        auto* p=head(2,1-l)->pItemPool;
++        while(p){auto* next=p->pNext;std::free(p);p=next;}
++        RemoveItemPool(1,l);verify(0);
++    }
++    for(char c:std::string("GMFCSIWA")){
++        seed(0,2,2);live[1]->bRenderZHeightAboveLevel=0;
++        CHECK(RemoveItemFromPool(1,1,0));
++        auto* follow=live[3]=new(std::malloc(sizeof(ITEM_POOL))) ITEM_POOL{};
++        follow->sGridNo=3;follow->iItemIndex=3;follow->pLevelNode=&nodes[3];
++        head(3,0)=&nodes[3];nodes[3].pItemPool=follow;nodes[3].uiFlags=LEVELNODE_ITEM;
++        gWorldItems[3].bVisible=VISIBLE;gWorldItems[3].object.usItem=3;
++        visibility=-1;
++        fault=c;
++        try{MoveItemPools(1,2,0,1);CHECK(false);}catch(char f){CHECK(f==c);}
++        CHECK(events.back()==c);
++        CHECK(bool(FlashItemSlots[0].fAllocated)==(c=='G'||c=='M'||c=='F'));
++        CHECK(bool(live[2])==(c!='W' && c!='A'));
++        std::printf("fault %c %s %d\n",c,events.c_str(),removed);
++        fault=0;
++        CHECK(MoveItemPools(3,2,0,1) && added%10==3 && !live[3]);
++        std::free(head(2,1)->pItemPool);
++        if(live[2]){auto* p=live[2];live[2]=nullptr;std::free(p);}
++    }
++    gpWorldLevelData=nullptr;
++    std::puts("PASS: pool move sequences: 2048");
++}

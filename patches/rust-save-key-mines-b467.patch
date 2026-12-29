@@ -1,0 +1,425 @@
+diff --git a/Ja2/SaveKeyMines.inc b/Ja2/SaveKeyMines.inc
+new file mode 100644
+--- /dev/null
++++ b/Ja2/SaveKeyMines.inc
+@@ -0,0 +1,96 @@
++    {
++        // Events 34..40 select failure edges. Quotes owns its failure cleanup.
++        unsigned edge = 0;
++        while (const unsigned action = keyMinesPlan.next[edge]) {
++            edge = action;
++            switch (action) {
++            case 1: ReportLoadProgress(L"KeyTable...", 1); break;
++            case 2: LoadKeyTableFromSavedGameFile(&fileBuffer, guiCurrentSaveGameVersion); break;
++            case 3:
++                if (gfBufferLoadFailed) edge = 34;
++                break;
++            case 4:
++#ifdef JA2BETAVERSION
++                LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "KeyTable");
++#endif
++                break;
++            case 5:
++                if (!ReadFileTransfers(SavedFile::Quotes, fileBuffer, saveInput, fileFallbacks)) edge = 35;
++                break;
++            case 6: ReportLoadProgress(L"PreGenerated Random Files...", 0); break;
++            case 7: LoadPreRandomNumbersFromSaveGameFile(&fileBuffer); break;
++            case 8:
++                if (gfBufferLoadFailed) edge = 36;
++                break;
++            case 9:
++#ifdef JA2BETAVERSION
++                LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "PreGenerated Random Files");
++#endif
++                break;
++            case 10: ReportLoadProgress(L"Smoke Effect Structures...", 0); break;
++            case 11:
++                if (!LoadSmokeEffectsFromLoadGameFile(&fileBuffer)) edge = 37;
++                break;
++            case 12:
++                if (gfBufferLoadFailed) edge = 37;
++                break;
++            case 13:
++#ifdef JA2BETAVERSION
++                LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Smoke Effect Structures");
++#endif
++                break;
++            case 14: ReportLoadProgress(L"Arms Dealers Inventory...", 1); break;
++            case 15:
++                if (!LoadArmsDealerInventoryFromSavedGameFile(&fileBuffer)) edge = 38;
++                break;
++            case 16:
++                if (gfBufferLoadFailed) edge = 38;
++                break;
++            case 17:
++#ifdef JA2BETAVERSION
++                LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Arms Dealers Inventory");
++#endif
++                break;
++            case 18: ReportLoadProgress(L"Misc info...", 0); break;
++            case 19: LoadGeneralInfo(&fileBuffer); break;
++            case 20:
++                if (gfBufferLoadFailed) edge = 39;
++                break;
++            case 21:
++#ifdef JA2BETAVERSION
++                LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Misc info");
++#endif
++                break;
++            case 22: ReportLoadProgress(L"Mine Status...", 1); break;
++            case 23: LoadMineStatusFromSavedGame(&fileBuffer); break;
++            case 24:
++                if (gfBufferLoadFailed) edge = 40;
++                break;
++            case 25:
++#ifdef JA2BETAVERSION
++                LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Mine Status");
++#endif
++                break;
++            case 26:
++                DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadKeyTableFromSaveedGameFile failed"));
++                break;
++            case 27:
++                DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadPreRandomNumbersFromSaveGameFile failed"));
++                break;
++            case 28:
++                DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadSmokeEffectsFromLoadGameFile failed"));
++                break;
++            case 29:
++                DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadArmsDealerInventoryFromSavedGameFile failed"));
++                break;
++            case 30:
++                DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadGeneralInfo failed"));
++                break;
++            case 31:
++                DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadMineStatusFromSavedGame failed"));
++                break;
++            case 32: saveInput.FreeBuffer(); break;
++            case 33: return FALSE;
++            }
++        }
++    }
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -8983,6 +8983,18 @@
+             return FALSE;
+         }
+     }
++    Ja2KeyMinesPlan keyMinesPlan{};
++    {
++        bool confirmed = false;
++        for (unsigned attempt = 0; attempt < 2 && !confirmed; ++attempt) {
++            keyMinesPlan = ja2_save_key_mines_plan();
++            confirmed = ja2_save_key_mines_plan_confirm(keyMinesPlan) == 1;
++        }
++        if (!confirmed) {
++            saveInput.FreeBuffer();
++            return FALSE;
++        }
++    }
+ #include "SaveWorldTeardown.inc"
+ #else
+ 	gLastLoadAttempt.fPreservedCurrentState = FALSE;
+@@ -9466,6 +9478,9 @@
+ 
+ 
+ 
++#ifdef P710_RUST_SAVE
++#include "SaveKeyMines.inc"
++#else
+ 	ReportLoadProgress( L"KeyTable...", 1 );
+ 
+ 
+@@ -9562,6 +9577,7 @@
+ 	#ifdef JA2BETAVERSION
+ 		LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Mine Status");
+ 	#endif
++#endif
+ 
+ 
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1341,11 +1341,16 @@
+   "LINKER:--wrap=_Z21TacticalRemoveSoldier9SoldierID" "LINKER:--wrap=_Z17RenderProgressBarhj"
+   "LINKER:--wrap=_Z10FileExistsPKc" "LINKER:--wrap=_Z30LoadStrategicInfoFromSavedFilePPc")
+ target_link_options(p710_native_save_input_tests PRIVATE
++  "LINKER:--wrap=_Z29LoadKeyTableFromSavedGameFilePPcj" "LINKER:--wrap=_Z35LoadTempNpcQuoteArrayToSaveGameFilePPc"
++  "LINKER:--wrap=_Z32LoadSmokeEffectsFromLoadGameFilePPc" "LINKER:--wrap=_Z27LoadMineStatusFromSavedGamePPc"
++  "LINKER:--wrap=_Z36HandlePossibleArmsDealerIntelRefreshh" "LINKER:--wrap=_Z20ShutdownCurrentPanelv"
++  "LINKER:--wrap=_Z25ResetJA2ClockGlobalTimersv"
+   "LINKER:--wrap=_ZN14save_knowledge10LoadQuestsEPPcj" "LINKER:--wrap=_ZN14save_knowledge7LoadLuaEPPcj"
+   "LINKER:--wrap=_Z37LoadMapScreenMessagesFromSaveGameFilePPc" "LINKER:--wrap=_Z28LoadNPCInfoFromSavedGameFilePPcj"
+   "LINKER:--wrap=_Z38LoadUnderGroundSectorInfoFromSavedGamePPc" "LINKER:--wrap=_Z33UpdateFortificationPossibleAmountv"
+   "LINKER:--wrap=_Z30LoadSquadInfoFromSavedGameFilePPc" "LINKER:--wrap=_Z44LoadStrategicMovementGroupsFromSavedGameFilePPc"
+   "LINKER:--wrap=_Z33LoadMapTempFilesFromSavedGameFilePPc")
++add_test(NAME save.key_mines COMMAND p710_native_save_input_tests --key-mines)
+ add_test(NAME save.quest_npc COMMAND p710_native_save_input_tests --quest-npc)
+ add_test(NAME save.group_maps COMMAND p710_native_save_input_tests --group-maps)
+ add_test(NAME save.soldier_mail COMMAND p710_native_save_input_tests --soldier-mail)
+@@ -1379,6 +1384,7 @@
+   add_test(NAME save.chain_dispatch COMMAND p710_native_save_input_tests --chain-dispatch)
+   add_test(NAME save.gate_effects COMMAND p710_native_save_input_tests --gate-effects)
+   add_test(NAME save.prefix_effects COMMAND p710_native_save_input_tests --prefix-effects)
++  add_test(NAME save.key_mines_effects COMMAND p710_native_save_input_tests --key-mines-effects)
+   add_test(NAME save.quest_npc_effects COMMAND p710_native_save_input_tests --quest-npc-effects)
+   add_test(NAME save.group_maps_effects COMMAND p710_native_save_input_tests --group-maps-effects)
+   add_test(NAME save.soldier_mail_effects COMMAND p710_native_save_input_tests --soldier-mail-effects)
+@@ -1394,6 +1400,7 @@
+     "LINKER:--wrap=ja2_save_header_flow" "LINKER:--wrap=ja2_save_header_flow_confirm"
+     "LINKER:--wrap=ja2_save_gate_step" "LINKER:--wrap=ja2_save_gate_step_confirm"
+     "LINKER:--wrap=ja2_save_prefix_step" "LINKER:--wrap=ja2_save_prefix_step_confirm"
++    "LINKER:--wrap=ja2_save_key_mines_plan" "LINKER:--wrap=ja2_save_key_mines_plan_confirm"
+     "LINKER:--wrap=ja2_save_quest_npc_plan" "LINKER:--wrap=ja2_save_quest_npc_plan_confirm"
+     "LINKER:--wrap=ja2_save_group_maps_plan" "LINKER:--wrap=ja2_save_group_maps_plan_confirm"
+     "LINKER:--wrap=ja2_save_soldier_mail_plan" "LINKER:--wrap=ja2_save_soldier_mail_plan_confirm"
+diff --git a/tests/native-core/native_save_input_tests.cpp b/tests/native-core/native_save_input_tests.cpp
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -401,6 +401,11 @@
+ bool soldierMail, soldierEffects;
+ bool groupMaps, groupEffects;
+ bool questNpc, questEffects;
++bool keyMines, keyEffects;
++enum class KeyCase { KeyFlag, Quotes, QuotesFlag, QuotesThrow, RandomFlag, Smoke, SmokeFlag,
++                     Dealer, DealerFlag, GeneralFlag, MineFlag, MineThrow, Normal };
++KeyCase keyCase;
++unsigned keyStage, randomReads, dealerReads, refreshes, generalReads, resets, panels;
+ enum class QuestCase { Quest, QuestFlag, Lua, LuaFlag, InitFlag, LuaThrow, Opp, OppFlag,
+                        MessageFlag, NpcFlag, NpcThrow, Initialized, Normal };
+ QuestCase questCase;
+@@ -1364,6 +1369,24 @@
+ }
+ 
+ #ifdef P710_RUST_SAVE
++static unsigned keyFault, keyPlans, keyChecks;
++extern "C" decltype(ja2_save_key_mines_plan) __real_ja2_save_key_mines_plan;
++extern "C" decltype(ja2_save_key_mines_plan_confirm) __real_ja2_save_key_mines_plan_confirm;
++extern "C" Ja2KeyMinesPlan __wrap_ja2_save_key_mines_plan() {
++    check(p.active && !p.world && poolSteps && LastLoadAttemptPreservedCurrentState());
++    check(keyPlans == keyChecks);
++    ++keyPlans;
++    auto plan = __real_ja2_save_key_mines_plan();
++    if (keyFault == 2) plan.next[40] ^= 1;
++    if (keyFault == 1 && keyPlans == 1) plan.next[0] ^= 1;
++    return plan;
++}
++extern "C" uint8_t __wrap_ja2_save_key_mines_plan_confirm(Ja2KeyMinesPlan candidate) {
++    check(p.active && !p.world && LastLoadAttemptPreservedCurrentState());
++    check(keyPlans == ++keyChecks);
++    const auto status = __real_ja2_save_key_mines_plan_confirm(candidate);
++    return keyFault == 4 || (keyFault == 3 && keyChecks == 1) ? 2 : status;
++}
+ static unsigned questFault, questPlans, questChecks;
+ extern "C" decltype(ja2_save_quest_npc_plan) __real_ja2_save_quest_npc_plan;
+ extern "C" decltype(ja2_save_quest_npc_plan_confirm) __real_ja2_save_quest_npc_plan_confirm;
+@@ -1846,15 +1869,78 @@
+     if (questCase == QuestCase::NpcThrow) throw AtEventReader;
+     return FALSE;
+ }
++static void keyReader(CHAR8* cursor, unsigned stage) {
++    check(p.active && p.world == 12 && !LastLoadAttemptPreservedCurrentState() &&
++          cursor == gpLoadBufferStart + giLoadBufferSize && !gfBufferLoadFailed &&
++          reports == stage + 18 && keyStage + 1 == stage && questStage == 5);
++    keyStage = stage;
++}
++extern "C" BOOLEAN __real__Z29LoadKeyTableFromSavedGameFilePPcj(CHAR8**, UINT32);
++extern "C" BOOLEAN __wrap__Z29LoadKeyTableFromSavedGameFilePPcj(CHAR8** cursor, UINT32 version) {
++    if (!keyMines) return __real__Z29LoadKeyTableFromSavedGameFilePPcj(cursor, version);
++    keyReader(*cursor, 1);
++    check(version == fixtureVersion());
++    if (keyCase == KeyCase::KeyFlag) gfBufferLoadFailed = TRUE;
++    return FALSE;
++}
++extern "C" BOOLEAN __real__Z35LoadTempNpcQuoteArrayToSaveGameFilePPc(CHAR8**);
++extern "C" BOOLEAN __wrap__Z35LoadTempNpcQuoteArrayToSaveGameFilePPc(CHAR8** cursor) {
++    if (!keyMines) return __real__Z35LoadTempNpcQuoteArrayToSaveGameFilePPc(cursor);
++    keyReader(*cursor, 2);
++    if (keyCase == KeyCase::QuotesThrow) throw AtEventReader;
++    if (keyCase == KeyCase::QuotesFlag) gfBufferLoadFailed = TRUE;
++    return keyCase != KeyCase::Quotes;
++}
++extern "C" BOOLEAN __real__Z32LoadSmokeEffectsFromLoadGameFilePPc(CHAR8**);
++extern "C" BOOLEAN __wrap__Z32LoadSmokeEffectsFromLoadGameFilePPc(CHAR8** cursor) {
++    if (!keyMines) return __real__Z32LoadSmokeEffectsFromLoadGameFilePPc(cursor);
++    keyReader(*cursor, 4);
++    if (keyCase == KeyCase::SmokeFlag) gfBufferLoadFailed = TRUE;
++    return keyCase != KeyCase::Smoke;
++}
++extern "C" void __real__Z36HandlePossibleArmsDealerIntelRefreshh(BOOLEAN);
++extern "C" void __wrap__Z36HandlePossibleArmsDealerIntelRefreshh(BOOLEAN force) {
++    if (!keyMines) return __real__Z36HandlePossibleArmsDealerIntelRefreshh(force);
++    check(force && reports == 23 && dealerReads == 2 && ++refreshes == 1);
++    if (keyCase == KeyCase::DealerFlag) gfBufferLoadFailed = TRUE;
++}
++extern "C" void __real__Z25ResetJA2ClockGlobalTimersv();
++extern "C" void __wrap__Z25ResetJA2ClockGlobalTimersv() {
++    if (!keyMines || reports != 24) return __real__Z25ResetJA2ClockGlobalTimersv();
++    check(generalReads && ++resets == 1);
++}
++extern "C" void __real__Z20ShutdownCurrentPanelv();
++extern "C" void __wrap__Z20ShutdownCurrentPanelv() {
++    if (!keyMines || reports != 24) return __real__Z20ShutdownCurrentPanelv();
++    check(resets == 1 && ++panels == 1);
++}
++extern "C" BOOLEAN __real__Z27LoadMineStatusFromSavedGamePPc(CHAR8**);
++extern "C" BOOLEAN __wrap__Z27LoadMineStatusFromSavedGamePPc(CHAR8** cursor) {
++    if (!keyMines) return __real__Z27LoadMineStatusFromSavedGamePPc(cursor);
++    keyReader(*cursor, 7);
++    if (keyCase == KeyCase::MineThrow) throw AtEventReader;
++    if (keyCase == KeyCase::MineFlag) gfBufferLoadFailed = TRUE;
++    return FALSE;
++}
+ extern "C" void __real__Z32SetRelativeStartAndEndPercentagehttPw(UINT8, UINT16, UINT16, STR16);
+ extern "C" void __wrap__Z32SetRelativeStartAndEndPercentagehttPw(UINT8 id, UINT16 start, UINT16 end, STR16 label) {
+     if (!eventPrefixMatrix) return __real__Z32SetRelativeStartAndEndPercentagehttPw(id, start, end, label);
++    if (keyMines && reports >= 19) {
++        const wchar_t* labels[] = {L"Npc Temp Quote File...", L"PreGenerated Random Files...",
++                                   L"Smoke Effect Structures...", L"Arms Dealers Inventory...",
++                                   L"Misc info...", L"Mine Status...", L"Town Loyalty..."};
++        constexpr unsigned bounds[] = {75,76,76,76,77,77,78,78};
++        check(!id && reports < 26 && keyStage == reports - 18 && !std::wcscmp(label, labels[reports - 19]) &&
++              start == bounds[reports - 19] && end == bounds[reports - 18]);
++        if (++reports == 26) throw AtSoldiers;
++        return;
++    }
+     if (questNpc && reports >= 14) {
+         const wchar_t* labels[] = {L"LUA Modder Data...", L"OppList Info...", L"MapScreen Messages...",
+                                    L"NPC Info...", L"KeyTable..."};
+         check(!id && reports < 19 && questStage == reports - 13 && !std::wcscmp(label, labels[reports - 14]) &&
+               start == reports + 56 && end == start + 1);
+-        if (++reports == 19) throw AtSoldiers;
++        if (++reports == 19 && !keyMines) throw AtSoldiers;
+         return;
+     }
+     if (groupMaps && reports >= 10) {
+@@ -1969,6 +2055,28 @@
+         mark(EventReader);
+         if (eventPrefixMatrix && eventCaseNow != EventCase::Throw) return result;
+         throw AtEventReader;
++    }
++    if (keyMines && reports >= 21) {
++        // Exercise the real random, dealer and general readers on an empty fixture.
++        check(cursor == gpLoadBufferStart + giLoadBufferSize && destination && length > 0);
++        if (reports == 21) {
++            if (!randomReads) keyReader(cursor, 3);
++            check(randomReads < 2 && !std::strcmp(label, randomReads ? "PreRandom Nums" : "PreRandom Index"));
++            if (++randomReads == 2 && keyCase == KeyCase::RandomFlag) gfBufferLoadFailed = TRUE;
++            return randomReads == 1;
++        }
++        if (reports == 23) {
++            if (!dealerReads) keyReader(cursor, 5);
++            check(dealerReads < 2 && !std::strcmp(label, dealerReads ? "ArmsDealerStatus 101" : "ArmsDealer count"));
++            if (++dealerReads == 1 && keyCase == KeyCase::Dealer) return FALSE;
++            std::memset(destination, 0, length);
++            return TRUE;
++        }
++        if (!generalReads) keyReader(cursor, 6);
++        check(reports == 24 && (!std::strcmp(label, "field padding") || !std::strcmp(label, "field by field data")));
++        if (++generalReads == 1 && keyCase == KeyCase::GeneralFlag) gfBufferLoadFailed = TRUE;
++        std::memset(destination, 0, length);
++        return TRUE;
+     }
+     if (questNpc && reports == 16) {
+         // Exercise the real opponent reader, supplying its eight blocks at the input boundary.
+@@ -2652,8 +2760,10 @@
+     soldierEffects = argc == 2 && !std::strcmp(argv[1], "--soldier-mail-effects");
+     groupEffects = argc == 2 && !std::strcmp(argv[1], "--group-maps-effects");
+     questEffects = argc == 2 && !std::strcmp(argv[1], "--quest-npc-effects");
+-#endif
+-    questNpc = questEffects || (argc == 2 && !std::strcmp(argv[1], "--quest-npc"));
++    keyEffects = argc == 2 && !std::strcmp(argv[1], "--key-mines-effects");
++#endif
++    keyMines = keyEffects || (argc == 2 && !std::strcmp(argv[1], "--key-mines"));
++    questNpc = keyMines || questEffects || (argc == 2 && !std::strcmp(argv[1], "--quest-npc"));
+     groupMaps = questNpc || groupEffects || (argc == 2 && !std::strcmp(argv[1], "--group-maps"));
+     soldierMail = groupMaps || soldierEffects || (argc == 2 && !std::strcmp(argv[1], "--soldier-mail"));
+     eventPrefixMatrix = soldierMail || eventPrefixEffects || (argc == 2 && !std::strcmp(argv[1], "--event-prefix"));
+@@ -2761,7 +2871,8 @@
+         ClockCase::ThrowEntry, ClockCase::Normal};
+     constexpr EventCase eventRuns[] = {EventCase::Reject, EventCase::Buffer, EventCase::LaptopBuffer,
+         EventCase::LaptopFalse, EventCase::ProfileReject, EventCase::Throw, EventCase::Normal};
+-    const unsigned runs = questEffects ? 5u : questNpc ? 24u :
++    const unsigned runs = keyEffects ? 5u : keyMines ? 24u :
++                          questEffects ? 5u : questNpc ? 24u :
+                           groupEffects ? 5u : groupMaps ? 20u : soldierEffects ? 5u : soldierMail ? 18u :
+         eventPrefixEffects ? 5u : eventPrefixMatrix ? 7u : clockEffects ? 6u : clockMatrix ? 4u : chain ? (handoffEffects ? 14u : teardownEffects || poolRouteEffects || chainFaults || prefixEffects || gateEffects ? 6u : 2u) : teamEffects ? sizeof teamCases / sizeof *teamCases : sourceEffect ? prefixRuns : semanticEffects ? 4 * prefixRuns :
+         inputMatrix ? 2 * (sizeof cases / sizeof *cases) : inputDispatch ? 24u :
+@@ -2894,7 +3005,9 @@
+             groupStage = 0;
+             if (groupMaps) groupCase = questNpc || groupEffects || iCase % 2 ? GroupCase::Normal : GroupCase(iCase / 2);
+             questStage = opponentBlocks = 0;
+-            if (questNpc) questCase = questEffects || iCase % 2 ? QuestCase::Normal : QuestCase(iCase / 2);
++            if (questNpc) questCase = keyMines || questEffects || iCase % 2 ? QuestCase::Normal : QuestCase(iCase / 2);
++            keyStage = randomReads = dealerReads = refreshes = generalReads = resets = panels = 0;
++            if (keyMines) keyCase = keyEffects || iCase % 2 ? KeyCase::Normal : KeyCase(iCase / 2);
+ #ifdef P710_RUST_SAVE
+             constexpr unsigned damage[] = {2, 1, 4, 3, 0};
+             eventPlans = eventPlanChecks = 0;
+@@ -2904,6 +3017,8 @@
+             groupFault = groupEffects ? damage[iCase] : 0;
+             questPlans = questChecks = 0;
+             questFault = questEffects ? damage[iCase] : 0;
++            keyPlans = keyChecks = 0;
++            keyFault = keyEffects ? damage[iCase] : 0;
+             eventPlanFault = eventPrefixEffects ? damage[iCase] : 0;
+ #endif
+         }
+@@ -3061,8 +3176,11 @@
+             if (soldierMail) check(mailPlans == mailChecks && mailPlans == (mailFault ? 2u : 1u));
+             if (groupMaps) check(groupPlans == groupChecks && groupPlans == (groupFault ? 2u : 1u));
+             if (questNpc) check(questPlans == questChecks && questPlans == (questFault ? 2u : 1u));
++            if (keyMines) check(keyPlans == keyChecks && keyPlans == (keyFault ? 2u : 1u));
+             if (eventPlanFault == 2 || eventPlanFault == 4 || mailFault == 2 || mailFault == 4 ||
+-                groupFault == 2 || groupFault == 4 || questFault == 2 || questFault == 4) {
++                groupFault == 2 || groupFault == 4 || questFault == 2 || questFault == 4 ||
++                keyFault == 2 || keyFault == 4) {
++                if (keyMines) check(!keyStage);
+                 if (questNpc) check(!questStage && !opponentBlocks);
+                 if (groupMaps) check(!groupStage);
+                 check(!outcome && !result && !p.world && !reports && !eventCalls && !laptopCalls && !entryPhase &&
+@@ -3094,6 +3212,31 @@
+             }
+         }
+ #endif
++        if (keyMines) {
++            constexpr unsigned stages[] = {1,2,2,2,3,4,4,5,5,6,7,7,7};
++            const auto stage = stages[unsigned(keyCase)];
++            const bool success = keyCase == KeyCase::Normal;
++            const bool threw = keyCase == KeyCase::QuotesThrow || keyCase == KeyCase::MineThrow;
++            const bool flagged = keyCase == KeyCase::KeyFlag || keyCase == KeyCase::QuotesFlag ||
++                                 keyCase == KeyCase::RandomFlag || keyCase == KeyCase::SmokeFlag ||
++                                 keyCase == KeyCase::DealerFlag || keyCase == KeyCase::GeneralFlag ||
++                                 keyCase == KeyCase::MineFlag;
++            check(!result && p.world == 12 && !LastLoadAttemptPreservedCurrentState() && entryPhase == 2 &&
++                  !p.buffer && p.frees == 1 && !p.backendOwned && !gpLoadBufferStart && !giLoadBufferSize &&
++                  keyStage == stage && reports == (success ? 26 : stage + 18) &&
++                  randomReads == (stage >= 3 ? 2u : 0u) && dealerReads == (stage < 5 ? 0u : keyCase == KeyCase::Dealer ? 1u : 2u) &&
++                  refreshes == unsigned(stage >= 5 && keyCase != KeyCase::Dealer) &&
++                  bool(generalReads) == (stage >= 6) && resets == unsigned(stage == 7) && panels == resets &&
++                  outcome == (success ? unsigned(AtSoldiers) : threw ? unsigned(AtEventReader) : 0u) &&
++                  bool(gfBufferLoadFailed) == flagged);
++            if (!p.ok) {
++                std::fprintf(stderr, "key/mines %u: outcome %u reports %u stage %u reads %u/%u/%u frees %u flag %u\n",
++                             iCase, outcome, reports, keyStage, randomReads, dealerReads, generalReads,
++                             unsigned(p.frees), unsigned(gfBufferLoadFailed));
++                return 1;
++            }
++            continue;
++        }
+         if (questNpc) {
+             constexpr unsigned stages[] = {1,1,2,2,2,2,3,3,4,5,5,5,5};
+             const auto stage = stages[unsigned(questCase)];
+@@ -3331,6 +3474,10 @@
+         std::puts("input: zero rejects before teardown; shifted laptop span falls back with both attachments");
+     else if (laptopCases)
+         std::puts("input: absent laptop and four short blocks rejected before teardown; four exact prefixes accepted");
++    else if (keyEffects)
++        std::puts("PASS: key mines plan retries before teardown and clean followup");
++    else if (keyMines)
++        std::puts("PASS: keys, quotes, random, smoke, dealers, general and mines through loyalty progress");
+     else if (questEffects)
+         std::puts("PASS: quest NPC plan retries before teardown and clean followup");
+     else if (questNpc)

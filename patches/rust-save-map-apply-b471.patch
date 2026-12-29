@@ -1,0 +1,480 @@
+diff --git a/TileEngine/SaveLoadMap.cpp b/TileEngine/SaveLoadMap.cpp
+--- a/TileEngine/SaveLoadMap.cpp
++++ b/TileEngine/SaveLoadMap.cpp
+@@ -1118,8 +1118,72 @@
+ 
+ 
+ // The BloodInfo is saved in the bottom byte and the smell info in the upper byte
++#ifdef P710_RUST_SAVE
++// Scalar events in ja2-core/src/save/map_apply.rs. No world pointers cross the ABI.
++enum MapApplyEvent : UINT8 {
++    ApplyImage, ApplySubImage, ApplyBlood, ApplyGore, ApplyReevaluate, ApplyGraphics,
++    ApplySmell, ApplyFlags, ApplySetFlags, ApplyFind, ApplyExtra, ApplySaved,
++    ApplyHitPoints, ApplyDecal, ApplyDamaged, ApplySwap, ApplyOpen, ApplyRequest,
++    ApplyBaseGrid, ApplyPool, ApplyShow, ApplyHide
++};
++static_assert(MAPELEMENT_PLAYER_MINE_PRESENT == 8);
++static_assert(STRUCTURE_SAVEGAMELEVELFLAG == 128 && STRUCTURE_SAVEGAMELEVELFLAG_BLK == 7);
++
++static void ApplyMineFlag(INT32 grid, UINT32 (*apply)(Ja2ObjectWriteHost))
++{
++    auto event = [&](UINT8 action, UINT32 value, bool) -> UINT32 {
++        switch (action) {
++            case ApplyFlags: return gpWorldLevelData[grid].uiFlags;
++            case ApplySetFlags: gpWorldLevelData[grid].uiFlags = static_cast<UINT16>(value); return 0;
++            default: Assert(false); return 0;
++        }
++    };
++    RunHostedWrite(event, apply);
++}
++
++static void ApplySavedStructure(MODIFY_MAP* record, UINT32 (*apply)(Ja2ObjectWriteHost))
++{
++    STRUCTURE* found = nullptr;
++    auto event = [&](UINT8 action, UINT32 value, bool roof) -> UINT32 {
++        switch (action) {
++            case ApplyFind: return FindStructure(record->usGridNo, STRUCTURE_BASE_TILE) != nullptr;
++            case ApplyExtra: return record->ubExtra;
++            case ApplyImage: return record->usImageType;
++            case ApplySubImage: return record->usSubImageIndex;
++            case ApplySaved:
++                found = FindStructureBySavedInfo(record->usGridNo, static_cast<UINT8>(value),
++                                                static_cast<UINT8>(value >> 8), roof ? 1 : 0);
++                return found != nullptr;
++            case ApplyHitPoints: found->ubHitPoints = static_cast<UINT8>(value); return 0;
++            case ApplyDecal: found->ubDecalFlag |= STRUCTURE_DECALFLAG_BLOOD; return 0;
++            case ApplyDamaged:
++                gpWorldLevelData[found->sGridNo].uiFlags |= MAPELEMENT_STRUCTURE_DAMAGED;
++                return 0;
++            default: Assert(false); return 0;
++        }
++    };
++    RunHostedWrite(event, apply);
++}
++#endif
+ void AddBloodOrSmellFromMapTempFileToMap( MODIFY_MAP *pMap )
+ {
++#ifdef P710_RUST_SAVE
++    auto event = [&](UINT8 action, UINT32 value, bool) -> UINT32 {
++        switch (action) {
++            case ApplyImage: return pMap->usImageType;
++            case ApplySubImage: return pMap->usSubImageIndex;
++            case ApplyBlood: gpWorldLevelData[pMap->usGridNo].ubBloodInfo = static_cast<UINT8>(value); return 0;
++            case ApplyGore: return gGameSettings.fOptions[TOPTION_BLOOD_N_GORE];
++            case ApplyReevaluate:
++                gpWorldLevelData[pMap->usGridNo].uiFlags |= MAPELEMENT_REEVALUATEBLOOD;
++                return 0;
++            case ApplyGraphics: UpdateBloodGraphics(pMap->usGridNo, static_cast<INT8>(value)); return 0;
++            case ApplySmell: gpWorldLevelData[pMap->usGridNo].ubSmellInfo = static_cast<UINT8>(value); return 0;
++            default: Assert(false); return 0;
++        }
++    };
++    RunHostedWrite(event, ja2_save_map_apply_blood);
++#else
+ 	gpWorldLevelData[ pMap->usGridNo ].ubBloodInfo = (UINT8)pMap->usImageType;
+ 
+ 	//if the blood and gore option IS set, add blood
+@@ -1133,17 +1197,26 @@
+ 	}
+ 
+ 	gpWorldLevelData[ pMap->usGridNo ].ubSmellInfo = (UINT8)pMap->usSubImageIndex;
++#endif
+ }
+ 
+ //sevenfm
+ void AddMineFlagFromMapTempFileToMap( MODIFY_MAP *pMap )
+ {
++#ifdef P710_RUST_SAVE
++    ApplyMineFlag(pMap->usGridNo, ja2_save_map_apply_add_mine);
++#else
+ 	gpWorldLevelData[ pMap->usGridNo ].uiFlags |= MAPELEMENT_PLAYER_MINE_PRESENT;
++#endif
+ }
+ 
+ void RemoveMineFlagFromMap( INT32 usGridNo )
+ {
++#ifdef P710_RUST_SAVE
++    ApplyMineFlag(usGridNo, ja2_save_map_apply_remove_mine);
++#else
+ 	gpWorldLevelData[ usGridNo ].uiFlags &= ~(MAPELEMENT_PLAYER_MINE_PRESENT);
++#endif
+ }
+ 
+ 
+@@ -1337,6 +1410,9 @@
+ 
+ void DamageStructsFromMapTempFile( MODIFY_MAP * pMap )
+ {
++#ifdef P710_RUST_SAVE
++    ApplySavedStructure(pMap, ja2_save_map_apply_damage);
++#else
+ 	//Find the base structure
+ 	STRUCTURE* pCurrent = FindStructure( pMap->usGridNo, STRUCTURE_BASE_TILE );
+ 
+@@ -1357,10 +1433,14 @@
+ 
+ 		gpWorldLevelData[ pCurrent->sGridNo ].uiFlags |= MAPELEMENT_STRUCTURE_DAMAGED;
+ 	}
++#endif
+ }
+ 
+ void AddDecalToStructsFromMapTempFile( MODIFY_MAP * pMap )
+ {	
++#ifdef P710_RUST_SAVE
++    ApplySavedStructure(pMap, ja2_save_map_apply_decal);
++#else
+ 	//Find the base structure
+ 	STRUCTURE* pCurrent = FindStructure( pMap->usGridNo, STRUCTURE_BASE_TILE );
+ 
+@@ -1380,6 +1460,7 @@
+ 
+ 		gpWorldLevelData[pCurrent->sGridNo].uiFlags |= MAPELEMENT_STRUCTURE_DAMAGED;
+ 	}
++#endif
+ }
+ 
+ 
+@@ -1643,6 +1724,19 @@
+ 
+ BOOLEAN ModifyWindowStatus( INT32 uiMapIndex )
+ {
++#ifdef P710_RUST_SAVE
++    STRUCTURE* window = nullptr;
++    auto event = [&](UINT8 action, UINT32, bool) -> UINT32 {
++        switch (action) {
++            case ApplyFind:
++                window = FindStructure(uiMapIndex, STRUCTURE_WALLNWINDOW);
++                return window != nullptr;
++            case ApplySwap: SwapStructureForPartner(uiMapIndex, window); return 0;
++            default: Assert(false); return 0;
++        }
++    };
++    return RunHostedWrite(event, ja2_save_map_apply_window);
++#else
+ 	STRUCTURE *		pStructure;
+ 
+ 	pStructure = FindStructure( uiMapIndex, STRUCTURE_WALLNWINDOW );
+@@ -1653,10 +1747,40 @@
+ 	}
+ 	// else forget it, window could be destroyed
+ 	return( FALSE );
++#endif
+ }
+ 
+ void SetOpenableStructStatusFromMapTempFile( INT32 uiMapIndex, BOOLEAN fOpened )
+ {
++#ifdef P710_RUST_SAVE
++    STRUCTURE* node = nullptr;
++    ITEM_POOL* pool = nullptr;
++    INT32 grid = uiMapIndex;
++    auto event = [&](UINT8 action, UINT32, bool) -> UINT32 {
++        switch (action) {
++            case ApplyFind:
++                node = FindStructure(uiMapIndex, STRUCTURE_OPENABLE);
++                return node != nullptr;
++            case ApplyOpen: return (node->fFlags & STRUCTURE_OPEN) != 0;
++            case ApplyRequest: return fOpened;
++            case ApplyBaseGrid:
++                if (auto* base = FindBaseStructure(node)) grid = base->sGridNo;
++                return 0;
++            case ApplySwap: {
++                // The swap may destroy both nodes. Only the copied grid survives.
++                auto* old = node;
++                node = nullptr;
++                SwapStructureForPartnerWithoutTriggeringSwitches(uiMapIndex, old);
++                return 0;
++            }
++            case ApplyPool: return GetItemPoolFromGround(grid, &pool);
++            case ApplyShow: return SetItemPoolVisibilityOn(pool, ANY_VISIBILITY_VALUE, FALSE);
++            case ApplyHide: SetItemPoolVisibilityHidden(pool); return 0;
++            default: Assert(false); return 0;
++        }
++    };
++    RunHostedWrite(event, ja2_save_map_apply_openable);
++#else
+ 	STRUCTURE * pStructure;
+ 	STRUCTURE * pBase;
+ 	BOOLEAN			fStatusOnTheMap;
+@@ -1709,6 +1833,7 @@
+ 		}
+ 
+ 	}
++#endif
+ }
+ 
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1446,6 +1446,34 @@
+   add_test(NAME save.mapfiles_dispatch COMMAND p710_native_map_file_save_tests --mapfiles-dispatch)
+ endif()
+ 
++add_executable(p710_native_map_apply_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_map_apply_tests.cpp")
++target_link_libraries(p710_native_map_apply_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++foreach(symbol IN ITEMS
++    _Z19UpdateBloodGraphicsia
++    _Z13FindStructureij
++    _Z24FindStructureBySavedInfoihha
++    _Z17FindBaseStructureP13TAG_STRUCTURE
++    _Z23SwapStructureForPartneriP13TAG_STRUCTURE
++    _Z48SwapStructureForPartnerWithoutTriggeringSwitchesiP13TAG_STRUCTURE
++    _Z21GetItemPoolFromGroundiPP13TAG_ITEM_POOL
++    _Z23SetItemPoolVisibilityOnP13TAG_ITEM_POOLah
++    _Z27SetItemPoolVisibilityHiddenP13TAG_ITEM_POOL
++    _Z18GetMapTempFileNamejPcssa
++    _Z10FileExistsPKc
++    _Z8FileOpenPcjhS_
++    _Z11FileGetSizej
++    _Z8FileReadjPvjPj
++    _Z9FileClosej
++    _Z10FileDeletePKc
++    _Z8FileSeekjjh
++    _Z9FileWritejPKvjPj
++    _Z13SetSectorFlagsshj
++    _Z15ReSetSectorFlagsshj)
++  target_link_options(p710_native_map_apply_tests PRIVATE "LINKER:--wrap=${symbol}")
++endforeach()
++add_test(NAME save.map_apply_matrix COMMAND p710_native_map_apply_tests)
+ add_executable(p710_native_map_cache_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_map_cache_tests.cpp")
+ target_link_libraries(p710_native_map_cache_tests PRIVATE
+diff --git a/tests/native-core/native_map_apply_tests.cpp b/tests/native-core/native_map_apply_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_map_apply_tests.cpp
+@@ -0,0 +1,232 @@
++#include "GameSettings.h"
++#include "Items.h"
++#include "strategicmap.h"
++#include "Tactical Save.h"
++#include "Campaign Types.h"
++#include "SaveLoadMap.h"
++#include "FileMan.h"
++#include "worlddef.h"
++#include "structure.h"
++#include "Handle Items.h"
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <string>
++#include <vector>
++
++void AddBloodOrSmellFromMapTempFileToMap(MODIFY_MAP*);
++void AddMineFlagFromMapTempFileToMap(MODIFY_MAP*);
++void RemoveMineFlagFromMap(INT32);
++void DamageStructsFromMapTempFile(MODIFY_MAP*);
++void AddDecalToStructsFromMapTempFile(MODIFY_MAP*);
++BOOLEAN ModifyWindowStatus(INT32);
++extern BOOLEAN g_useSaveCache;
++
++namespace {
++constexpr INT32 grid=65537, other=0, baseGrid=65536;
++constexpr UINT32 keep=0x8001, mine=MAPELEMENT_PLAYER_MINE_PRESENT;
++constexpr UINT32 damaged=MAPELEMENT_STRUCTURE_DAMAGED, reevaluate=MAPELEMENT_REEVALUATEBLOOD;
++constexpr UINT32 type=SF_MAP_MODIFICATIONS_TEMP_FILE_EXISTS;
++STRUCTURE node{}, found{}, base{}, partner{};
++ITEM_POOL pool{};
++MODIFY_MAP rec{grid,0xabfe,0xfe45,SLM_DAMAGED_STRUCT,0xfd,0x7654};
++static_assert(sizeof(rec)==12);
++std::string logbook, written;
++std::vector<MODIFY_MAP> records;
++bool present, saved, hasBase, swapOK, hasPool;
++BOOLEAN requested;
++unsigned cases, throws;
++char fault;
++struct Fault { char event; };
++void check(bool ok,int line) {
++    if (!ok) {
++        std::fprintf(stderr,"map apply case %u line %d: %s\n",cases,line,logbook.c_str());
++        std::abort();
++    }
++}
++#define REQUIRE(x) check((x),__LINE__)
++void hit(char c) {
++    logbook+=c;
++    if (fault==c) {fault=0;throw Fault{c};}
++}
++auto& at(INT32 i) {return gpWorldLevelData[i];}
++void reset() {
++    ++cases;
++    REQUIRE(!g_useSaveCache);
++    present=saved=hasBase=swapOK=hasPool=true;
++    requested=255;
++    fault=0;
++    logbook.clear();written.clear();
++    at(grid).uiFlags=at(other).uiFlags=at(baseGrid).uiFlags=keep;
++    at(grid).ubBloodInfo=11;at(grid).ubSmellInfo=22;
++    node.sGridNo=grid;node.fFlags=0;node.ubHitPoints=31;
++    found.sGridNo=other;found.ubHitPoints=72;found.ubDecalFlag=0xa1;
++    base.sGridNo=baseGrid;
++    pool.bVisible=42;
++    gGameSettings.fOptions[TOPTION_BLOOD_N_GORE]=TRUE;
++}
++void openable() {SetOpenableStructStatusFromMapTempFile(grid,requested);}
++void blood() {AddBloodOrSmellFromMapTempFileToMap(&rec);}
++void damage() {DamageStructsFromMapTempFile(&rec);}
++void decal() {AddDecalToStructsFromMapTempFile(&rec);}
++void window() {REQUIRE(ModifyWindowStatus(grid)==present);}
++void interrupt(void (*run)(),const std::string& path,BOOLEAN target=255) {
++    for (size_t i=0;i<path.size();++i) {
++        reset();requested=target;
++        if (!target) node.fFlags=STRUCTURE_OPEN;
++        fault=path[i];
++        try {run();REQUIRE(false);}
++        catch (const Fault& e) {
++            ++throws;
++            REQUIRE(e.event==path[i] && !fault && logbook==path.substr(0,i+1));
++            REQUIRE(at(grid).ubSmellInfo==22 && found.ubHitPoints==72 && found.ubDecalFlag==0xa1);
++            REQUIRE(at(other).uiFlags==keep && pool.bVisible==42);
++            if (run==blood) REQUIRE(at(grid).ubBloodInfo==254 && at(grid).uiFlags==(keep|reevaluate));
++        }
++        reset();requested=target;
++        if (!target) node.fFlags=STRUCTURE_OPEN;
++        run();REQUIRE(logbook==path);
++        if (run==blood) REQUIRE(at(grid).ubSmellInfo==69);
++        if (run==damage) REQUIRE(found.ubHitPoints==69);
++        if (run==decal) REQUIRE(found.ubDecalFlag==0xa9);
++        if (run==openable) REQUIRE(pool.bVisible==(target?1:-1));
++    }
++}
++}
++
++extern "C" {
++void __wrap__Z19UpdateBloodGraphicsia(INT32 i,INT8 level) {
++    REQUIRE(i==grid && (level==0 || level==1));
++    REQUIRE(at(i).uiFlags==(keep|reevaluate) && at(i).ubBloodInfo==254 && at(i).ubSmellInfo==22);
++    hit(level?'1':'0');
++    at(i).uiFlags&=~reevaluate;
++}
++STRUCTURE* __wrap__Z13FindStructureij(INT32 i,UINT32 flags) {
++    REQUIRE(i==grid);
++    REQUIRE(flags==STRUCTURE_BASE_TILE || flags==STRUCTURE_OPENABLE || flags==STRUCTURE_WALLNWINDOW);
++    hit(flags==STRUCTURE_BASE_TILE?'B':flags==STRUCTURE_OPENABLE?'O':'W');
++    return present?&node:nullptr;
++}
++STRUCTURE* __wrap__Z24FindStructureBySavedInfoihha(INT32 i,UINT8 t,UINT8 wall,INT8 level) {
++    REQUIRE(i==grid && t==254 && wall==rec.ubExtra%8 && level==int(rec.ubExtra>=128));
++    hit('S');return saved?&found:nullptr;
++}
++STRUCTURE* __wrap__Z17FindBaseStructureP13TAG_STRUCTURE(STRUCTURE* p) {
++    REQUIRE(p==&node);hit('A');return hasBase?&base:nullptr;
++}
++STRUCTURE* __wrap__Z23SwapStructureForPartneriP13TAG_STRUCTURE(INT32 i,STRUCTURE* p) {
++    REQUIRE(i==grid && p==&node);hit('X');
++    if (swapOK) node.ubHitPoints=0;
++    return swapOK?&partner:nullptr;
++}
++STRUCTURE* __wrap__Z48SwapStructureForPartnerWithoutTriggeringSwitchesiP13TAG_STRUCTURE(INT32 i,STRUCTURE* p) {
++    REQUIRE(i==grid && p==&node);hit('T');
++    if (swapOK) node.fFlags^=STRUCTURE_OPEN;
++    node.sGridNo=base.sGridNo=-1; // invalidate both grid sources before lookup
++    return swapOK?&partner:nullptr;
++}
++BOOLEAN __wrap__Z21GetItemPoolFromGroundiPP13TAG_ITEM_POOL(INT32 i,ITEM_POOL** out) {
++    REQUIRE(i==(hasBase?baseGrid:grid) && out);
++    hit('P');*out=hasPool?&pool:nullptr;return hasPool?2:0;
++}
++BOOLEAN __wrap__Z23SetItemPoolVisibilityOnP13TAG_ITEM_POOLah(ITEM_POOL* p,INT8 limit,BOOLEAN locator) {
++    REQUIRE(p==&pool && limit==ANY_VISIBILITY_VALUE && !locator);
++    hit('V');p->bVisible=1;return FALSE;
++}
++void __wrap__Z27SetItemPoolVisibilityHiddenP13TAG_ITEM_POOL(ITEM_POOL* p) {
++    REQUIRE(p==&pool);hit('H');p->bVisible=-1;
++}
++void __wrap__Z18GetMapTempFileNamejPcssa(UINT32 t,STR path,INT16 x,INT16 y,INT8 z) {
++    REQUIRE(t==type && x==9 && y==1 && !z);hit('N');std::strcpy(path,"A9");
++}
++BOOLEAN __wrap__Z10FileExistsPKc(const char* path) {REQUIRE(!std::strcmp(path,"A9"));hit('E');return TRUE;}
++HWFILE __wrap__Z8FileOpenPcjhS_(STR path,UINT32 access,BOOLEAN del,STR profile) {
++    REQUIRE(!std::strcmp(path,"A9") && !del && !profile);
++    if (access==(FILE_ACCESS_READ|FILE_OPEN_EXISTING)) {hit('R');return 10;}
++    REQUIRE(g_useSaveCache && access==(FILE_ACCESS_WRITE|FILE_CREATE_ALWAYS));hit('C');return 11;
++}
++UINT32 __wrap__Z11FileGetSizej(HWFILE h) {REQUIRE(h==10);return records.size()*sizeof(rec);}
++BOOLEAN __wrap__Z8FileReadjPvjPj(HWFILE h,PTR data,UINT32 n,UINT32* out) {
++    REQUIRE(h==10 && n==records.size()*sizeof(rec));hit('r');
++    std::memcpy(data,records.data(),n);*out=n;return TRUE;
++}
++void __wrap__Z9FileClosej(HWFILE h) {REQUIRE(h==10 || h==11);hit(h==10?'c':'Z');}
++BOOLEAN __wrap__Z10FileDeletePKc(const char* path) {
++    REQUIRE(!std::strcmp(path,"A9") && !g_useSaveCache);hit('D');return TRUE;
++}
++BOOLEAN __wrap__Z8FileSeekjjh(HWFILE h,UINT32 n,UINT8 origin) {
++    REQUIRE(h==11 && !n && origin==FILE_SEEK_FROM_END);hit('s');return TRUE;
++}
++BOOLEAN __wrap__Z9FileWritejPKvjPj(HWFILE h,const void* data,UINT32 n,UINT32* out) {
++    REQUIRE(h==11 && n==sizeof(rec));hit('w');
++    written.append(static_cast<const char*>(data),n);*out=n;return TRUE;
++}
++BOOLEAN __wrap__Z13SetSectorFlagsshj(INT16 x,INT16 y,UINT8 z,UINT32 t) {
++    REQUIRE(x==9 && y==1 && !z && t==type);hit('F');return TRUE;
++}
++BOOLEAN __wrap__Z15ReSetSectorFlagsshj(INT16 x,INT16 y,UINT8 z,UINT32 t) {
++    REQUIRE(x==9 && y==1 && !z && t==type);hit('f');return TRUE;
++}
++}
++
++int main() {
++    std::vector<MAP_ELEMENT> world(grid+1);
++    gpWorldLevelData=world.data();
++    gWorldSectorX=9;gWorldSectorY=1;gbWorldSectorZ=0;
++    for (int gore:{0,1,255}) {
++        reset();gGameSettings.fOptions[TOPTION_BLOOD_N_GORE]=gore;
++        blood();
++        REQUIRE(logbook==(gore?"01":"") && at(grid).uiFlags==keep);
++        REQUIRE(at(grid).ubBloodInfo==254 && at(grid).ubSmellInfo==69);
++    }
++    reset();
++    for (auto i:{grid,other}) {
++        MODIFY_MAP m=rec;m.usGridNo=i;
++        for(int k=0;k<2;++k) {AddMineFlagFromMapTempFileToMap(&m);REQUIRE(at(i).uiFlags==(keep|mine));}
++        for(int k=0;k<2;++k) {RemoveMineFlagFromMap(i);REQUIRE(at(i).uiFlags==keep);}
++    }
++    for(auto apply:{damage,decal}) for(int extra=0;extra<256;++extra) {
++        reset();rec.ubExtra=extra;apply();
++        REQUIRE(logbook=="BS" && node.ubHitPoints==31 && at(grid).uiFlags==keep);
++        REQUIRE(at(other).uiFlags==(keep|damaged) && found.ubHitPoints==(apply==damage?69:72));
++        REQUIRE(found.ubDecalFlag==(apply==decal?0xa9:0xa1));
++    }
++    for(auto apply:{damage,decal}) for(bool root:{false,true}) {
++        reset();present=root;saved=false;apply();
++        REQUIRE(logbook==(root?"BS":"B") && at(other).uiFlags==keep && at(grid).uiFlags==keep);
++        REQUIRE(found.ubHitPoints==72 && found.ubDecalFlag==0xa1);
++    }
++    reset();present=false;openable();REQUIRE(logbook=="O");
++    for (int raw=0;raw<256;++raw) for (int state:{0,1}) for(int mask=0;mask<8;++mask) {
++        reset();requested=raw;hasBase=mask&1;swapOK=mask&2;hasPool=mask&4;
++        if(state) node.fFlags=STRUCTURE_OPEN;
++        openable();
++        const bool changed=state!=raw;
++        REQUIRE(logbook==(!changed?"O":!hasPool?"OATP":raw?"OATPV":"OATPH"));
++        REQUIRE(pool.bVisible==(!changed||!hasPool?42:raw?1:-1));
++        REQUIRE(bool(node.fFlags&STRUCTURE_OPEN)==(bool(state)^(changed&&swapOK)));
++    }
++    for (bool exists:{false,true}) for (bool success:{false,true}) {
++        reset();present=exists;swapOK=success;window();
++        REQUIRE(logbook==(exists?"WX":"W") && node.ubHitPoints==(exists&&success?0:31));
++        reset();present=exists;swapOK=success;
++        records={rec};records[0].ubType=SLM_WINDOW_HIT;
++        REQUIRE(LoadAllMapChangesFromMapTempFileAndApplyThem() && !g_useSaveCache);
++        REQUIRE(logbook==(exists?"NERrcDWXNCswFZ":"NERrcDWf"));
++        REQUIRE(written==(exists?std::string(reinterpret_cast<const char*>(records.data()),sizeof(rec)):""));
++    }
++    reset();
++    records.clear();
++    for (auto kind:{SLM_REMOVE_MINE_PRESENT,SLM_BLOOD_SMELL,SLM_DAMAGED_STRUCT,SLM_MINE_PRESENT,SLM_DECAL,SLM_OPENABLE_STRUCT}) {
++        records.push_back(rec);records.back().ubType=kind;
++    }
++    records[3].usGridNo=other;at(grid).uiFlags|=mine;node.fFlags=STRUCTURE_OPEN;
++    REQUIRE(LoadAllMapChangesFromMapTempFileAndApplyThem() && !g_useSaveCache);
++    REQUIRE(logbook=="NERrcD01BSBSOATPVf" && written.empty() && pool.bVisible==1);
++    REQUIRE(at(grid).uiFlags==keep && at(other).uiFlags==(keep|mine|damaged));
++    REQUIRE(found.ubHitPoints==69 && found.ubDecalFlag==0xa9 && at(grid).ubSmellInfo==69);
++    interrupt(blood,"01");interrupt(damage,"BS");interrupt(decal,"BS");
++    interrupt(window,"WX");interrupt(openable,"OATPV");interrupt(openable,"OATPH",0);
++    gpWorldLevelData=nullptr;
++    std::printf("PASS: map apply sequences: %u, throws: %u\n",cases,throws);
++}

@@ -1,0 +1,250 @@
+diff --git a/Utils/message.cpp b/Utils/message.cpp
+--- a/Utils/message.cpp
++++ b/Utils/message.cpp
+@@ -33,6 +33,7 @@
+ #include <cstddef>
+ #ifdef P710_RUST_SAVE
+ #include "ja2_save.h"
++#include "ObjectWriteHost.h"
+ #include <exception>
+ #include <stdexcept>
+ #include <cstdint>
+@@ -1550,6 +1551,46 @@
+ 
+ BOOLEAN SaveMapScreenMessagesToSaveGameFile( HWFILE hFile )
+ {
++#if defined(P710_RUST_SAVE) && !defined(_WIN32)
++    UINT32 written = 0, size = 0;
++    std::vector<UINT8> text;
++    auto action = [&](uint8_t op, uint32_t index, bool) -> uint32_t {
++        switch (op) {
++        case 0: {
++            UINT8* const headers[] = {&gubEndOfMapScreenMessageList, &gubStartOfMapScreenMessageList,
++                                      &gubCurrentMapMessageString};
++            if (index >= 3) return UINT32_MAX;
++            FileWrite(hFile, headers[index], 1, &written);
++            break;
++        }
++        case 1: {
++            if (index >= 256) return UINT32_MAX;
++            const auto* row = gMapScreenMessageList[index];
++            text.clear();
++            if (row && !sgp::NativeWideToUtf16LE(row->pString16, 512, text)) return UINT32_MAX;
++            size = static_cast<UINT32>(text.size());
++            return size;
++        }
++        case 2:
++            FileWrite(hFile, &size, sizeof size, &written);
++            break;
++        case 3:
++            FileWrite(hFile, text.data(), size, &written);
++            break;
++        case 4: {
++            if (index >= 256) return UINT32_MAX;
++            const auto& row = *gMapScreenMessageList[index];
++            const auto wire = ja2_save_message_encode({row.uiFont, row.uiTimeOfLastUpdate, row.uiFlags,
++                                                       row.usColor, row.fBeginningOfNewString, 0});
++            FileWrite(hFile, wire.bytes, sizeof wire.bytes, &written);
++            break;
++        }
++        default: return UINT32_MAX;
++        }
++        return written;
++    };
++    return RunHostedWrite(action, ja2_save_message_write);
++#else
+ 	UINT32	uiNumBytesWritten;
+ 	UINT32	uiCount;
+ 	UINT32	uiSizeOfString;
+@@ -1645,6 +1686,7 @@
+ 	}
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1040,6 +1040,18 @@
+   add_test(NAME save.general_span_dispatch COMMAND p710_native_general_save_tests --general-span-dispatch)
+   add_test(NAME save.general_dispatch COMMAND p710_native_general_save_tests --general-dispatch)
+ endif()
++
++add_executable(p710_native_message_write_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_message_write_tests.cpp")
++target_link_libraries(p710_native_message_write_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++target_link_options(p710_native_message_write_tests PRIVATE "LINKER:--wrap=_Z9FileWritejPKvjPj" "LINKER:--wrap=_Z9FileClosej")
++if(P710_RUST_SAVE)
++  target_link_options(p710_native_message_write_tests PRIVATE
++    "LINKER:--wrap=ja2_save_message_encode")
++  target_compile_definitions(p710_native_message_write_tests PRIVATE P710_RUST_SAVE)
++endif()
++add_test(NAME save.message_write_matrix COMMAND p710_native_message_write_tests)
+ 
+ add_executable(p710_native_opponent_write_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_opponent_write_tests.cpp")
+diff --git a/tests/native-core/native_message_write_tests.cpp b/tests/native-core/native_message_write_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_message_write_tests.cpp
+@@ -0,0 +1,157 @@
++#include "message.h"
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <string>
++#include <vector>
++#ifdef P710_RUST_SAVE
++#include "ja2_save.h"
++#endif
++extern void AddStringToMapScreenMessageList(STR16, UINT16, UINT32, BOOLEAN, UINT8);
++extern UINT8 gubEndOfMapScreenMessageList, gubStartOfMapScreenMessageList;
++namespace {
++struct Failure { unsigned id; };
++struct Write {
++    unsigned slot, kind;
++    std::vector<UINT8> data;
++};
++std::vector<Write> expected;
++unsigned cases, step, stop, status, mode;
++bool raises, encoded, live;
++void check(bool ok) {
++    if (!ok) {
++        std::fprintf(stderr, "message case %u step %u\n", cases, step);
++        std::abort();
++    }
++}
++void put(unsigned slot, const std::wstring& text, unsigned tag) {
++    gubEndOfMapScreenMessageList = UINT8(slot);
++    AddStringToMapScreenMessageList(const_cast<STR16>(text.c_str()), UINT16(0xab00+tag),
++                                    0x12340000+tag, UINT8(tag), UINT8(tag+1));
++}
++void append(unsigned slot, unsigned kind, const void* p, unsigned n) {
++    const auto* bytes = static_cast<const UINT8*>(p);
++    expected.push_back({slot, kind, {bytes, bytes+n}});
++}
++void prepare(bool full, bool empty, const wchar_t* invalid = nullptr) {
++    FreeGlobalMessageList();
++    expected.clear();
++    live = !full && !empty && !invalid;
++    const UINT8 heads[] = {255, 0, 254};
++    for (unsigned i = 0; i < 3; ++i) append(i, 0, heads+i, 1);
++    for (unsigned i = 0; i < 256; ++i) {
++        if (invalid && i == 255) {
++            put(i, invalid, i);
++            break;
++        }
++        if (empty || (!full && i > 1 && i != 255)) {
++            const UINT32 zero = 0;
++            append(i, 1, &zero, 4);
++            continue;
++        }
++        std::wstring text;
++        std::u16string wire;
++        if (i == 255) {
++            text = std::wstring(509, L'X') + L"\U0001F642";
++            wire = std::u16string(509, u'X') + u"\U0001F642";
++        } else if (i) {
++            text = L"A\u03a9\U0001F642";
++            wire = u"A\u03a9\U0001F642";
++        }
++        if (!(live && i == 1)) put(i, text, i);
++        const UINT32 length = UINT32((wire.size()+1)*2);
++        append(i, 1, &length, 4);
++        append(i, 2, wire.c_str(), length);
++        const unsigned tag = live && i == 0 ? 77 : i;
++        UINT8 bytes[28]{};
++        const UINT32 font = 0x12340000+tag, flags = UINT8(tag+1);
++        const UINT16 color = UINT16(0xab00+tag);
++        std::memcpy(bytes, &font, 4);
++        std::memcpy(bytes+8, &flags, 4);
++        std::memcpy(bytes+24, &color, 2);
++        bytes[26] = UINT8(tag);
++        append(i, 3, bytes, 28);
++    }
++}
++void run(unsigned target = 0, unsigned rc = 1, unsigned length = 0, bool throwing = false, bool invalid = false) {
++    ++cases;
++    step = 0;
++    stop = target;
++    status = rc;
++    mode = length;
++    raises = throwing;
++    encoded = false;
++    gubEndOfMapScreenMessageList = 255;
++    gubStartOfMapScreenMessageList = 254;
++    gubCurrentMapMessageString = 1;
++    try {
++        const auto ok = SaveMapScreenMessagesToSaveGameFile(29);
++        check(!throwing && ok == !(length || invalid));
++    } catch (Failure e) {
++        check(throwing && e.id == cases);
++    }
++    check(!encoded && step == (length || throwing ? target : expected.size()));
++}
++}
++#ifdef P710_RUST_SAVE
++extern "C" Ja2MessageWire __real_ja2_save_message_encode(Ja2Message);
++extern "C" Ja2MessageWire __wrap_ja2_save_message_encode(Ja2Message row) {
++    check(!encoded && step < expected.size() && expected[step].kind == 3 && !row.reserved);
++    encoded = true;
++    const auto wire = __real_ja2_save_message_encode(row);
++    check(!std::memcmp(wire.bytes, expected[step].data.data(), 28));
++    return wire;
++}
++#endif
++extern "C" void __wrap__Z9FileClosej(HWFILE) { check(false); }
++extern "C" BOOLEAN __wrap__Z9FileWritejPKvjPj(HWFILE f, const void* p, UINT32 n, UINT32* out) {
++    check(f == 29 && p && out && step < expected.size());
++    const auto& w = expected[step++];
++    check(n == w.data.size() && !std::memcmp(p, w.data.data(), n));
++#ifdef P710_RUST_SAVE
++    check(encoded == (w.kind == 3));
++    encoded = false;
++#endif
++    const unsigned sizes[] = {n, 0, n-1, n+1, UINT32_MAX};
++    *out = sizes[step == stop ? mode : 0];
++    const BOOLEAN rc = step == stop ? status : 1;
++    if (step == 1) gubStartOfMapScreenMessageList = 0;
++    if (step == 2) gubCurrentMapMessageString = 254;
++    if (live && step == 4) put(0, L"after size", 66);
++    if (live && step == 5) {
++        put(0, L"after text", 77);
++        put(1, L"A\u03a9\U0001F642", 1);
++    }
++    if (raises && step == stop) throw Failure{cases};
++    return rc;
++}
++int main() {
++    for (unsigned target : {1u,2u,3u,4u,5u,6u,7u,8u,9u,10u,263u,264u,265u})
++        for (unsigned rc : {0u,1u,2u,255u})
++            for (unsigned length = 0; length < 5; ++length)
++                for (bool throwing : {false,true}) {
++                    prepare(false, false);
++                    run(target, rc, length, throwing);
++                    prepare(false, false);
++                    run();
++                }
++    prepare(false, true);
++    run();
++    for (const auto& text : {std::wstring(512,L'Z'), std::wstring(510,L'Z')+L"\U0001F642",
++                             std::wstring(1,wchar_t(0xd800)), std::wstring(1,wchar_t(0x110000))}) {
++        prepare(false, false, text.c_str());
++        run(0, 1, 0, false, true);
++        prepare(false, false);
++        run();
++    }
++    prepare(true, false);
++    run();
++    check(expected.size() == 771 && cases == 1050);
++    for (unsigned i = 1; i <= 771; ++i) {
++        run(i, 1, 2);
++        run();
++    }
++    FreeGlobalMessageList();
++    check(cases == 2592);
++    std::puts("PASS: 2592 message cases per build, 256 slots, live headers and late metadata");
++}

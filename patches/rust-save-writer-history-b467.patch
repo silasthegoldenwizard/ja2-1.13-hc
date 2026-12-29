@@ -1,0 +1,248 @@
+diff --git a/Laptop/PMC.cpp b/Laptop/PMC.cpp
+--- a/Laptop/PMC.cpp
++++ b/Laptop/PMC.cpp
+@@ -786,8 +786,29 @@
+ 
+ // it could happen that we load events incorrectly. To detect that early, we write an extra eyecacher befoer and after the list of events. Should we fail to read it correctly, we will knowm where to look. 
+ UINT32 gPMCSaveCheck = 0xF123456F;
++#ifdef P710_RUST_SAVE
++#include "ObjectWriteHost.h"
++#endif
+ BOOLEAN SavePMC( HWFILE hwFile )
+ {
++#ifdef P710_RUST_SAVE
++    UINT32 written = 0, size = 0;
++    auto write = [&](const auto& data) { return FileWrite(hwFile, &data, sizeof(data), &written); };
++    auto action = [&](uint8_t op, uint32_t index, bool) -> uint32_t {
++        switch (op) {
++        case 0: return write(gPMCData);
++        case 2:
++            size = static_cast<UINT32>(gPMCHiringEvents.size());
++            return size;
++        case 3: return write(size);
++        case 4:
++        case 6: return write(gPMCSaveCheck);
++        case 5: return write(gPMCHiringEvents[index]);
++        default: return 0;
++        }
++    };
++    return RunHostedWrite(action, ja2_save_pmc_write);
++#else
+ 	UINT32 uiNumBytesWritten = 0;
+ 
+ 	if ( !FileWrite( hwFile, &gPMCData, sizeof(PMCGlobalData), &uiNumBytesWritten ) )
+@@ -811,6 +832,7 @@
+ 		return(FALSE);
+ 
+ 	return(TRUE);
++#endif
+ }
+ 
+ BOOLEAN LoadPMC(CHAR8** ppBuffer)
+diff --git a/Tactical/DynamicDialogue.cpp b/Tactical/DynamicDialogue.cpp
+--- a/Tactical/DynamicDialogue.cpp
++++ b/Tactical/DynamicDialogue.cpp
+@@ -254,8 +254,30 @@
+ 
+ // it could happen that we load events incorrectly. To detect that early, we write an extra eyecacher befoer and after the list of events. Should we fail to read it correctly, we will knowm where to look. 
+ UINT32 gDynDiaSaveCheck = 0xF123456F;
++#ifdef P710_RUST_SAVE
++#include "ObjectWriteHost.h"
++#endif
+ BOOLEAN SaveDynamicDialogue( HWFILE hwFile )
+ {
++#ifdef P710_RUST_SAVE
++    UINT32 written = 0, size = 0;
++    auto write = [&](const auto& data) { return FileWrite(hwFile, &data, sizeof(data), &written); };
++    auto action = [&](uint8_t op, uint32_t index, bool) -> uint32_t {
++        switch (op) {
++        case 0: return write(gCurrentDynamicDialogueEventData);
++        case 1: return write(gDynamicDialogueEventCounter);
++        case 2:
++            size = static_cast<UINT32>(gDynamicOpinionSpeechEventArchiveVector.size());
++            return size;
++        case 3: return write(size);
++        case 4:
++        case 6: return write(gDynDiaSaveCheck);
++        case 5: return write(gDynamicOpinionSpeechEventArchiveVector[index]);
++        default: return 0;
++        }
++    };
++    return RunHostedWrite(action, ja2_save_dynamic_dialogue_write);
++#else
+ 	UINT32 uiNumBytesWritten = 0;
+ 
+ 	if ( !FileWrite( hwFile, &gCurrentDynamicDialogueEventData, sizeof(DynamicOpinionSpeechEvent_EventData), &uiNumBytesWritten ) )
+@@ -282,6 +304,7 @@
+ 		return(FALSE);
+ 
+ 	return(TRUE);
++#endif
+ }
+ 
+ // Archived events later index opinion, text and profile tables. NO_PROFILE is in range.
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -382,6 +382,7 @@
+   foreach(source IN ITEMS "${P710_ENGINE_ROOT}/Laptop/history.cpp" "${P710_ENGINE_ROOT}/Laptop/finances.cpp"
+       "${P710_ENGINE_ROOT}/Laptop/files.cpp" "${P710_ENGINE_ROOT}/Laptop/BobbyRMailOrder.cpp"
+       "${P710_ENGINE_ROOT}/Laptop/mercs.cpp" "${P710_ENGINE_ROOT}/Laptop/email.cpp"
++      "${P710_ENGINE_ROOT}/Laptop/PMC.cpp"
+       "${P710_ENGINE_ROOT}/Laptop/CampaignStats.cpp"
+       "${P710_ENGINE_ROOT}/Laptop/BriefingRoom_Data.cpp" "${P710_ENGINE_ROOT}/Laptop/Encyclopedia_new.cpp"
+       "${P710_ENGINE_ROOT}/Laptop/PostalService.cpp")
+@@ -422,6 +423,7 @@
+   add_dependencies(p710_engine_TacticalAI p710_rust_save_header)
+   add_dependencies(p710_engine_TileEngine p710_rust_save_header)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/Tactical/Squads.cpp" "${P710_ENGINE_ROOT}/Tactical/Vehicles.cpp"
++                      "${P710_ENGINE_ROOT}/Tactical/DynamicDialogue.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Keys.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/bullets.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/TeamTurns.cpp"
+@@ -431,6 +433,7 @@
+                       "${P710_ENGINE_ROOT}/Tactical/Tactical Save.cpp" APPEND PROPERTY COMPILE_DEFINITIONS
+     "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,p710_engine_Tactical>:P710_RUST_SAVE>")
+   set_property(SOURCE "${P710_ENGINE_ROOT}/Tactical/Squads.cpp" "${P710_ENGINE_ROOT}/Tactical/Vehicles.cpp"
++                      "${P710_ENGINE_ROOT}/Tactical/DynamicDialogue.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Keys.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/bullets.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/TeamTurns.cpp"
+@@ -1035,6 +1038,16 @@
+   add_test(NAME save.general_span_dispatch COMMAND p710_native_general_save_tests --general-span-dispatch)
+   add_test(NAME save.general_dispatch COMMAND p710_native_general_save_tests --general-dispatch)
+ endif()
++
++add_executable(p710_native_history_write_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_history_write_tests.cpp")
++target_link_libraries(p710_native_history_write_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++target_link_options(p710_native_history_write_tests PRIVATE "LINKER:--wrap=_Z9FileWritejPKvjPj" "LINKER:--wrap=_Z9FileClosej")
++if(P710_RUST_SAVE)
++  target_compile_definitions(p710_native_history_write_tests PRIVATE P710_RUST_SAVE)
++endif()
++add_test(NAME save.history_write_matrix COMMAND p710_native_history_write_tests)
+ 
+ add_executable(p710_native_stats_write_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_stats_write_tests.cpp")
+diff --git a/tests/native-core/native_history_write_tests.cpp b/tests/native-core/native_history_write_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_history_write_tests.cpp
+@@ -0,0 +1,116 @@
++#include "DynamicDialogue.h"
++#include "PMC.h"
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++extern UINT32 gDynamicDialogueEventCounter, gDynDiaSaveCheck, gPMCSaveCheck;
++extern DynamicOpinionSpeechEvent_EventData gCurrentDynamicDialogueEventData;
++extern std::vector<DynamicOpinionSpeechEvent> gDynamicOpinionSpeechEventArchiveVector;
++
++namespace {
++static_assert(sizeof(DynamicOpinionSpeechEvent_EventData)==16 && sizeof(DynamicOpinionSpeechEvent)==28);
++static_assert(sizeof(PMCGlobalData)==12 && sizeof(PMCReinforcesHireEvent)==8);
++struct Failure {unsigned step;};
++unsigned cases, step, count, fault, code, mode;
++bool throwing, dialogue;
++UINT32 *previous, reported;
++void check(bool ok) {
++    if (!ok) { std::fprintf(stderr,"history case %u step %u\n",cases,step); std::abort(); }
++}
++template<class T> void fill(T& value, unsigned seed) {
++    std::memset(static_cast<void*>(&value),seed,sizeof value);
++}
++template<class T> void expect(const T& value, unsigned seed) {
++    T image;
++    fill(image,seed);
++    check(!std::memcmp(&value,&image,sizeof value));
++}
++template<class T, class H> void observe(std::vector<T>& archive,H& header,UINT32& marker,const void* ptr,UINT32 n) {
++    const unsigned sizeStep=dialogue ? 3 : 2;
++    if (step==1) {
++        check(ptr==&header && n==sizeof header);
++        expect(header,cases);
++        gDynamicDialogueEventCounter=0xfedcba98u;
++        archive.resize(dialogue ? count+1 : count);
++    } else if (step<sizeStep) {
++        check(ptr==&gDynamicDialogueEventCounter && n==4 && gDynamicDialogueEventCounter==0xfedcba98u);
++        archive.resize(count);
++    } else if (step==sizeStep) {
++        check(n==4 && ptr!=&marker && ptr!=&gDynamicDialogueEventCounter && ptr!=previous);
++        UINT32 value;
++        std::memcpy(&value,ptr,4);
++        check(value==count);
++        marker=0x12345678;
++        // No element is borrowed here. Grow after capture and prepare live records.
++        archive.reserve(count+3);
++        archive.resize(count+1);
++        for (unsigned i=0;i<=count;i++) fill(archive[i],i+1);
++    } else if (step==sizeStep+1) {
++        check(n==4 && ptr==&marker && marker==0x12345678);
++        marker=0x11110000;
++        if (count) fill(archive[0],71);
++    } else if (step<=sizeStep+1+count) {
++        const unsigned i=step-sizeStep-2;
++        check(ptr==&archive[i] && n==sizeof(T));
++        expect(archive[i],71+i);
++        // Capacity was reserved before the first element write.
++        if (!i) archive.emplace_back();
++        if (i+1<count) fill(archive[i+1],72+i);
++        marker=0x11110000+i+1;
++    } else check(step==sizeStep+2+count && n==4 && ptr==&marker && marker==0x11110000+count);
++}
++template<class T, class H> void run(std::vector<T>& archive,H& header,UINT32& marker,unsigned at=0,unsigned rc=1,unsigned len=0,bool raises=false) {
++    ++cases; step=0; fault=at; code=rc; mode=len; throwing=raises;
++    previous=nullptr; reported=0;
++    fill(header,cases);
++    gDynamicDialogueEventCounter=41; marker=0x87654321;
++    archive.clear(); archive.resize(count ? 0 : 2);
++    try {
++        const BOOLEAN result=dialogue ? SaveDynamicDialogue(29) : SavePMC(29);
++        check(!raises && result==unsigned(rc!=0));
++    } catch (Failure e) { check(raises && e.step==at); }
++    check(step==((raises || !rc) ? at : count+(dialogue ? 5 : 4)));
++    expect(header,cases);
++    check(gDynamicDialogueEventCounter==0xfedcba98u);
++    const unsigned sizeStep=dialogue ? 3 : 2;
++    if (step>=sizeStep) {
++        const unsigned done=step>sizeStep+1 ? std::min(count,step-sizeStep-1) : 0;
++        check(archive.size()==count+1+unsigned(done!=0));
++        for (unsigned i=0;i<=count;i++) expect(archive[i],i<count && i<=done && step>sizeStep ? 71+i : i+1);
++        check(marker==(step==sizeStep ? 0x12345678 : 0x11110000+done));
++    } else check(marker==0x87654321);
++}
++template<class T, class H> void matrix(std::vector<T>& archive,H& header,UINT32& marker) {
++    for (unsigned size:{0u,1u,4u}) {
++        count=size;
++        for (unsigned at=1;at<=count+(dialogue ? 5 : 4);at++)
++            for (unsigned rc:{0u,1u,2u,255u})
++                for (unsigned len=0;len<5;len++)
++                    for (int raises=0;raises<2;raises++) {
++                        run(archive,header,marker,at,rc,len,raises!=0);
++                        run(archive,header,marker);
++                    }
++    }
++    count=1025;
++    run(archive,header,marker);
++}
++}
++extern "C" void __wrap__Z9FileClosej(HWFILE) {check(false);}
++extern "C" BOOLEAN __wrap__Z9FileWritejPKvjPj(HWFILE f,const void* ptr,UINT32 n,UINT32* out) {
++    check(f==29 && ptr && out && (!step || out==previous) && *out==reported);
++    previous=out; ++step;
++    if (dialogue) observe(gDynamicOpinionSpeechEventArchiveVector,gCurrentDynamicDialogueEventData,gDynDiaSaveCheck,ptr,n);
++    else observe(gPMCHiringEvents,gPMCData,gPMCSaveCheck,ptr,n);
++    const UINT32 lengths[]={n,0,n-1,n+1,0xffffffffu};
++    *out=reported=step==fault ? lengths[mode] : n;
++    const unsigned result=step==fault ? code : 1;
++    if (throwing && step==fault) throw Failure{step};
++    return result;
++}
++int main() {
++    dialogue=true;
++    matrix(gDynamicOpinionSpeechEventArchiveVector,gCurrentDynamicDialogueEventData,gDynDiaSaveCheck);
++    dialogue=false;
++    matrix(gPMCHiringEvents,gPMCData,gPMCSaveCheck);
++    std::printf("PASS: %u history writes, live markers and fixed counts\n",cases);
++}

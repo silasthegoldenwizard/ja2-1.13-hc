@@ -1,0 +1,570 @@
+diff --git a/Tactical/Tactical Save.cpp b/Tactical/Tactical Save.cpp
+--- a/Tactical/Tactical Save.cpp
++++ b/Tactical/Tactical Save.cpp
+@@ -1090,8 +1090,151 @@
+ }
+ #endif
+ 
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++namespace {
++enum SectorAction : UINT8 {
++    FlowWasMeanwhile = 0,
++    FlowMarkMeanwhile = 1,
++    FlowMeanwhile = 2,
++    FlowInMeanwhile = 3,
++    FlowEmptySector = 4,
++    FlowCache = 5,
++    FlowBlood = 6,
++    FlowMines = 7,
++    FlowReachable = 8,
++    FlowUpdate = 9,
++    FlowPrune = 10,
++    FlowSaveCorpses = 11,
++    FlowSaveDoors = 12,
++    FlowSaveRevealed = 13,
++    FlowSaveStatus = 14,
++    FlowSaveEnemies = 15,
++    FlowSaveCivilians = 16,
++    FlowSaveSmoke = 17,
++    FlowSaveLight = 18,
++    FlowFailure = 19,
++    FlowSaveNpc = 20,
++    FlowSaveTime = 21,
++    FlowInterrogation = 22,
++    FlowHasItems = 23,
++    FlowItems = 24,
++    FlowHasMap = 25,
++    FlowMap = 26,
++    FlowLoadCorpses = 27,
++    FlowHasDoors = 28,
++    FlowDoors = 29,
++    FlowHasRevealed = 30,
++    FlowRevealed = 31,
++    FlowHasStatus = 32,
++    FlowStatus = 33,
++    FlowVersion = 34,
++    FlowHasEnemies = 35,
++    FlowOldEnemies = 36,
++    FlowEnemies = 37,
++    FlowHasCivilians = 38,
++    FlowCivilians = 39,
++    FlowHasSmoke = 40,
++    FlowSmoke = 41,
++    FlowHasLight = 42,
++    FlowLight = 43,
++    FlowLoadNpc = 44,
++    FlowInit = 45,
++    FlowLoadTime = 46,
++    FlowStrip = 47,
++    FlowDepth = 48,
++    FlowHead = 49,
++    FlowMatches = 50,
++    FlowNext = 51,
++    FlowClock = 52,
++    FlowStore = 53,
++    FlowRead = 54,
++    FlowMissing = 55,
++};
++
++UINT32 SectorTime(const INT16& x, const INT16& y, INT8 z, UINT32 (*run)(Ja2ObjectWriteHost))
++{
++    UNDERGROUND_SECTORINFO* node = nullptr;
++    UINT32 result = 0;
++    auto action = [&](UINT8 op, UINT32 value, bool flag) -> UINT32 {
++        switch (op) {
++            case FlowDepth: return static_cast<UINT32>(z);
++            case FlowHead: node = gpUndergroundSectorInfoHead; return node != nullptr;
++            case FlowMatches: return node->ubSectorX == x && node->ubSectorY == y && node->ubSectorZ == z;
++            case FlowNext: node = node->next; return node != nullptr;
++            case FlowClock: return GetWorldTotalMin();
++            case FlowStore:
++                if (flag) node->uiTimeCurrentSectorWasLastLoaded = value;
++                else SectorInfo[SECTOR(x,y)].uiTimeCurrentSectorWasLastLoaded = value;
++                break;
++            case FlowRead:
++                result = flag ? node->uiTimeCurrentSectorWasLastLoaded :
++                    SectorInfo[SECTOR(x,y)].uiTimeCurrentSectorWasLastLoaded;
++                break;
++            case FlowMissing:
++#ifdef JA2TESTVERSION
++                ScreenMsg(FONT_MCOLOR_LTYELLOW, MSG_TESTVERSION, flag ?
++                    L"Failed to Set the 'uiTimeCurrentSectorWasLastLoaded' for an underground sector" :
++                    L"Failed to Get the 'uiTimeCurrentSectorWasLastLoaded' from an underground sector");
++#endif
++                break;
++            default: Assert(false); return 0;
++        }
++        return 1;
++    };
++    RunHostedWrite(action, run);
++    return result;
++}
++}
++#endif
++
+ BOOLEAN SaveCurrentSectorsInformationToTempItemFile( )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++    std::vector<ROTTING_CORPSE_DEFINITION> records;
++    auto action = [&](UINT8 op, UINT32 value, bool) -> UINT32 {
++        switch (op) {
++            case FlowWasMeanwhile: return gfWasInMeanwhile;
++            case FlowMarkMeanwhile: gfWasInMeanwhile = value; break;
++            case FlowMeanwhile: return AreInMeanwhile();
++            case FlowInMeanwhile: gfInMeanwhile = value; break;
++            case FlowEmptySector: return gWorldSectorX == 0 && gWorldSectorY == 0;
++            case FlowCache: return EnableModifiedFileSetCache(static_cast<BOOLEAN>(value));
++            case FlowBlood: SaveBloodSmellAndRevealedStatesFromMapToTempFile(); break;
++            case FlowMines: SaveMineFlagFromMapToTempFile(); break;
++            case FlowReachable: HandleAllReachAbleItemsInTheSector(gWorldSectorX, gWorldSectorY, gbWorldSectorZ); break;
++            case FlowUpdate: UpdateWorldItems(gWorldSectorX, gWorldSectorY, gbWorldSectorZ, guiNumWorldItems, gWorldItems); break;
++            case FlowPrune: PruneWorldItems(); break;
++            case FlowSaveCorpses: {
++                CorpseFileHost host{gWorldSectorX, gWorldSectorY, gbWorldSectorZ, records};
++                return RunHostedWrite(host, ja2_save_map_corpses_sector_save);
++            }
++            case FlowSaveDoors: return SaveDoorTableToDoorTableTempFile(gWorldSectorX, gWorldSectorY, gbWorldSectorZ);
++            case FlowSaveRevealed: return SaveRevealedStatusArrayToRevealedTempFile(gWorldSectorX, gWorldSectorY, gbWorldSectorZ);
++            case FlowSaveStatus: return SaveDoorStatusArrayToDoorStatusTempFile(gWorldSectorX, gWorldSectorY, gbWorldSectorZ);
++            case FlowSaveEnemies: return NewWayOfSavingEnemyAndCivliansToTempFile(gWorldSectorX, gWorldSectorY, gbWorldSectorZ, TRUE, FALSE);
++            case FlowSaveCivilians: return NewWayOfSavingEnemyAndCivliansToTempFile(gWorldSectorX, gWorldSectorY, gbWorldSectorZ, FALSE, FALSE);
++            case FlowSaveSmoke: return SaveSmokeEffectsToMapTempFile(gWorldSectorX, gWorldSectorY, gbWorldSectorZ);
++            case FlowSaveLight: return SaveLightEffectsToMapTempFile(gWorldSectorX, gWorldSectorY, gbWorldSectorZ);
++            case FlowSaveNpc: SaveNPCInformationToProfileStruct(); break;
++            case FlowSaveTime: SetLastTimePlayerWasInSector(); break;
++            case FlowFailure:
++                switch (value) {
++                    case FlowSaveCorpses: DebugMsg( TOPIC_JA2, DBG_LEVEL_3, String("SaveCurrentSectorsInformationToTempItemFile:  failed in SaveRottingCorpsesToTempCorpseFile()" ) ); break;
++                    case FlowSaveDoors: DebugMsg( TOPIC_JA2, DBG_LEVEL_3, String("SaveCurrentSectorsInformationToTempItemFile:  failed in SaveDoorTableToDoorTableTempFile()" ) ); break;
++                    case FlowSaveRevealed: DebugMsg( TOPIC_JA2, DBG_LEVEL_3, String("SaveCurrentSectorsInformationToTempItemFile:  failed in SaveRevealedStatusArrayToRevealedTempFile()" ) ); break;
++                    case FlowSaveStatus: DebugMsg( TOPIC_JA2, DBG_LEVEL_3, String("SaveCurrentSectorsInformationToTempItemFile:  failed in SaveDoorStatusArrayToDoorStatusTempFile()" ) ); break;
++                    case FlowSaveEnemies: DebugMsg( TOPIC_JA2, DBG_LEVEL_3, String("SaveCurrentSectorsInformationToTempItemFile:  failed in NewWayOfSavingEnemyAndCivliansToTempFile( Enemy, Creature Team )" ) ); break;
++                    case FlowSaveCivilians: DebugMsg( TOPIC_JA2, DBG_LEVEL_3, String("SaveCurrentSectorsInformationToTempItemFile:  failed in NewWayOfSavingEnemyAndCivliansToTempFile( Civ Team )" ) ); break;
++                    case FlowSaveSmoke: DebugMsg( TOPIC_JA2, DBG_LEVEL_3, String("SaveCurrentSectorsInformationToTempItemFile:  failed in SaveSmokeEffectsToMapTempFile" ) ); break;
++                    case FlowSaveLight: DebugMsg( TOPIC_JA2, DBG_LEVEL_3, String("SaveCurrentSectorsInformationToTempItemFile:  failed in SaveLightEffectsToMapTempFile" ) ); break;
++                }
++                break;
++            default: Assert(false); return 0;
++        }
++        return 1;
++    };
++    return RunHostedWrite(action, ja2_save_sector_flow_save);
++#else
+ 	BOOLEAN fShouldBeInMeanwhile = FALSE;
+ 	if( gfWasInMeanwhile )
+ 	{ //Don't save a temp file for the meanwhile scene map.
+@@ -1227,6 +1370,7 @@
+ 	}
+ #endif
+ 	return( TRUE );
++#endif
+ }
+ 
+ 
+@@ -1373,6 +1517,48 @@
+ 
+ BOOLEAN LoadCurrentSectorsInformationFromTempItemsFile()
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++    BOOLEAN used = FALSE;
++    auto action = [&](UINT8 op, UINT32 value, bool) -> UINT32 {
++        switch (op) {
++            case FlowMeanwhile: return AreInMeanwhile();
++            case FlowMarkMeanwhile: gfWasInMeanwhile = value; break;
++            case FlowInterrogation: return GetMeanwhileID() == INTERROGATION;
++            case FlowHasItems: return SectorIsInWorldItems(gWorldSectorX, gWorldSectorY, gbWorldSectorZ);
++            case FlowItems: return LoadAndAddWorldItemsFromTempFile(gWorldSectorX, gWorldSectorY, gbWorldSectorZ);
++            case FlowLoadCorpses: {
++                std::vector<ROTTING_CORPSE_DEFINITION> records;
++                CorpseFileHost host{gWorldSectorX, gWorldSectorY, gbWorldSectorZ, records, nullptr, &used};
++                return RunHostedWrite(host, ja2_save_map_corpses_sector_load);
++            }
++            case FlowVersion: return guiCurrentSaveGameVersion;
++            case FlowHasMap: return DoesTempFileExistsForMap(SF_MAP_MODIFICATIONS_TEMP_FILE_EXISTS, gWorldSectorX, gWorldSectorY, gbWorldSectorZ);
++            case FlowMap: used = TRUE; return LoadAllMapChangesFromMapTempFileAndApplyThem();
++            case FlowHasDoors: return DoesTempFileExistsForMap(SF_DOOR_TABLE_TEMP_FILES_EXISTS, gWorldSectorX, gWorldSectorY, gbWorldSectorZ);
++            case FlowDoors: used = TRUE; return LoadDoorTableFromDoorTableTempFile();
++            case FlowHasRevealed: return DoesTempFileExistsForMap(SF_REVEALED_STATUS_TEMP_FILE_EXISTS, gWorldSectorX, gWorldSectorY, gbWorldSectorZ);
++            case FlowRevealed: used = TRUE; return LoadRevealedStatusArrayFromRevealedTempFile();
++            case FlowHasStatus: return DoesTempFileExistsForMap(SF_DOOR_STATUS_TEMP_FILE_EXISTS, gWorldSectorX, gWorldSectorY, gbWorldSectorZ);
++            case FlowStatus: used = TRUE; return LoadDoorStatusArrayFromDoorStatusTempFile();
++            case FlowHasEnemies: return DoesTempFileExistsForMap(SF_ENEMY_PRESERVED_TEMP_FILE_EXISTS, gWorldSectorX, gWorldSectorY, gbWorldSectorZ);
++            case FlowEnemies: used = TRUE; return NewWayOfLoadingEnemySoldiersFromTempFile();
++            case FlowHasCivilians: return DoesTempFileExistsForMap(SF_CIV_PRESERVED_TEMP_FILE_EXISTS, gWorldSectorX, gWorldSectorY, gbWorldSectorZ);
++            case FlowCivilians: used = TRUE; return NewWayOfLoadingCiviliansFromTempFile();
++            case FlowHasSmoke: return DoesTempFileExistsForMap(SF_SMOKE_EFFECTS_TEMP_FILE_EXISTS, gWorldSectorX, gWorldSectorY, gbWorldSectorZ);
++            case FlowSmoke: used = TRUE; return LoadSmokeEffectsFromMapTempFile(gWorldSectorX, gWorldSectorY, gbWorldSectorZ);
++            case FlowHasLight: return DoesTempFileExistsForMap(SF_LIGHTING_EFFECTS_TEMP_FILE_EXISTS, gWorldSectorX, gWorldSectorY, gbWorldSectorZ);
++            case FlowLight: used = TRUE; return LoadLightEffectsFromMapTempFile(gWorldSectorX, gWorldSectorY, gbWorldSectorZ);
++            case FlowOldEnemies: used = TRUE; return LoadEnemySoldiersFromTempFile();
++            case FlowLoadNpc: LoadNPCInformationFromProfileStruct(); break;
++            case FlowInit: InitLoadedWorld(); break;
++            case FlowLoadTime: guiTimeCurrentSectorWasLastLoaded = GetLastTimePlayerWasInSector(); break;
++            case FlowStrip: StripEnemyDetailedPlacementsIfSectorWasPlayerLiberated(); break;
++            default: Assert(false); return 0;
++        }
++        return 1;
++    };
++    return RunHostedWrite(action, ja2_save_sector_flow_load);
++#else
+ 	BOOLEAN fUsedTempFile = FALSE;
+ 
+ 	//
+@@ -1528,11 +1714,15 @@
+ 	StripEnemyDetailedPlacementsIfSectorWasPlayerLiberated();
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ 
+ void SetLastTimePlayerWasInSector()
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++    SectorTime(gWorldSectorX, gWorldSectorY, gbWorldSectorZ, ja2_save_sector_flow_set);
++#else
+ 	if( !gbWorldSectorZ )
+ 		SectorInfo[ SECTOR( gWorldSectorX,gWorldSectorY) ].uiTimeCurrentSectorWasLastLoaded = GetWorldTotalMin();
+ 	else if( gbWorldSectorZ > 0 )
+@@ -1558,11 +1748,15 @@
+ 		ScreenMsg( FONT_MCOLOR_LTYELLOW, MSG_TESTVERSION, L"Failed to Set the 'uiTimeCurrentSectorWasLastLoaded' for an underground sector" );
+ 		#endif
+ 	}
++#endif
+ }
+ 
+ // Flugente: set last time sector was visited
+ void SetLastTimePlayerWasInSector(INT16 sMapX, INT16 sMapY, INT8 sMapZ)
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++    SectorTime(sMapX, sMapY, sMapZ, ja2_save_sector_flow_set_at);
++#else
+ 	if( !sMapZ )
+ 		SectorInfo[ SECTOR( sMapX,sMapY) ].uiTimeCurrentSectorWasLastLoaded = GetWorldTotalMin();
+ 	else if( sMapZ > 0 )
+@@ -1588,11 +1782,15 @@
+ 		ScreenMsg( FONT_MCOLOR_LTYELLOW, MSG_TESTVERSION, L"Failed to Set the 'uiTimeCurrentSectorWasLastLoaded' for an underground sector" );
+ 		#endif
+ 	}
++#endif
+ }
+ 
+ 
+ UINT32 GetLastTimePlayerWasInSector()
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++    return SectorTime(gWorldSectorX, gWorldSectorY, gbWorldSectorZ, ja2_save_sector_flow_get);
++#else
+ 	if( !gbWorldSectorZ )
+ 		return( SectorInfo[ SECTOR( gWorldSectorX,gWorldSectorY) ].uiTimeCurrentSectorWasLastLoaded );
+ 	else if( gbWorldSectorZ > 0 )
+@@ -1621,11 +1819,15 @@
+ 		return( 0 );
+ 	}
+ 	return( 0 );
++#endif
+ }
+ 
+ // Flugente: get time for another sector
+ UINT32 GetLastTimePlayerWasInSector(INT16 sMapX, INT16 sMapY, INT8 sMapZ)
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++    return SectorTime(sMapX, sMapY, sMapZ, ja2_save_sector_flow_get_at);
++#else
+ 	if( !sMapZ )
+ 		return( SectorInfo[ SECTOR( sMapX,sMapY) ].uiTimeCurrentSectorWasLastLoaded );
+ 	else if( sMapZ > 0 )
+@@ -1654,6 +1856,7 @@
+ 		return( 0 );
+ 	}
+ 	return( 0 );
++#endif
+ }
+ 
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1589,6 +1589,46 @@
+   target_link_options(p710_native_map_revealed_tests PRIVATE "LINKER:--wrap=${symbol}")
+ endforeach()
+ add_test(NAME save.map_revealed_matrix COMMAND p710_native_map_revealed_tests)
++add_executable(p710_native_sector_flow_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_sector_flow_tests.cpp")
++target_link_libraries(p710_native_sector_flow_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++foreach(symbol IN ITEMS
++    _Z14AreInMeanwhilev
++    _Z14GetMeanwhileIDv
++    _Z26EnableModifiedFileSetCacheh
++    _Z48SaveBloodSmellAndRevealedStatesFromMapToTempFilev
++    _Z29SaveMineFlagFromMapToTempFilev
++    _Z16UpdateWorldItemssssjRSt6vectorI9WORLDITEMSaIS0_EE
++    _Z15PruneWorldItemsv
++    _Z32SaveDoorTableToDoorTableTempFilessa
++    _Z41SaveRevealedStatusArrayToRevealedTempFilessa
++    _Z39SaveDoorStatusArrayToDoorStatusTempFilessa
++    _Z40NewWayOfSavingEnemyAndCivliansToTempFilessahh
++    _Z29SaveSmokeEffectsToMapTempFilessa
++    _Z29SaveLightEffectsToMapTempFilessa
++    _Z16GetWorldTotalMinv
++    _Z44LoadAllMapChangesFromMapTempFileAndApplyThemv
++    _Z20SectorIsInWorldItemssss
++    _Z19FindWorldItemSectorsss
++    _Z34LoadDoorTableFromDoorTableTempFilev
++    _Z43LoadRevealedStatusArrayFromRevealedTempFilev
++    _Z41LoadDoorStatusArrayFromDoorStatusTempFilev
++    _Z29LoadEnemySoldiersFromTempFilev
++    _Z40NewWayOfLoadingEnemySoldiersFromTempFilev
++    _Z36NewWayOfLoadingCiviliansFromTempFilev
++    _Z31LoadSmokeEffectsFromMapTempFilessa
++    _Z31LoadLightEffectsFromMapTempFilessa
++    _Z15InitLoadedWorldv
++    _Z54StripEnemyDetailedPlacementsIfSectorWasPlayerLiberatedv
++    _Z8FileOpenPcjhS_
++    _Z9FileWritejPKvjPj
++    _Z9FileClosej
++    _Z9ScreenMsgthPKwz)
++  target_link_options(p710_native_sector_flow_tests PRIVATE "LINKER:--wrap=${symbol}")
++endforeach()
++add_test(NAME save.sector_flow_matrix COMMAND p710_native_sector_flow_tests)
++
+ add_executable(p710_native_map_corpse_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_map_corpse_tests.cpp")
+ target_link_libraries(p710_native_map_corpse_tests PRIVATE
+diff --git a/tests/native-core/native_sector_flow_tests.cpp b/tests/native-core/native_sector_flow_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_sector_flow_tests.cpp
+@@ -0,0 +1,231 @@
++#include "GameSettings.h"
++#include "Items.h"
++#include "strategicmap.h"
++#include "Tactical Save.h"
++#include "Campaign Types.h"
++#include "SaveLoadGame.h"
++#include "Rotting Corpses.h"
++#include "Overhead.h"
++#include "Meanwhile.h"
++#include "FileMan.h"
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <exception>
++#include <string>
++
++extern BOOLEAN gfWasInMeanwhile, gfInMeanwhile;
++extern UINT32 guiTimeCurrentSectorWasLastLoaded;
++void SetLastTimePlayerWasInSector();
++void SetLastTimePlayerWasInSector(INT16,INT16,INT8);
++UINT32 GetLastTimePlayerWasInSector();
++UINT32 GetLastTimePlayerWasInSector(INT16,INT16,INT8);
++
++namespace {
++constexpr UINT32 stamp = 0xfedcba98u;
++constexpr UINT32 flags[] = {SF_MAP_MODIFICATIONS_TEMP_FILE_EXISTS, SF_DOOR_TABLE_TEMP_FILES_EXISTS,
++    SF_REVEALED_STATUS_TEMP_FILE_EXISTS, SF_DOOR_STATUS_TEMP_FILE_EXISTS,
++    SF_ENEMY_PRESERVED_TEMP_FILE_EXISTS, SF_CIV_PRESERVED_TEMP_FILE_EXISTS,
++    SF_SMOKE_EFFECTS_TEMP_FILE_EXISTS, SF_LIGHTING_EFFECTS_TEMP_FILE_EXISTS};
++auto& sector() { return SectorInfo[SECTOR(9,1)]; }
++auto& saved() { return sector().uiTimeCurrentSectorWasLastLoaded; }
++std::string trace;
++unsigned checks, throws, failures, stop;
++bool reject, items, interrogation;
++BOOLEAN cache;
++struct Interrupted {};
++const auto fault = std::make_exception_ptr(Interrupted{});
++void require(bool ok, int line) {
++    if (!ok) {
++        std::fprintf(stderr,"sector case %u line %d stop %u: %s\n",checks,line,stop,trace.c_str());
++        std::abort();
++    }
++}
++#define REQUIRE(x) require((x),__LINE__)
++BOOLEAN hit(char c) {
++    trace += c;
++    if (trace.size() != stop) return 2;
++    if (reject) return FALSE;
++    std::rethrow_exception(fault);
++}
++void coords(INT16 x, INT16 y, INT16 z) {
++    REQUIRE(x==gWorldSectorX && y==gWorldSectorY && z==gbWorldSectorZ);
++}
++void reset() {
++    ++checks;
++    trace.clear();
++    stop=0; reject=items=interrogation=false;
++    gfWasInMeanwhile=gfInMeanwhile=FALSE;
++    gWorldSectorX=9; gWorldSectorY=1; gbWorldSectorZ=0;
++    guiCurrentSaveGameVersion=57;
++    gTacticalStatus.uiFlags=0;
++    giNumRottingCorpse=0;
++    sector().uiFlags=0; saved()=17;
++    guiTimeCurrentSectorWasLastLoaded=31;
++    cache=255;
++}
++}
++
++extern "C" {
++BOOLEAN __wrap__Z14AreInMeanwhilev() { hit('m'); return gfInMeanwhile; }
++UINT8 __wrap__Z14GetMeanwhileIDv() { hit('?'); return interrogation ? INTERROGATION : 255; }
++BOOLEAN __wrap__Z26EnableModifiedFileSetCacheh(BOOLEAN on) {
++    hit(on==1?'+':on==255?'*':'-');
++    auto old=cache; cache=on; return old;
++}
++void __wrap__Z48SaveBloodSmellAndRevealedStatesFromMapToTempFilev() {
++    REQUIRE(cache==1 && !gfInMeanwhile); hit('B');
++}
++void __wrap__Z29SaveMineFlagFromMapToTempFilev() { hit('M'); }
++void __wrap__Z16UpdateWorldItemssssjRSt6vectorI9WORLDITEMSaIS0_EE(INT16 x,INT16 y,INT16 z,UINT32 n,std::vector<WORLDITEM>& v) {
++    coords(x,y,z); REQUIRE(n==guiNumWorldItems && &v==&gWorldItems); hit('U');
++}
++void __wrap__Z15PruneWorldItemsv() { hit('P'); }
++BOOLEAN __wrap__Z32SaveDoorTableToDoorTableTempFilessa(INT16 x,INT16 y,INT8 z) { coords(x,y,z); return hit('D'); }
++BOOLEAN __wrap__Z41SaveRevealedStatusArrayToRevealedTempFilessa(INT16 x,INT16 y,INT8 z) { coords(x,y,z); return hit('R'); }
++BOOLEAN __wrap__Z39SaveDoorStatusArrayToDoorStatusTempFilessa(INT16 x,INT16 y,INT8 z) { coords(x,y,z); return hit('T'); }
++BOOLEAN __wrap__Z40NewWayOfSavingEnemyAndCivliansToTempFilessahh(INT16 x,INT16 y,INT8 z,BOOLEAN enemy,BOOLEAN validate) {
++    coords(x,y,z); REQUIRE(!validate && enemy<=1); return hit(enemy?'E':'C');
++}
++BOOLEAN __wrap__Z29SaveSmokeEffectsToMapTempFilessa(INT16 x,INT16 y,INT8 z) { coords(x,y,z); return hit('S'); }
++BOOLEAN __wrap__Z29SaveLightEffectsToMapTempFilessa(INT16 x,INT16 y,INT8 z) { coords(x,y,z); return hit('L'); }
++UINT32 __wrap__Z16GetWorldTotalMinv() { hit('t'); return stamp; }
++BOOLEAN __wrap__Z44LoadAllMapChangesFromMapTempFileAndApplyThemv() { return hit('a'); }
++bool __wrap__Z20SectorIsInWorldItemssss(INT16 x,INT16 y,INT16 z) { coords(x,y,z); hit('i'); return items; }
++INT32 __wrap__Z19FindWorldItemSectorsss(INT16 x,INT16 y,INT16 z) { coords(x,y,z); hit('f'); return -1; }
++BOOLEAN __wrap__Z34LoadDoorTableFromDoorTableTempFilev() { return hit('d'); }
++BOOLEAN __wrap__Z43LoadRevealedStatusArrayFromRevealedTempFilev() { return hit('r'); }
++BOOLEAN __wrap__Z41LoadDoorStatusArrayFromDoorStatusTempFilev() { return hit('s'); }
++BOOLEAN __wrap__Z29LoadEnemySoldiersFromTempFilev() { return hit('o'); }
++BOOLEAN __wrap__Z40NewWayOfLoadingEnemySoldiersFromTempFilev() { return hit('e'); }
++BOOLEAN __wrap__Z36NewWayOfLoadingCiviliansFromTempFilev() { return hit('c'); }
++BOOLEAN __wrap__Z31LoadSmokeEffectsFromMapTempFilessa(INT16 x,INT16 y,INT8 z) { coords(x,y,z); return hit('b'); }
++BOOLEAN __wrap__Z31LoadLightEffectsFromMapTempFilessa(INT16 x,INT16 y,INT8 z) { coords(x,y,z); return hit('l'); }
++void __wrap__Z15InitLoadedWorldv() { hit('w'); saved()=stamp; }
++void __wrap__Z54StripEnemyDetailedPlacementsIfSectorWasPlayerLiberatedv() {
++    REQUIRE(guiTimeCurrentSectorWasLastLoaded==stamp); hit('x');
++}
++HWFILE __wrap__Z8FileOpenPcjhS_(STR name,UINT32,BOOLEAN,STR) {
++    REQUIRE(std::strstr(name,"\\r_")); return hit('O')?73:0;
++}
++BOOLEAN __wrap__Z9FileWritejPKvjPj(HWFILE h,const void*,UINT32 n,UINT32* done) {
++    REQUIRE(h==73); *done=hit('W')?n:0; return *done==n;
++}
++void __wrap__Z9FileClosej(HWFILE h) { REQUIRE(h==73); hit('Z'); }
++void __wrap__Z9ScreenMsgthPKwz(UINT16,UINT8,const CHAR16* msg,...) {
++    hit(std::wcsstr(msg,L"Failed to Set")?'!':'?');
++}
++}
++
++namespace {
++void times(bool explicitSector) {
++    reset();
++    UNDERGROUND_SECTORINFO nodes[5]{};
++    for (int i=0;i<5;++i) {
++        auto& n=nodes[i];
++        n.ubSectorX=i==0?8:9; n.ubSectorY=i==1?2:1; n.ubSectorZ=i==2?1:2;
++        n.uiTimeCurrentSectorWasLastLoaded=100+i;
++        if (i<4) n.next=&nodes[i+1];
++    }
++    gpUndergroundSectorInfoHead=nodes;
++    if (explicitSector) gWorldSectorX=8;
++    for (int depth : {-128,-1,0,1,2,127}) {
++        ++checks;
++        const auto z=static_cast<INT8>(depth);
++        gbWorldSectorZ=explicitSector?3:z;
++        auto get=[&](){return explicitSector?GetLastTimePlayerWasInSector(9,1,z):GetLastTimePlayerWasInSector();};
++        auto set=[&](){if(explicitSector) SetLastTimePlayerWasInSector(9,1,z); else SetLastTimePlayerWasInSector();};
++        UINT32 before=z==0?17:z==1?102:z==2?103:0;
++        REQUIRE(get()==before);
++        if (before) {
++            stop=trace.size()+1;
++            try { set(); REQUIRE(false); }
++            catch(const Interrupted&) { REQUIRE(std::current_exception()==fault && get()==before); ++throws; }
++            set(); REQUIRE(get()==stamp);
++        } else {
++            auto start=trace.size();
++            set(); REQUIRE(get()==0 && trace.find('t',start)==std::string::npos);
++        }
++    }
++    REQUIRE(saved()==stamp && nodes[3].uiTimeCurrentSectorWasLastLoaded==stamp);
++    REQUIRE(nodes[0].uiTimeCurrentSectorWasLastLoaded==100 && nodes[1].uiTimeCurrentSectorWasLastLoaded==101);
++    REQUIRE(nodes[4].uiTimeCurrentSectorWasLastLoaded==104);
++    gpUndergroundSectorInfoHead=nullptr;
++    gbWorldSectorZ=2;
++    REQUIRE(GetLastTimePlayerWasInSector()==0);
++    SetLastTimePlayerWasInSector(9,1,2);
++}
++void attempt(bool save, unsigned pos, bool fail, bool legacy=false) {
++    reset();
++    auto run=save?SaveCurrentSectorsInformationToTempItemFile:LoadCurrentSectorsInformationFromTempItemsFile;
++    if (save) gfInMeanwhile=2;
++    else { for(auto f:flags) sector().uiFlags|=f; items=true; }
++    guiCurrentSaveGameVersion=legacy?56:57;
++    const std::string full=save?"m+BMUPDRTECSLt*":legacy?"maifdrsoblwx":"maifdrsecblwx";
++    stop=pos; reject=fail;
++    try { REQUIRE(run()==FALSE && fail); ++failures; }
++    catch(const Interrupted&) { REQUIRE(!fail && std::current_exception()==fault); ++throws; }
++    const auto prefix=full.substr(0,pos)+(fail && save?"*":"");
++    REQUIRE(trace==prefix);
++    const bool open=save && !fail && pos>2;
++    REQUIRE(cache==(open?1:255) && gfInMeanwhile==(save && pos==1?2:0) && !gfWasInMeanwhile);
++    REQUIRE(saved()==(pos==full.size()?stamp:17));
++    REQUIRE(guiTimeCurrentSectorWasLastLoaded==(!save && pos==full.size()?stamp:31));
++    // Keep the entire failed state. The fault is indexed by cumulative call count.
++    REQUIRE(run()==TRUE);
++    REQUIRE(trace==prefix+(open?full.substr(0,full.size()-1)+"+":full));
++    REQUIRE(saved()==stamp && cache==(open?1:255) && gfInMeanwhile==(save && pos==1));
++    REQUIRE(guiTimeCurrentSectorWasLastLoaded==(save?31:stamp));
++}
++}
++int main() {
++    times(false); times(true);
++    for (unsigned version:{56u,57u}) for(unsigned mask=0;mask<512;++mask) {
++        reset(); guiCurrentSaveGameVersion=version;
++        std::string expected="m";
++        items=mask&256;
++        for(unsigned i=0;i<8;++i) {
++            if(mask&(1u<<i)) {
++                sector().uiFlags|=flags[i];
++                if(i!=5 || version>=57) expected+=(version==56?"adrsocbl":"adrsecbl")[i];
++            }
++            if(!i) expected+=items?"if":"i";
++        }
++        REQUIRE(LoadCurrentSectorsInformationFromTempItemsFile() && trace==expected+"wx");
++    }
++    for(bool save:{false,true}) for(bool legacy:{false,true}) {
++        if(save && legacy) continue;
++        std::string full=save?"m+BMUPDRTECSLt*":legacy?"maifdrsoblwx":"maifdrsecblwx";
++        for(unsigned i=0;i<full.size();++i) {
++            attempt(save,i+1,false,legacy);
++            if(std::strchr("DRTECSLadrsoecbl",full[i])) attempt(save,i+1,true,legacy);
++        }
++    }
++    for (bool ask:{false,true}) for(bool present:{false,true}) {
++        reset(); gfInMeanwhile=TRUE; interrogation=ask; items=present;
++        REQUIRE(LoadCurrentSectorsInformationFromTempItemsFile() && gfWasInMeanwhile==!ask);
++        REQUIRE(trace==(ask?(present?"m?if":"m?i"):"m?"));
++        gWorldSectorX=gWorldSectorY=0;
++        REQUIRE(SaveCurrentSectorsInformationToTempItemFile() && !gfWasInMeanwhile && gfInMeanwhile==!ask);
++    }
++    reset(); gfInMeanwhile=TRUE; items=interrogation=true; stop=4;
++    try { LoadCurrentSectorsInformationFromTempItemsFile(); REQUIRE(false); }
++    catch(const Interrupted&) { REQUIRE(gfWasInMeanwhile && trace=="m?if"); ++throws; }
++    REQUIRE(LoadCurrentSectorsInformationFromTempItemsFile() && !gfWasInMeanwhile && trace=="m?ifm?if");
++    for(BOOLEAN initial:{0,1,2,255}) {
++        reset(); cache=initial; gfInMeanwhile=TRUE;
++        REQUIRE(SaveCurrentSectorsInformationToTempItemFile() && gfInMeanwhile==TRUE && cache==initial);
++        REQUIRE(trace==std::string("m+BMUPDRTECSLt")+(initial==1?'+':initial==255?'*':'-'));
++    }
++    gRottingCorpse.resize(1); gRottingCorpse[0].fActivated=TRUE;
++    for(bool fail:{false,true}) {
++        reset(); giNumRottingCorpse=1; stop=8; reject=fail;
++        try { REQUIRE(!SaveCurrentSectorsInformationToTempItemFile() && fail); ++failures; }
++        catch(const Interrupted&) { REQUIRE(!fail && std::current_exception()==fault); ++throws; }
++        REQUIRE(cache==(fail?255:1) && trace==(fail?"m+BMUPmO*":"m+BMUPmO"));
++        REQUIRE(SaveCurrentSectorsInformationToTempItemFile());
++        REQUIRE(trace==(fail?"m+BMUPmO*m+BMUPmOWWZDRTECSLt*":"m+BMUPmOm+BMUPmOWWZDRTECSLt+"));
++        REQUIRE(sector().uiFlags&SF_ROTTING_CORPSE_TEMP_FILE_EXISTS);
++    }
++    std::printf("PASS: sector flow sequences: %u, failures: %u, throws: %u\n",checks,failures,throws);
++}

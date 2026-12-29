@@ -1,0 +1,384 @@
+diff --git a/Ja2/SaveLoadScreen.cpp b/Ja2/SaveLoadScreen.cpp
+--- a/Ja2/SaveLoadScreen.cpp
++++ b/Ja2/SaveLoadScreen.cpp
+@@ -3516,8 +3516,20 @@
+ 	QueueLoadFade(guiPreviousOptionScreen == GAME_SCREEN);
+ }
+ 
++#ifdef P710_RUST_SAVE
++#include "ObjectWriteHost.h"
++#endif
+ BOOLEAN SaveDataSaveToSaveGameFile( HWFILE hFile )
+ {
++#ifdef P710_RUST_SAVE
++    auto action = [hFile](uint8_t, uint32_t, bool) -> uint32_t {
++        static_assert(sizeof(AutoSaveToSlot) == 5);
++        UINT32 written = 0;
++        FileWrite(hFile, &AutoSaveToSlot, sizeof(AutoSaveToSlot), &written);
++        return written;
++    };
++    return RunHostedWrite(action, ja2_save_autosave_slots_write);
++#else
+ 	UINT32	uiNumBytesWritten;
+ 
+ 	FileWrite( hFile, &AutoSaveToSlot, sizeof( AutoSaveToSlot), &uiNumBytesWritten );
+@@ -3527,6 +3539,7 @@
+ 	}
+ 	
+ 	return( TRUE );
++#endif
+ }
+ 
+ BOOLEAN LoadDataSaveFromSavedGame(CHAR8** ppBuffer)
+diff --git a/Laptop/BriefingRoom_Data.cpp b/Laptop/BriefingRoom_Data.cpp
+--- a/Laptop/BriefingRoom_Data.cpp
++++ b/Laptop/BriefingRoom_Data.cpp
+@@ -1046,8 +1046,38 @@
+ //--------------------------------------------------------------
+ 
+ 
++#ifdef P710_RUST_SAVE
++#include "ObjectWriteHost.h"
++#endif
+ BOOLEAN SaveBriefingRoomToSaveGameFile( HWFILE hFile )
+ {
++#ifdef P710_RUST_SAVE
++    auto action = [hFile](uint8_t op, uint32_t index, bool) -> uint32_t {
++#ifdef ENABLE_BRIEFINGROOM
++        static_assert(NUM_MISSION == 1020 && sizeof(saveBriefingRoomSpecialMissionData) == 12240);
++        if (op == 0) return 1;
++        if (op > 4 || index >= NUM_MISSION) return 0;
++        const bool special = op == 2 || op == 4;
++        auto* target = special ? saveBriefingRoomSpecialMissionData : saveBriefingRoomData;
++        if (op <= 2) {
++            const auto* source = special ? gBriefingRoomSpecialMissionData : gBriefingRoomData;
++            target[index].Hidden = source[index].Hidden;
++            target[index].CheckMission = source[index].CheckMission;
++            return 0;
++        }
++        static_assert(sizeof(saveBriefingRoomData) == 12240);
++        UINT32 written = 0;
++        FileWrite(hFile, target, sizeof(saveBriefingRoomData), &written);
++        return written;
++#else
++        (void)hFile;
++        (void)op;
++        (void)index;
++        return 0;
++#endif
++    };
++    return RunHostedWrite(action, ja2_save_briefing_write);
++#else
+ #ifdef ENABLE_BRIEFINGROOM
+ 	UINT32	uiNumBytesWritten;
+ 	UINT32 i;
+@@ -1145,6 +1175,7 @@
+ */
+ 	
+ 	return( TRUE );
++#endif
+ }
+ 
+ BOOLEAN LoadBriefingRoomFromSavedGame(CHAR8** ppBuffer)
+diff --git a/Laptop/Encyclopedia_new.cpp b/Laptop/Encyclopedia_new.cpp
+--- a/Laptop/Encyclopedia_new.cpp
++++ b/Laptop/Encyclopedia_new.cpp
+@@ -291,13 +291,25 @@
+ *
+ * @return TRUE if data is written.
+ */
++#ifdef P710_RUST_SAVE
++#include "ObjectWriteHost.h"
++#endif
+ BOOLEAN SaveEncyclopediaItemVisibility( HWFILE hFile )
+ {
++#ifdef P710_RUST_SAVE
++    auto action = [hFile](uint8_t, uint32_t, bool) -> uint32_t {
++        static_assert(MAXITEMS == 16001);
++        UINT32 written = 0;
++        return FileWrite(hFile, gbEncyclopediaData_ItemVisible, MAXITEMS, &written);
++    };
++    return RunHostedWrite(action, ja2_save_encyclopedia_write);
++#else
+ 	UINT32 bytesWritten;
+ 
+ 	CHECKF( FileWrite( hFile, gbEncyclopediaData_ItemVisible, MAXITEMS, &bytesWritten ) );
+ 
+ 	return (TRUE);
++#endif
+ }
+ 
+ /**
+diff --git a/Laptop/email.cpp b/Laptop/email.cpp
+--- a/Laptop/email.cpp
++++ b/Laptop/email.cpp
+@@ -6971,8 +6971,20 @@
+ }
+ #endif
+ 
++#ifdef P710_RUST_SAVE
++#include "ObjectWriteHost.h"
++#endif
+ BOOLEAN SaveNewEmailDataToSaveGameFile( HWFILE hFile )
+ {
++#ifdef P710_RUST_SAVE
++    auto action = [hFile](uint8_t, uint32_t, bool) -> uint32_t {
++        static_assert(sizeof(gEmailT) == 48000);
++        UINT32 written = 0;
++        FileWrite(hFile, &gEmailT, sizeof(gEmailT), &written);
++        return written;
++    };
++    return RunHostedWrite(action, ja2_save_email_data_write);
++#else
+ 	UINT32	uiNumBytesWritten;
+ 
+ 	FileWrite( hFile, &gEmailT, sizeof( gEmailT), &uiNumBytesWritten );
+@@ -6982,6 +6994,7 @@
+ 	}
+ 	
+ 	return( TRUE );
++#endif
+ }
+ 
+ BOOLEAN LoadNewEmailDataFromSavedGame(CHAR8** ppBuffer)
+diff --git a/Laptop/mercs.cpp b/Laptop/mercs.cpp
+--- a/Laptop/mercs.cpp
++++ b/Laptop/mercs.cpp
+@@ -332,8 +332,20 @@
+ #endif
+ //ppp
+ 
++#ifdef P710_RUST_SAVE
++#include "ObjectWriteHost.h"
++#endif
+ BOOLEAN SaveNewMercsToSaveGameFile( HWFILE hFile )
+ {
++#ifdef P710_RUST_SAVE
++    auto action = [hFile](uint8_t, uint32_t, bool) -> uint32_t {
++        static_assert(sizeof(gConditionsForMercAvailability) == 3060);
++        UINT32 written = 0;
++        FileWrite(hFile, &gConditionsForMercAvailability, sizeof(gConditionsForMercAvailability), &written);
++        return written;
++    };
++    return RunHostedWrite(action, ja2_save_merc_availability_write);
++#else
+ 	UINT32	uiNumBytesWritten;
+ 
+ 	FileWrite( hFile, &gConditionsForMercAvailability, sizeof( gConditionsForMercAvailability), &uiNumBytesWritten );
+@@ -343,6 +355,7 @@
+ 	}
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ BOOLEAN LoadNewMercsFromSavedGame(CHAR8** ppBuffer)
+diff --git a/Strategic/LuaInitNPCs.cpp b/Strategic/LuaInitNPCs.cpp
+--- a/Strategic/LuaInitNPCs.cpp
++++ b/Strategic/LuaInitNPCs.cpp
+@@ -11119,8 +11119,20 @@
+ }
+ 
+ //--------------------------------------------------------------
++#ifdef P710_RUST_SAVE
++#include "ObjectWriteHost.h"
++#endif
+ BOOLEAN SaveLuaGlobalToSaveGameFile(HWFILE hFile)
+ {
++#ifdef P710_RUST_SAVE
++    auto action = [hFile](uint8_t, uint32_t, bool) -> uint32_t {
++        static_assert(sizeof(gLuaGlobal) == 8000);
++        UINT32 written = 0;
++        FileWrite(hFile, &gLuaGlobal, sizeof(gLuaGlobal), &written);
++        return written;
++    };
++    return RunHostedWrite(action, ja2_save_lua_globals_write);
++#else
+ 	UINT32	uiNumBytesWritten;
+ 
+ 	FileWrite(hFile, &gLuaGlobal, sizeof(gLuaGlobal), &uiNumBytesWritten);
+@@ -11130,6 +11142,7 @@
+ 	}
+ 
+ 	return(TRUE);
++#endif
+ }
+ 
+ BOOLEAN LoadLuaGlobalFromSavedGame(CHAR8** ppBuffer)
+diff --git a/Strategic/Map Screen Interface Map.cpp b/Strategic/Map Screen Interface Map.cpp
+--- a/Strategic/Map Screen Interface Map.cpp
++++ b/Strategic/Map Screen Interface Map.cpp
+@@ -7990,8 +7990,23 @@
+ }
+ #endif
+ 
++#ifdef P710_RUST_SAVE
++#include "ObjectWriteHost.h"
++#endif
+ BOOLEAN SaveHiddenTownToSaveGameFile( HWFILE hFile )
+ {
++#ifdef P710_RUST_SAVE
++    auto action = [hFile](uint8_t op, uint32_t, bool) -> uint32_t {
++        const void* const towns[] = {gfHiddenTown, gfDrawHiddenTown, gfIconTown};
++        static_assert(sizeof(gfDrawHiddenTown) == 50 && sizeof(gfIconTown) == 50);
++        if (op >= 3) return 0;
++        static_assert(sizeof(gfHiddenTown) == 50);
++        UINT32 written = 0;
++        FileWrite(hFile, towns[op], sizeof(gfHiddenTown), &written);
++        return written;
++    };
++    return RunHostedWrite(action, ja2_save_hidden_towns_write);
++#else
+ 	UINT32	uiNumBytesWritten;
+ 
+ 	FileWrite( hFile, &gfHiddenTown, sizeof( gfHiddenTown), &uiNumBytesWritten );
+@@ -8013,6 +8028,7 @@
+ 	}
+ 	
+ 	return( TRUE );
++#endif
+ }
+ 
+ BOOLEAN LoadHiddenTownFromSavedGame(CHAR8** ppBuffer)
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -381,6 +381,8 @@
+   add_dependencies(p710_engine_sgp p710_rust_save_header)
+   foreach(source IN ITEMS "${P710_ENGINE_ROOT}/Laptop/history.cpp" "${P710_ENGINE_ROOT}/Laptop/finances.cpp"
+       "${P710_ENGINE_ROOT}/Laptop/files.cpp" "${P710_ENGINE_ROOT}/Laptop/BobbyRMailOrder.cpp"
++      "${P710_ENGINE_ROOT}/Laptop/mercs.cpp" "${P710_ENGINE_ROOT}/Laptop/email.cpp"
++      "${P710_ENGINE_ROOT}/Laptop/BriefingRoom_Data.cpp" "${P710_ENGINE_ROOT}/Laptop/Encyclopedia_new.cpp"
+       "${P710_ENGINE_ROOT}/Laptop/PostalService.cpp")
+     set_property(SOURCE "${source}" APPEND PROPERTY COMPILE_DEFINITIONS
+       "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,p710_engine_Laptop>:P710_RUST_SAVE>")
+@@ -389,6 +391,8 @@
+   add_dependencies(p710_engine_Laptop p710_rust_save_header)
+   foreach(source IN ITEMS "${P710_ENGINE_ROOT}/Utils/message.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Strategic Movement.cpp"
++                          "${P710_ENGINE_ROOT}/Strategic/LuaInitNPCs.cpp"
++                          "${P710_ENGINE_ROOT}/Strategic/Map Screen Interface Map.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/MilitiaSquads.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Scheduling.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Queen Command.cpp"
+@@ -1030,6 +1034,16 @@
+   add_test(NAME save.general_span_dispatch COMMAND p710_native_general_save_tests --general-span-dispatch)
+   add_test(NAME save.general_dispatch COMMAND p710_native_general_save_tests --general-dispatch)
+ endif()
++
++add_executable(p710_native_campaign_tables_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_campaign_tables_tests.cpp")
++target_link_libraries(p710_native_campaign_tables_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++target_link_options(p710_native_campaign_tables_tests PRIVATE "LINKER:--wrap=_Z9FileWritejPKvjPj" "LINKER:--wrap=_Z9FileClosej")
++if(P710_RUST_SAVE)
++  target_compile_definitions(p710_native_campaign_tables_tests PRIVATE P710_RUST_SAVE)
++endif()
++add_test(NAME save.campaign_tables_matrix COMMAND p710_native_campaign_tables_tests)
+ 
+ add_executable(p710_native_cursor_write_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_cursor_write_tests.cpp")
+diff --git a/tests/native-core/native_campaign_tables_tests.cpp b/tests/native-core/native_campaign_tables_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_campaign_tables_tests.cpp
+@@ -0,0 +1,99 @@
++#include "FileMan.h"
++#include "SaveLoadGame.h"
++#include "BufferMan.h"
++#include "Overhead.h"
++#include "mercs.h"
++#include "LuaInitNPCs.h"
++#include "SaveLoadScreen.h"
++#include "email.h"
++#include "strategicmap.h"
++#include "BriefingRoom_Data.h"
++#include "Encyclopedia_new.h"
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++
++BOOLEAN SaveNewMercsToSaveGameFile(HWFILE);
++BOOLEAN SaveLuaGlobalToSaveGameFile(HWFILE);
++BOOLEAN SaveDataSaveToSaveGameFile(HWFILE);
++BOOLEAN SaveNewEmailDataToSaveGameFile(HWFILE);
++BOOLEAN SaveHiddenTownToSaveGameFile(HWFILE);
++BOOLEAN SaveBriefingRoomToSaveGameFile(HWFILE);
++BOOLEAN SaveEncyclopediaItemVisibility(HWFILE);
++namespace {
++struct Failure {unsigned index;};
++unsigned cases, pos, fault, code, mode;
++bool throwing;
++void check(bool ok) {
++    if (!ok) { std::fprintf(stderr,"campaign case %u pos %u\n", cases, pos); std::abort(); }
++}
++BOOLEAN (*const writers[])(HWFILE)={SaveNewMercsToSaveGameFile, SaveLuaGlobalToSaveGameFile,
++    SaveDataSaveToSaveGameFile, SaveNewEmailDataToSaveGameFile, SaveHiddenTownToSaveGameFile,
++    SaveBriefingRoomToSaveGameFile, SaveEncyclopediaItemVisibility};
++constexpr unsigned first[]={0,1,2,3,4,7,9,10};
++void* const tables[]={gConditionsForMercAvailability,gLuaGlobal,AutoSaveToSlot,gEmailT,
++    gfHiddenTown,gfDrawHiddenTown,gfIconTown,saveBriefingRoomData,saveBriefingRoomSpecialMissionData,
++    gbEncyclopediaData_ItemVisible};
++constexpr unsigned sizes[]={3060,8000,5,48000,50,50,50,12240,12240,16001};
++MISSION_SAVE expected[2][NUM_MISSION];
++void verify() {
++    for (unsigned j=0;j<2;j++) check(!std::memcmp(tables[7+j],expected[j],sizes[7+j]));
++}
++void run(unsigned writer,unsigned at=10,unsigned rc=1,unsigned length=0,bool raises=false) {
++    ++cases; pos=first[writer]; fault=at; code=rc; mode=length; throwing=raises;
++    for (unsigned i=0;i<10;i++) std::memset(tables[i],cases+i,sizes[i]);
++    for (unsigned j=0;j<2;j++) {
++        std::memcpy(expected[j],tables[7+j],sizes[7+j]);
++        auto* src=j ? gBriefingRoomSpecialMissionData : gBriefingRoomData;
++        for (int i=0;i<NUM_MISSION;i++) {
++            src[i].Hidden=UINT8(i+cases+j);
++            src[i].CheckMission=j ? -i-1 : i+17;
++        }
++    }
++    const bool fail=raises || (writer==6 ? !rc : length!=0);
++    try {
++        const auto result=writers[writer](29);
++        check(!raises && result==!fail);
++    } catch (Failure e) { check(raises && e.index==at); }
++    check(pos==(fail ? at+1 : first[writer+1]));
++    verify();
++}
++}
++extern "C" void __wrap__Z9FileClosej(HWFILE) {check(false);}
++extern "C" BOOLEAN __wrap__Z9FileWritejPKvjPj(HWFILE f,const void* ptr,UINT32 n,UINT32* out) {
++    const unsigned k=pos++;
++    check(f==29 && k<10 && ptr==tables[k] && n==sizes[k] && out);
++    if (k==7 || k==8) {
++        auto* src=k==7 ? gBriefingRoomData : gBriefingRoomSpecialMissionData;
++        for (int i=0;i<NUM_MISSION;i++) {
++            expected[k-7][i].Hidden=src[i].Hidden;
++            expected[k-7][i].CheckMission=src[i].CheckMission;
++        }
++        verify();
++        if (k==7) {
++            gBriefingRoomSpecialMissionData[9].Hidden^=255;
++            gBriefingRoomSpecialMissionData[17].CheckMission=0x12345678;
++            saveBriefingRoomSpecialMissionData[1].uiIndex=expected[1][1].uiIndex=77;
++        }
++    } else {
++        check(*static_cast<const UINT8*>(ptr)==UINT8(cases+k+(k==5 || k==6 ? 9 : 0)));
++        if (k==4 || k==5) *static_cast<UINT8*>(tables[k+1])+=9;
++    }
++    const UINT32 lengths[]={n,0,n-1,n+1,0xffffffffu};
++    *out=k==fault ? lengths[mode] : n;
++    const unsigned result=k==fault ? code : 1;
++    if (throwing && k==fault) throw Failure{k};
++    return result;
++}
++int main() {
++    constexpr unsigned codes[]={0,1,2,255};
++    for (unsigned i=0;i<7;i++)
++        for (unsigned at=first[i];at<first[i+1];at++)
++            for (auto rc:codes)
++                for (unsigned len=0;len<5;len++)
++                    for (int raises=0;raises<2;raises++) {
++                        run(i,at,rc,len,raises!=0);
++                        run(i);
++                    }
++    std::printf("PASS: %u campaign table writes, live sources and mission bytes\n",cases);
++}

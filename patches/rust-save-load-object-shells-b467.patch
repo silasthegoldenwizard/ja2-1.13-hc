@@ -1,0 +1,423 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -130,6 +130,7 @@
+ #include "BufferMan.h"
+ #ifdef P710_RUST_SAVE
+ #include "SaveBlockRead.h"
++#include <type_traits>
+ #endif
+ #include	 "Loading Screen.h"
+ #include	 "Interface Utils.h"
+@@ -1521,8 +1522,63 @@
+ #endif
+ }
+ 
++#ifdef P710_RUST_SAVE
++namespace {
++static_assert(NIV_SAVEGAME_DATATYPE_CHANGE == 102);
++
++bool ReadShellBytes(HWFILE file, void* dst, UINT32 size, const char*)
++{
++    UINT32 count;
++    // The outer record uses FileRead's status alone. OBJECTTYPE owns its
++    // separate length check and rollback, starting after this prefix.
++    return FileRead(file, dst, size, &count);
++}
++
++bool ReadShellBytes(CHAR8** buffer, void* dst, UINT32 size, const char* label)
++{
++    return LoadDataFromBuffer(dst, *buffer, size, label);
++}
++
++template<class Old, class Source, class Target>
++BOOLEAN ReadObjectShell(Source source, UINT32 kind, Target& target, OBJECTTYPE& item,
++                        UINT32 prefix, const char* label, const char* legacyLabel)
++{
++    Old old;
++    bool loaded = false;
++    auto action = [&](UINT8 op, UINT32) -> UINT32 {
++        switch (op) {
++        case 0: return kind;
++        case 1: return guiCurrentSaveGameVersion;
++        case 2: return prefix && ReadShellBytes(source, &target, prefix, label);
++        case 3: return item.Load(source);
++        case 4:
++            loaded = ReadShellBytes(source, &old, sizeof(old), legacyLabel);
++            return loaded;
++        case 5:
++            if constexpr (std::is_same_v<Old, OLD_MERC_LEAVE_ITEM_101>)
++                return loaded && ValidOldObject101(old.oldObject);
++            return 0;
++        case 6:
++            if (!loaded) return 0;
++            if constexpr (std::is_same_v<Old, OLD_MERC_LEAVE_ITEM_101>)
++                item = old.oldObject; // preserve the list link
++            else
++                target = old;
++            return 1;
++        default: return 0;
++        }
++    };
++    return save_block::Run(action, ja2_save_object_shell_read);
++}
++}
++#endif
++
+ BOOLEAN REAL_OBJECT::Load(HWFILE hFile)
+ {
++#ifdef P710_RUST_SAVE
++    return ReadObjectShell<OLD_REAL_OBJECT_101>(hFile, 0, *this, Obj,
++        SIZEOF_REAL_OBJECT_POD, "REAL_OBJECT", "OldRealObject101");
++#else
+ 	UINT32 uiNumBytesRead;
+ 	//if we are at the most current version, then fine
+ 	if ( guiCurrentSaveGameVersion >= NIV_SAVEGAME_DATATYPE_CHANGE )
+@@ -1549,10 +1605,15 @@
+ 		}
+ 	}
+ 	return TRUE;
++#endif
+ }
+ 
+ BOOLEAN REAL_OBJECT::Load(CHAR8** ppBuffer)
+ {
++#ifdef P710_RUST_SAVE
++    return ReadObjectShell<OLD_REAL_OBJECT_101>(ppBuffer, 0, *this, Obj,
++        SIZEOF_REAL_OBJECT_POD, "REAL_OBJECT", "OldRealObject101");
++#else
+ 	//if we are at the most current version, then fine
+ 	if ( guiCurrentSaveGameVersion >= NIV_SAVEGAME_DATATYPE_CHANGE )
+ 	{
+@@ -1578,6 +1639,7 @@
+ 		}
+ 	}
+ 	return TRUE;
++#endif
+ }
+ 
+ BOOLEAN INVENTORY_IN_SLOT::Save(HWFILE hFile)
+@@ -1635,6 +1697,10 @@
+ 
+ BOOLEAN MERC_LEAVE_ITEM::Load(HWFILE hFile)
+ {
++#ifdef P710_RUST_SAVE
++    return ReadObjectShell<OLD_MERC_LEAVE_ITEM_101>(hFile, 1, *this, object,
++        0, nullptr, "OldMercLeaveItem101");
++#else
+ 	UINT32 uiNumBytesRead;
+ 	//if we are at the most current version, then fine
+ 	if ( guiCurrentSaveGameVersion >= NIV_SAVEGAME_DATATYPE_CHANGE )
+@@ -1658,10 +1724,15 @@
+ 		}
+ 	}
+ 	return TRUE;
++#endif
+ }
+ 
+ BOOLEAN MERC_LEAVE_ITEM::Load(CHAR8** ppBuffer)
+ {
++#ifdef P710_RUST_SAVE
++    return ReadObjectShell<OLD_MERC_LEAVE_ITEM_101>(ppBuffer, 1, *this, object,
++        0, nullptr, "OldMercLeaveItem101");
++#else
+ 	UINT32 uiNumBytesRead;
+ 	//if we are at the most current version, then fine
+ 	if ( guiCurrentSaveGameVersion >= NIV_SAVEGAME_DATATYPE_CHANGE )
+@@ -1685,10 +1756,15 @@
+ 		}
+ 	}
+ 	return TRUE;
++#endif
+ }
+ 
+ BOOLEAN ITEM_CURSOR_SAVE_INFO::Load(HWFILE hFile)
+ {
++#ifdef P710_RUST_SAVE
++    return ReadObjectShell<OLD_ITEM_CURSOR_SAVE_INFO_101>(hFile, 2, *this, ItemPointerInfo,
++        SIZEOF_ITEM_CURSOR_SAVE_INFO_POD, "ITEM_CURSOR_SAVE_INFO", "OldItemCursorSaveInfo101");
++#else
+ 	UINT32 uiNumBytesRead;
+ 	//if we are at the most current version, then fine
+ 	if ( guiCurrentSaveGameVersion >= NIV_SAVEGAME_DATATYPE_CHANGE )
+@@ -1717,10 +1793,15 @@
+ 
+ 	}
+ 	return TRUE;
++#endif
+ }
+ 
+ BOOLEAN ITEM_CURSOR_SAVE_INFO::Load(CHAR8** ppBuffer)
+ {
++#ifdef P710_RUST_SAVE
++    return ReadObjectShell<OLD_ITEM_CURSOR_SAVE_INFO_101>(ppBuffer, 2, *this, ItemPointerInfo,
++        SIZEOF_ITEM_CURSOR_SAVE_INFO_POD, "ITEM_CURSOR_SAVE_INFO", "OldItemCursorSaveInfo101");
++#else
+ 	//if we are at the most current version, then fine
+ 	if ( guiCurrentSaveGameVersion >= NIV_SAVEGAME_DATATYPE_CHANGE )
+ 	{
+@@ -1748,6 +1829,7 @@
+ 
+ 	}
+ 	return TRUE;
++#endif
+ }
+ 
+ BOOLEAN ITEM_CURSOR_SAVE_INFO::Save(HWFILE hFile)
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -724,6 +724,15 @@
+ target_link_libraries(p710_native_physics_save_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+ add_test(NAME saves.original_physics_object_count COMMAND p710_native_physics_save_tests)
++add_test(NAME save.object_shell_matrix COMMAND p710_native_physics_save_tests --object-shell)
++target_link_options(p710_native_physics_save_tests PRIVATE
++  "LINKER:--wrap=_Z10FileGetPosj"
++  "LINKER:--wrap=_Z11FileGetSizej"
++  "LINKER:--wrap=_Z8FileSeekjjh"
++  "LINKER:--wrap=_Z8FileReadjPvjPj"
++  "LINKER:--wrap=_Z18LoadDataFromBufferPvRPciPKc"
++  "LINKER:--wrap=_Z17ValidOldObject101RK18OLD_OBJECTTYPE_101"
++  "LINKER:--wrap=_ZN10OBJECTTYPEaSERK18OLD_OBJECTTYPE_101")
+ add_test(NAME save.physics_replace_matrix COMMAND p710_native_physics_save_tests --physics-replace)
+ target_link_options(p710_native_physics_save_tests PRIVATE "LINKER:--wrap=_ZN10OBJECTTYPEaSERKS_")
+ add_test(NAME save.flight_span_matrix COMMAND p710_native_physics_save_tests --flight-span)
+@@ -732,6 +741,9 @@
+   target_compile_definitions(p710_native_physics_save_tests PRIVATE P710_RUST_SAVE)
+   target_link_options(p710_native_physics_save_tests PRIVATE "LINKER:--wrap=ja2_save_flight_span_187" "LINKER:--wrap=ja2_save_flight_prefix_checked_187")
+   target_link_options(p710_native_physics_save_tests PRIVATE "LINKER:--wrap=ja2_save_physics_step")
++  target_link_options(p710_native_physics_save_tests PRIVATE
++  "LINKER:--wrap=ja2_save_object_shell_read")
++  add_test(NAME save.object_shell_dispatch COMMAND p710_native_physics_save_tests --object-shell-dispatch)
+   add_test(NAME save.physics_replace_dispatch COMMAND p710_native_physics_save_tests --physics-replace-dispatch)
+   add_test(NAME save.flight_span_dispatch COMMAND p710_native_physics_save_tests --flight-span-dispatch)
+ endif()
+diff --git a/tests/native-core/native_physics_save_tests.cpp b/tests/native-core/native_physics_save_tests.cpp
+--- a/tests/native-core/native_physics_save_tests.cpp
++++ b/tests/native-core/native_physics_save_tests.cpp
+@@ -397,8 +397,224 @@
+     for (unsigned n=0;n<636;++n) physicsCase(187,2,n,72);
+ }
+ }
++#include "Interface Items.h"
++#include "Map Screen Interface.h"
++namespace {
++constexpr HWFILE shellFile = 0xfffe;
++enum Fault { Normal, ShortCount, FalseFull, ThrowFirst, ThrowSecond, Invalid, ThrowCheck, ShortNested, ThrowAssign };
++unsigned posShell, readsShell, validations, dispatches;
++Fault faultShell;
++bool testingShell;
++void readStep() {
++    ++readsShell;
++    if ((readsShell==1 && faultShell==ThrowFirst) || (readsShell==2 && faultShell==ThrowSecond))
++        throw std::bad_alloc();
++}
++}
++extern "C" BOOLEAN __real__Z8FileReadjPvjPj(HWFILE,void*,UINT32,UINT32*);
++extern "C" BOOLEAN __wrap__Z8FileReadjPvjPj(HWFILE f,void* dst,UINT32 n,UINT32* got) {
++    if (f!=shellFile) return __real__Z8FileReadjPvjPj(f,dst,n,got);
++    readStep();
++    *got=std::min(n,UINT32(giLoadBufferSize)-posShell);
++    memcpy(dst,gpLoadBufferStart+posShell,*got);
++    posShell+=*got;
++    if (*got!=n || (readsShell==1 && faultShell==FalseFull)) return FALSE;
++    if ((readsShell==1 && faultShell==ShortCount) || (readsShell==2 && faultShell==ShortNested)) --*got;
++    return TRUE;
++}
++extern "C" INT32 __real__Z10FileGetPosj(HWFILE);
++extern "C" INT32 __wrap__Z10FileGetPosj(HWFILE f) {
++    return f==shellFile ? INT32(posShell) : __real__Z10FileGetPosj(f);
++}
++extern "C" UINT32 __real__Z11FileGetSizej(HWFILE);
++extern "C" UINT32 __wrap__Z11FileGetSizej(HWFILE f) {
++    return f==shellFile ? UINT32(giLoadBufferSize) : __real__Z11FileGetSizej(f);
++}
++extern "C" BOOLEAN __real__Z8FileSeekjjh(HWFILE,UINT32,UINT8);
++extern "C" BOOLEAN __wrap__Z8FileSeekjjh(HWFILE f,UINT32 n,UINT8 how) {
++    if (f!=shellFile) return __real__Z8FileSeekjjh(f,n,how);
++    check(how==FILE_SEEK_FROM_START && n<=posShell,"shell seek");
++    posShell=n;
++    return TRUE;
++}
++extern "C" BOOLEAN __real__Z18LoadDataFromBufferPvRPciPKc(void*,char*&,INT32,const char*);
++extern "C" BOOLEAN __wrap__Z18LoadDataFromBufferPvRPciPKc(void* d,char*& p,INT32 n,const char* label) {
++    if (testingShell && n) readStep();
++    return __real__Z18LoadDataFromBufferPvRPciPKc(d,p,n,label);
++}
++extern "C" BOOLEAN __real__Z17ValidOldObject101RK18OLD_OBJECTTYPE_101(const OLD_OBJECTTYPE_101&);
++extern "C" BOOLEAN __wrap__Z17ValidOldObject101RK18OLD_OBJECTTYPE_101(const OLD_OBJECTTYPE_101& x) {
++    if (testingShell) {
++        ++validations;
++        if (faultShell==ThrowCheck) throw std::bad_alloc();
++    }
++    return __real__Z17ValidOldObject101RK18OLD_OBJECTTYPE_101(x);
++}
++OBJECTTYPE& realLegacy(OBJECTTYPE*, const OLD_OBJECTTYPE_101&) asm("__real__ZN10OBJECTTYPEaSERK18OLD_OBJECTTYPE_101");
++OBJECTTYPE& wrapLegacy(OBJECTTYPE*, const OLD_OBJECTTYPE_101&) asm("__wrap__ZN10OBJECTTYPEaSERK18OLD_OBJECTTYPE_101");
++OBJECTTYPE& wrapLegacy(OBJECTTYPE* dst, const OLD_OBJECTTYPE_101& src) {
++    if (testingShell && faultShell==ThrowAssign) throw std::bad_alloc();
++    return realLegacy(dst,src);
++}
++#ifdef P710_RUST_SAVE
++namespace { unsigned substitute; }
++extern "C" decltype(ja2_save_object_shell_read) __real_ja2_save_object_shell_read;
++extern "C" UINT32 __wrap_ja2_save_object_shell_read(Ja2ObjectReadHost host) {
++    auto result=__real_ja2_save_object_shell_read(host);
++    if (testingShell) {
++        ++dispatches;
++        if (substitute) return substitute==1 ? 0 : substitute==2 ? 2 : UINT32_MAX;
++    }
++    return result;
++}
++#endif
++namespace {
++template<class T> Bytes oldBytes(T& old, OLD_OBJECTTYPE_101& obj, Fault fault) {
++    obj.usItem=2;
++    obj.ubNumberOfObjects=fault==Invalid ? 9 : 1;
++    Bytes bytes(sizeof(T));
++    put(bytes,0,old);
++    return bytes;
++}
++Bytes shellBytes(unsigned kind, Fault fault) {
++    if (guiCurrentSaveGameVersion<102) {
++        OLD_REAL_OBJECT_101 physics{};
++        physics.iID=91;
++        OLD_MERC_LEAVE_ITEM_101 leave{};
++        OLD_ITEM_CURSOR_SAVE_INFO_101 cursor{};
++        cursor.ubInvSlot=13;
++        cursor.fCursorActive=TRUE;
++        if (!kind) return oldBytes(physics,physics.oldObj,fault);
++        if (kind==1) return oldBytes(leave,leave.oldObject,fault);
++        return oldBytes(cursor,cursor.ItemPointerInfo,fault);
++    }
++    auto bytes=physicsRows(1,72);
++    bytes.erase(bytes.begin(),bytes.begin()+4+(kind?243:0));
++    if (kind==2) {
++        ITEM_CURSOR_SAVE_INFO cursor{};
++        cursor.ubInvSlot=13;
++        cursor.fCursorActive=TRUE;
++        auto* start=reinterpret_cast<UINT8*>(&cursor);
++        bytes.insert(bytes.begin(),start,reinterpret_cast<UINT8*>(&cursor.ItemPointerInfo));
++    }
++    return bytes;
++}
++void shellCase(unsigned kind, bool file, unsigned limit, Fault fault, bool replace=false) {
++    REAL_OBJECT physics;
++    physics.initialize();
++    physics.iID=77;
++    MERC_LEAVE_ITEM leave;
++    leave.initialize();
++    leave.pNext=&leave;
++    ITEM_CURSOR_SAVE_INFO cursor{};
++    cursor.ubInvSlot=9;
++    auto& item=!kind?physics.Obj:kind==1?leave.object:cursor.ItemPointerInfo;
++    item.usItem=3;
++    LBEArray.emplace_back();
++    auto* saved=&LBEArray.back();
++    saved->uniqueID=19;
++    gLastLBEUniqueID=20;
++    const bool modern=guiCurrentSaveGameVersion>=102;
++    for (unsigned attempt=0;attempt<2;++attempt) {
++        auto bytes=shellBytes(kind,fault);
++        BufferBounds bounds(bytes);
++        giLoadBufferSize=INT32(std::min<size_t>(limit,bytes.size()));
++        auto* p=gpLoadBufferStart;
++        auto* prior=&item.objectStack.front();
++        posShell=readsShell=validations=dispatches=0;
++        faultShell=fault;
++        testingShell=true;
++        bool ok=false,threw=false;
++        auto load=[&](auto& dst){return file?dst.Load(shellFile):dst.Load(&p);};
++        try { ok=!kind?load(physics):kind==1?load(leave):load(cursor); }
++        catch (const std::bad_alloc&) { threw=true; }
++        testingShell=false;
++#ifdef P710_RUST_SAVE
++        check(dispatches==1,"shell dispatch");
++        substitute=0;
++#endif
++        const bool full=limit>=bytes.size();
++        const bool cleared=fault==Invalid && kind!=1;
++        const bool published=full && (cleared || fault==Normal || (fault==ShortCount && (!modern || kind!=1)));
++        check(ok==(published && !replace),"shell result");
++        check(threw==(fault==ThrowFirst || fault==ThrowSecond || fault==ThrowCheck || fault==ThrowAssign),"shell exception");
++        check(validations==unsigned(!modern && kind==1 && full && fault!=FalseFull && fault!=ThrowFirst),"legacy validation");
++        check(leave.pNext==&leave && &LBEArray.front()==saved && saved->uniqueID==19,"retained owners");
++        const bool bag=published && modern;
++        check(LBEArray.size()==1+unsigned(bag) && gLastLBEUniqueID==(bag?73:20),"shell LBE");
++        const unsigned used=file?posShell:unsigned(p-gpLoadBufferStart);
++        if (cleared) {
++            // Only leave items reject before assignment. The other shells
++            // accept the prefix; legacy OBJECTTYPE assignment clears the item.
++            check(ok && !gfBufferLoadFailed && used==bytes.size() && !item.usItem &&
++                  !item.ubNumberOfObjects && item.objectStack.size()==1,"invalid legacy item cleared");
++            check(kind==0 ? physics.iID==91 : cursor.ubInvSlot==13 && cursor.fCursorActive,
++                  "legacy shell retained");
++        } else if (published) {
++            check(used==bytes.size() && !gfBufferLoadFailed && item.usItem==(modern?1:2)
++                  && item.ubNumberOfObjects==1 && (!bag || item.IsActiveLBE(0)),"shell publication");
++        } else if (fault!=ThrowAssign) check(prior==&item.objectStack.front() && item.usItem==3,"retained object");
++        if (record) {
++            const UINT32 row[]={kind,file,guiCurrentSaveGameVersion,limit,unsigned(fault),attempt,ok,threw,
++                used,gfBufferLoadFailed,readsShell,validations,UINT32(physics.iID),cursor.ubInvSlot,cursor.fCursorActive,
++                item.usItem,item.ubNumberOfObjects,item.ubMission,item.fFlags,UINT32(item.objectStack.size()),
++                UINT32(LBEArray.size()),UINT32(gLastLBEUniqueID)};
++            check(std::fwrite(row,sizeof(row),1,stdout)==1,"shell record");
++        }
++        if (ok && !cleared) break;
++        if (replace && bag) { LBEArray.pop_back(); gLastLBEUniqueID=20; }
++        replace=false;
++        limit=UINT32_MAX;
++        fault=Normal;
++    }
++    LBEArray.clear();
++    gLastLBEUniqueID=0;
++}
++void shells(bool dispatch) {
++    gMAXITEMS_READ=15;
++    Item[1].usItemClass=IC_LBEGEAR;
++    for (unsigned version:{101,102,187}) for (unsigned kind:{0,1,2}) for (bool file:{false,true}) {
++        guiCurrentSaveGameVersion=version;
++        if (dispatch) {
++#ifdef P710_RUST_SAVE
++            for (unsigned i:{1,2,3}) {
++                substitute=i;
++                shellCase(kind,file,UINT32_MAX,Normal,true);
++            }
++#endif
++            continue;
++        }
++        auto n=shellBytes(kind,Normal).size();
++        for (unsigned i=0;i<=n;++i) shellCase(kind,file,i,Normal);
++        shellCase(kind,file,n,ThrowFirst);
++        if (version==101) shellCase(kind,file,n,ThrowAssign);
++        if (version>=102) shellCase(kind,file,n,ThrowSecond);
++        if (version==101) shellCase(kind,file,n,Invalid);
++        if (version==101 && kind==1) shellCase(kind,file,n,ThrowCheck);
++        if (file) {
++            shellCase(kind,file,n,ShortCount);
++            shellCase(kind,file,n,FalseFull);
++            if (version>=102) shellCase(kind,file,n,ShortNested);
++        }
++    }
++}
++}
++
+ int main(int argc, char** argv) {
+     try {
++        record = argc == 2 && !std::strcmp(argv[1], "--object-shell-record");
++        if (record || (argc == 2 && !std::strcmp(argv[1], "--object-shell"))) {
++            shells(false);
++            if (!record) std::puts("PASS: object shells and retries");
++            return std::ferror(stdout) ? 1 : 0;
++        }
++#ifdef P710_RUST_SAVE
++        if (argc == 2 && !std::strcmp(argv[1], "--object-shell-dispatch")) {
++            shells(true);
++            std::puts("PASS: shell substitutions and retries");
++            return 0;
++        }
++#endif
+         record = argc == 2 && !std::strcmp(argv[1], "--physics-replace-record");
+         if (record || (argc == 2 && !std::strcmp(argv[1], "--physics-replace"))) {
+             physicsMatrix();

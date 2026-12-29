@@ -1,0 +1,358 @@
+diff --git a/Tactical/Handle Items.cpp b/Tactical/Handle Items.cpp
+--- a/Tactical/Handle Items.cpp
++++ b/Tactical/Handle Items.cpp
+@@ -2871,8 +2871,94 @@
+ }
+ 
+ 
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++#include "ObjectWriteHost.h"
++void LoopLevelNodeForItemGlowFlag(LEVELNODE*, INT32, UINT8, BOOLEAN);
++void HandleItemGlowFlag(INT32, UINT8, BOOLEAN);
++namespace {
++enum PoolGraphicAction : UINT8 {
++    PGTile = 0,
++    PGLevel = 1,
++    PGAppend = 2,
++    PGPrepend = 3,
++    PGGround = 4,
++    PGRoof = 5,
++    PGMarkItem = 6,
++    PGDirty = 7,
++    PGRedraw = 8,
++    PGMarked = 9,
++    PGFull = 10,
++    PGPresent = 11,
++    PGMatches = 12,
++    PGNext = 13,
++    PGRemoveGround = 14,
++    PGRemoveRoof = 15,
++    PGItem = 16,
++    PGOn = 17,
++    PGDynamic = 18,
++    PGWalk = 19,
++    PGWorldMax = 20,
++    PGGroundGlow = 21,
++    PGRoofGlow = 22,
++    PGOption = 23,
++};
++
++struct PoolGraphicHost {
++    INT32 grid;
++    UINT8 level;
++    BOOLEAN on;
++    LEVELNODE* node;
++    LEVELNODE* target;
++    INVTYPE* item;
++
++    UINT32 operator()(UINT8 action, UINT32 value, bool) {
++        switch (action) {
++            case PGTile: return GetTileGraphicForItem(item);
++            case PGLevel: return level;
++            case PGAppend: node = AddStructToTail(grid, static_cast<UINT16>(value)); break;
++            case PGPrepend: AddOnRoofToHead(grid, static_cast<UINT16>(value)); break;
++            case PGGround: node = gpWorldLevelData[grid].pStructHead; break;
++            case PGRoof: node = gpWorldLevelData[grid].pOnRoofHead; break;
++            case PGMarkItem: node->uiFlags |= LEVELNODE_ITEM; break;
++            case PGDirty: fInterfacePanelDirty = DIRTYLEVEL2; break;
++            case PGRedraw: gpWorldLevelData[grid].uiFlags |= MAPELEMENT_REDRAW; break;
++            case PGMarked: SetRenderFlags(RENDER_FLAG_MARKED); break;
++            case PGFull: SetRenderFlags(RENDER_FLAG_FULL); break;
++            case PGPresent: return node != nullptr;
++            case PGMatches: return node == target;
++            case PGNext: node = node->pNext; break;
++            case PGRemoveGround: RemoveStructFromLevelNode(grid, node); break;
++            case PGRemoveRoof: RemoveOnRoofFromLevelNode(grid, node); break;
++            case PGItem: return node->uiFlags & LEVELNODE_ITEM;
++            case PGOn: return on;
++            case PGDynamic:
++                if (value) node->uiFlags |= LEVELNODE_DYNAMIC;
++                else node->uiFlags &= ~LEVELNODE_DYNAMIC;
++                break;
++            case PGWalk: LoopLevelNodeForItemGlowFlag(node, grid, level, on); break;
++            case PGWorldMax: return WORLD_MAX;
++            case PGGroundGlow: HandleItemGlowFlag(static_cast<INT32>(value), 0, on); break;
++            case PGRoofGlow: HandleItemGlowFlag(static_cast<INT32>(value), 1, on); break;
++            case PGOption: gGameSettings.fOptions[TOPTION_GLOW_ITEMS] = static_cast<BOOLEAN>(value); break;
++            default: std::terminate();
++        }
++        return 0;
++    }
++};
++
++// Keep distinct native callback identities even when both counts are equal.
++struct PoolGraphicAddHost : PoolGraphicHost {};
++struct PoolGraphicRemoveHost : PoolGraphicHost {};
++}
++#endif
++
+ LEVELNODE *AddItemGraphicToWorld( INVTYPE *pItem, INT32 sGridNo, UINT8 ubLevel )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    PoolGraphicAddHost host{{sGridNo, ubLevel, FALSE, nullptr, nullptr, pItem}};
++    RunHostedWrite(host, ja2_save_pool_graphic_add);
++    return host.node;
++#else
+ 	UINT16			usTileIndex;
+ 	LEVELNODE		*pNode;
+ 
+@@ -2901,11 +2987,16 @@
+ 	SetRenderFlags(RENDER_FLAG_MARKED);
+ 
+ 	return( pNode );
++#endif
+ }
+ 
+ 
+ void RemoveItemGraphicFromWorld( INVTYPE *pItem, INT32 sGridNo, UINT8 ubLevel, LEVELNODE *pLevelNode )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    PoolGraphicRemoveHost host{{sGridNo, ubLevel, FALSE, nullptr, pLevelNode, nullptr}};
++    RunHostedWrite(host, ja2_save_pool_graphic_remove);
++#else
+ 	LEVELNODE *pNode;
+ 
+ 	// OK, Do stuff differently base on level!
+@@ -2948,6 +3039,7 @@
+ 
+ 	//TEMP RENDER FULL!!!
+ 	SetRenderFlags(RENDER_FLAG_FULL);
++#endif
+ }
+ 
+ // INVENTORY POOL STUFF
+@@ -7263,6 +7355,10 @@
+ 
+ void LoopLevelNodeForItemGlowFlag( LEVELNODE *pNode, INT32 sGridNo, UINT8 ubLevel, BOOLEAN fOn )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    PoolGraphicHost host{sGridNo, ubLevel, fOn, pNode, nullptr, nullptr};
++    RunHostedWrite(host, ja2_save_pool_graphic_loop);
++#else
+ 	while ( pNode != NULL )
+ 	{
+ 		if ( pNode->uiFlags & LEVELNODE_ITEM )
+@@ -7278,11 +7374,16 @@
+ 		}
+ 		pNode = pNode->pNext;
+ 	}
++#endif
+ }
+ 
+ 
+ void HandleItemGlowFlag( INT32 sGridNo, UINT8 ubLevel, BOOLEAN fOn )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    PoolGraphicHost host{sGridNo, ubLevel, fOn, nullptr, nullptr, nullptr};
++    RunHostedWrite(host, ja2_save_pool_graphic_handle);
++#else
+ 	LEVELNODE *pNode;
+ 
+ 	if ( ubLevel == 0 )
+@@ -7295,10 +7396,15 @@
+ 		pNode = gpWorldLevelData[ sGridNo ].pOnRoofHead;
+ 		LoopLevelNodeForItemGlowFlag( pNode, sGridNo, ubLevel, fOn );
+ 	}
++#endif
+ }
+ 
+ void ToggleItemGlow( BOOLEAN fOn )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    PoolGraphicHost host{0, 0, fOn, nullptr, nullptr, nullptr};
++    RunHostedWrite(host, ja2_save_pool_graphic_toggle);
++#else
+ 	INT32 cnt;
+ 
+ 	for ( cnt = 0; cnt < WORLD_MAX; cnt++ )
+@@ -7317,6 +7423,7 @@
+ 	}
+ 
+ 	SetRenderFlags(RENDER_FLAG_FULL);
++#endif
+ }
+ 
+ BOOLEAN ContinuePastBoobyTrapInMapScreen( OBJECTTYPE *pObject, SOLDIERTYPE *pSoldier )
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1593,6 +1593,20 @@
+   target_link_options(p710_native_map_revealed_tests PRIVATE "LINKER:--wrap=${symbol}")
+ endforeach()
+ add_test(NAME save.map_revealed_matrix COMMAND p710_native_map_revealed_tests)
++add_executable(p710_native_pool_graphic_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_pool_graphic_tests.cpp")
++target_link_libraries(p710_native_pool_graphic_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++target_link_options(p710_native_pool_graphic_tests PRIVATE
++  "LINKER:--wrap=_Z21GetTileGraphicForItemP7INVTYPE"
++  "LINKER:--wrap=_Z15AddStructToTailit"
++  "LINKER:--wrap=_Z15AddOnRoofToHeadit"
++  "LINKER:--wrap=_Z25RemoveStructFromLevelNodeiP9LEVELNODE"
++  "LINKER:--wrap=_Z25RemoveOnRoofFromLevelNodeiP9LEVELNODE"
++  "LINKER:--wrap=_Z14SetRenderFlagsj"
++)
++add_test(NAME save.pool_graphic_matrix COMMAND p710_native_pool_graphic_tests)
++
+ add_executable(p710_native_pool_locator_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_pool_locator_tests.cpp")
+ target_link_libraries(p710_native_pool_locator_tests PRIVATE
+diff --git a/tests/native-core/native_pool_graphic_tests.cpp b/tests/native-core/native_pool_graphic_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_pool_graphic_tests.cpp
+@@ -0,0 +1,154 @@
++#include "GameSettings.h"
++#include "Items.h"
++#include "Overhead.h"
++#include "World Items.h"
++#include "Handle Items.h"
++#include "worlddef.h"
++#include "renderworld.h"
++#include "Interface.h"
++#include <cstdio>
++#include <cstdlib>
++#include <string>
++
++void ToggleItemGlow(BOOLEAN);
++LEVELNODE* AddItemGraphicToWorld(INVTYPE*, INT32, UINT8);
++void RemoveItemGraphicFromWorld(INVTYPE*, INT32, UINT8, LEVELNODE*);
++void LoopLevelNodeForItemGlowFlag(LEVELNODE*, INT32, UINT8, BOOLEAN);
++void HandleItemGlowFlag(INT32, UINT8, BOOLEAN);
++
++#define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "graphic line %d\n", __LINE__); std::abort(); } } while (0)
++namespace {
++MAP_ELEMENT tiles[4]{};
++LEVELNODE nodes[8]{};
++std::string events;
++char fault;
++bool nested;
++void step(char c) {
++    events += c;
++    if (fault == c) throw c;
++}
++void seed() {
++    guiWorldRows = 1;
++    guiWorldCols = 3;
++    for (auto& t : tiles) t = {};
++    for (auto& n : nodes) n = {};
++    tiles[1].pStructHead = &nodes[0];
++    tiles[1].pOnRoofHead = &nodes[2];
++    nodes[0].uiFlags = nodes[2].uiFlags = LEVELNODE_ITEM;
++    fInterfacePanelDirty = 0;
++    events.clear();
++}
++}
++
++extern "C" UINT16 __wrap__Z21GetTileGraphicForItemP7INVTYPE(INVTYPE* item) {
++    CHECK(item == &Item[1]);
++    step('T');
++    return 65000;
++}
++extern "C" LEVELNODE* __wrap__Z15AddStructToTailit(INT32 grid, UINT16 index) {
++    CHECK(grid == 1 && index == 65000);
++    nodes[0].pNext = &nodes[1];
++    step('A');
++    return &nodes[1];
++}
++extern "C" BOOLEAN __wrap__Z15AddOnRoofToHeadit(INT32 grid, UINT16 index) {
++    CHECK(grid == 1 && index == 65000);
++    nodes[3].pNext = tiles[1].pOnRoofHead;
++    tiles[1].pOnRoofHead = &nodes[3];
++    step('B');
++    return TRUE;
++}
++extern "C" BOOLEAN __wrap__Z25RemoveStructFromLevelNodeiP9LEVELNODE(INT32 grid, LEVELNODE* node) {
++    CHECK(grid == 1 && node == &nodes[1]);
++    nodes[0].pNext = nullptr;
++    step('R');
++    return FALSE;
++}
++extern "C" BOOLEAN __wrap__Z25RemoveOnRoofFromLevelNodeiP9LEVELNODE(INT32 grid, LEVELNODE* node) {
++    CHECK(grid == 1 && node == &nodes[3]);
++    tiles[1].pOnRoofHead = node->pNext;
++    step('S');
++    return TRUE;
++}
++extern "C" void __wrap__Z14SetRenderFlagsj(UINT32 flags) {
++    if (flags == RENDER_FLAG_MARKED) {
++        CHECK(fInterfacePanelDirty == DIRTYLEVEL2 && (tiles[1].uiFlags & MAPELEMENT_REDRAW));
++        step('M');
++        if (nested) HandleItemGlowFlag(1, 0, TRUE);
++    } else {
++        CHECK(flags == RENDER_FLAG_FULL);
++        step('F');
++    }
++}
++
++int main() {
++    gpWorldLevelData = tiles;
++    for (unsigned i = 0; i < 2048; ++i) {
++        seed();
++        UINT8 level = i & 1 ? 255 : 0;
++        auto* expected = &nodes[level ? 3 : 1];
++        nested = i & 2;
++        auto* result = AddItemGraphicToWorld(&Item[1], 1, level);
++        CHECK(result == expected && (result->uiFlags & LEVELNODE_ITEM));
++        CHECK(events == (level ? "TBM" : "TAM"));
++        CHECK(bool(nodes[0].uiFlags & LEVELNODE_DYNAMIC) == nested);
++        nested = false;
++        LEVELNODE copy = *result;
++        events.clear();
++        fInterfacePanelDirty = 0;
++        tiles[1].uiFlags = 0;
++        RemoveItemGraphicFromWorld(&Item[1], 1, level, &copy);
++        CHECK(events == "MF");
++        RemoveItemGraphicFromWorld(&Item[1], 1, level, result);
++        CHECK(events == (level ? "MFSMF" : "MFRMF"));
++        CHECK(!nodes[0].pNext && tiles[1].pOnRoofHead == &nodes[2]);
++        events.clear();
++        for (int j = 0; j < 4; ++j) {
++            tiles[j].pStructHead = &nodes[2*j];
++            tiles[j].pOnRoofHead = &nodes[2*j+1];
++        }
++        UINT32 before[8];
++        for (int j = 0; j < 8; ++j)
++            before[j] = nodes[j].uiFlags = ((i & (4u << j)) ? LEVELNODE_ITEM : 0)
++                | (j % 2 ? LEVELNODE_DYNAMIC : 0) | LEVELNODE_SHOW_THROUGH;
++        BOOLEAN on = i & 1024 ? 255 : 0;
++        gGameSettings.fOptions[TOPTION_GLOW_ITEMS] = !on;
++        ToggleItemGlow(on);
++        CHECK(events == "F" && gGameSettings.fOptions[TOPTION_GLOW_ITEMS] == !!on);
++        for (int j = 0; j < 8; ++j) {
++            UINT32 flags = before[j];
++            if (j < 6 && (flags & LEVELNODE_ITEM))
++                flags = on ? flags | LEVELNODE_DYNAMIC : flags & ~LEVELNODE_DYNAMIC;
++            CHECK(nodes[j].uiFlags == flags);
++        }
++        guiWorldCols = 4;
++        nodes[6].pNext = &nodes[7];
++        nodes[7].uiFlags = LEVELNODE_ITEM;
++        LoopLevelNodeForItemGlowFlag(&nodes[6], 3, 0, TRUE);
++        CHECK(nodes[7].uiFlags & LEVELNODE_DYNAMIC);
++        ToggleItemGlow(FALSE);
++        CHECK(nodes[7].uiFlags == LEVELNODE_ITEM && events == "FF");
++    }
++    for (char c : std::string("TABRSMF")) {
++        seed();
++        UINT8 level = c == 'B' || c == 'S';
++        bool remove = c == 'R' || c == 'S' || c == 'F';
++        auto* node = remove ? AddItemGraphicToWorld(&Item[1], 1, level) : nullptr;
++        events.clear();
++        fault = c;
++        try {
++            if (remove) RemoveItemGraphicFromWorld(&Item[1], 1, level, node);
++            else AddItemGraphicToWorld(&Item[1], 1, level);
++            CHECK(false);
++        } catch (char error) { CHECK(error == c && events.back() == c); }
++        fault = 0;
++        CHECK(bool(nodes[0].pNext) == (c == 'A' || c == 'M'));
++        CHECK((tiles[1].pOnRoofHead == &nodes[3]) == (c == 'B'));
++        CHECK(bool(nodes[1].uiFlags & LEVELNODE_ITEM) == (c == 'M' || c == 'R' || c == 'F'));
++        ToggleItemGlow(TRUE);
++        CHECK(events.back() == 'F' && (nodes[0].uiFlags & LEVELNODE_DYNAMIC));
++        std::printf("fault %c %s %u %u\n", c, events.c_str(), unsigned(fInterfacePanelDirty), unsigned(tiles[1].uiFlags));
++    }
++    gpWorldLevelData = nullptr;
++    std::puts("PASS: pool graphic sequences: 2048");
++}

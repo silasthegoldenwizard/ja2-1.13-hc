@@ -1,0 +1,389 @@
+diff --git a/Laptop/CampaignStats.cpp b/Laptop/CampaignStats.cpp
+--- a/Laptop/CampaignStats.cpp
++++ b/Laptop/CampaignStats.cpp
+@@ -99,6 +99,7 @@
+ 
+ #ifdef P710_RUST_SAVE
+ #include "ObjectWriteHost.h"
++#include "SaveBlockRead.h"
+ #include <optional>
+ #endif
+ 
+@@ -126,6 +127,34 @@
+ 
+ BOOLEAN Incident_Stats::Load(CHAR8** ppBuffer)
+ {
++#ifdef P710_RUST_SAVE
++    auto action = [&](uint8_t op, uint32_t arg) -> uint32_t {
++        switch (op) {
++        case 0: return guiCurrentSaveGameVersion;
++        case 1: return gfBufferLoadFailed;
++        case 2: gfBufferLoadFailed = TRUE; return 0;
++        case 3: return ValidateDataInBuffer(*ppBuffer, gpLoadBufferStart, giLoadBufferSize, SIZEOF_INCIDENT_STATS_POD);
++        case 10: return ReadFieldByFieldFromBuffer(ppBuffer, &usID, sizeof(usID), sizeof(UINT32), arg);
++        case 11: return ReadFieldByFieldFromBuffer(ppBuffer, &usTime, sizeof(usTime), sizeof(UINT32), arg);
++        case 12: return ReadFieldByFieldFromBuffer(ppBuffer, &usSector, sizeof(usSector), sizeof(UINT8), arg);
++        case 13: return ReadFieldByFieldFromBuffer(ppBuffer, &usLevel, sizeof(usLevel), sizeof(UINT8), arg);
++        case 14: return ReadFieldByFieldFromBuffer(ppBuffer, &usInterestRating, sizeof(usInterestRating), sizeof(UINT32), arg);
++        case 15: return ReadFieldByFieldFromBuffer(ppBuffer, &usNPCDied, sizeof(usNPCDied), sizeof(UINT8), arg);
++        case 16: return ReadFieldByFieldFromBuffer(ppBuffer, &usCivFactionFought, sizeof(usCivFactionFought), sizeof(UINT8), arg);
++        case 17: return ReadFieldByFieldFromBuffer(ppBuffer, &usIncidentFlags, sizeof(usIncidentFlags), sizeof(UINT64), arg);
++        case 18: return ReadFieldByFieldFromBuffer(ppBuffer, &usOneTimeEventFlags, sizeof(usOneTimeEventFlags), sizeof(UINT64), arg);
++        case 19: return ReadFieldByFieldFromBuffer(ppBuffer, &usKills, sizeof(usKills), sizeof(UINT16), arg);
++        case 20: return ReadFieldByFieldFromBuffer(ppBuffer, &usWounds, sizeof(usWounds), sizeof(UINT16), arg);
++        case 21: return ReadFieldByFieldFromBuffer(ppBuffer, &usPrisoners, sizeof(usPrisoners), sizeof(UINT16), arg);
++        case 22: return ReadFieldByFieldFromBuffer(ppBuffer, &usShots, sizeof(usShots), sizeof(UINT16), arg);
++        case 23: return ReadFieldByFieldFromBuffer(ppBuffer, &usParticipants, sizeof(usParticipants), sizeof(UINT16), arg);
++        case 24: return ReadFieldByFieldFromBuffer(ppBuffer, &usPromotions, sizeof(usPromotions), sizeof(UINT16), arg);
++        case 25: return ReadFieldByFieldFromBuffer(ppBuffer, &usFiller, sizeof(usFiller), sizeof(UINT8), arg);
++        default: return 0;
++        }
++    };
++    return save_block::Run(action, ja2_save_incident_stats_read);
++#else
+ 	if ( guiCurrentSaveGameVersion >= CAMPAIGNSTATS )
+ 	{
+ 		// The current incident is also read directly into a live object.
+@@ -161,6 +190,7 @@
+ 	}
+ 
+ 	return(TRUE);
++#endif
+ }
+ 
+ void
+@@ -651,6 +681,45 @@
+ 
+ BOOLEAN Campaign_Stats::Load(CHAR8** ppBuffer)
+ {
++#ifdef P710_RUST_SAVE
++    std::optional<Campaign_Stats> loaded;
++    std::optional<Incident_Stats> incident;
++    auto action = [&](uint8_t op, uint32_t arg) -> uint32_t {
++        switch (op) {
++        case 0: return guiCurrentSaveGameVersion;
++        case 1: return gfBufferLoadFailed;
++        case 2: gfBufferLoadFailed = TRUE; return 0;
++        case 3: return LoadBufferContainsElements(*ppBuffer, loaded->usNumIncidents, SIZEOF_INCIDENT_STATS_POD, 0, "Campaign incidents");
++        case 4: return loaded->usNumIncidents;
++        case 5:
++            loaded->usNumIncidents = static_cast<UINT32>(loaded->mIncidentVector.size());
++            memcpy(static_cast<void*>(this), &*loaded, SIZEOF_CAMPAIGN_STATS_POD);
++            mIncidentVector.swap(loaded->mIncidentVector);
++            return 1;
++        case 6: loaded.emplace().clear(); return 1;
++        case 7:
++            try {
++                incident.emplace().endOfPOD = 0;
++                return incident->Load(ppBuffer) ? 1 : 0;
++            } catch (const std::bad_alloc&) { return 2; }
++        case 8:
++            try { loaded->mIncidentVector.push_back(*incident); return 1; }
++            catch (const std::bad_alloc&) { return 0; }
++        case 9: return static_cast<UINT32>(gGameExternalOptions.usReportsToLoad);
++        case 10: return ReadFieldByFieldFromBuffer(ppBuffer, &loaded->usKills, sizeof(usKills), sizeof(UINT32), arg);
++        case 11: return ReadFieldByFieldFromBuffer(ppBuffer, &loaded->usWounds, sizeof(usWounds), sizeof(UINT32), arg);
++        case 12: return ReadFieldByFieldFromBuffer(ppBuffer, &loaded->usPrisoners, sizeof(usPrisoners), sizeof(UINT32), arg);
++        case 13: return ReadFieldByFieldFromBuffer(ppBuffer, &loaded->usShots, sizeof(usShots), sizeof(UINT32), arg);
++        case 14: return ReadFieldByFieldFromBuffer(ppBuffer, &loaded->sMoneyEarned, sizeof(sMoneyEarned), sizeof(INT32), arg);
++        case 15: return ReadFieldByFieldFromBuffer(ppBuffer, &loaded->usConsumed, sizeof(usConsumed), sizeof(FLOAT), arg);
++        case 16: return ReadFieldByFieldFromBuffer(ppBuffer, &loaded->usNumIncidents, sizeof(usNumIncidents), sizeof(UINT32), arg);
++        case 17: return ReadFieldByFieldFromBuffer(ppBuffer, &loaded->usHighestID, sizeof(usHighestID), sizeof(UINT32), arg);
++        case 18: return ReadFieldByFieldFromBuffer(ppBuffer, &loaded->usFiller, sizeof(usFiller), sizeof(UINT8), arg);
++        default: return 0;
++        }
++    };
++    return save_block::Run(action, ja2_save_campaign_stats_read);
++#else
+ 	if ( guiCurrentSaveGameVersion >= CAMPAIGNSTATS )
+ 	{
+ 		Campaign_Stats loaded;
+@@ -695,6 +764,7 @@
+ 	}
+ 
+ 	return(TRUE);
++#endif
+ }
+ 
+ // Warning! As this also updates the overall kill counters, don't use this function when loading incidents
+diff --git a/Laptop/PMC.cpp b/Laptop/PMC.cpp
+--- a/Laptop/PMC.cpp
++++ b/Laptop/PMC.cpp
+@@ -788,6 +788,8 @@
+ UINT32 gPMCSaveCheck = 0xF123456F;
+ #ifdef P710_RUST_SAVE
+ #include "ObjectWriteHost.h"
++#include "SaveBlockRead.h"
++#include <optional>
+ #endif
+ BOOLEAN SavePMC( HWFILE hwFile )
+ {
+@@ -837,6 +839,58 @@
+ 
+ BOOLEAN LoadPMC(CHAR8** ppBuffer)
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(PMC_WEBSITE == 160);
++    PMCGlobalData data{};
++    UINT32 size = 0, check = 0, rowBytes = 0;
++    std::vector<PMCReinforcesHireEvent> loaded;
++    std::optional<PMCReinforcesHireEvent> event;
++    auto warn = [] {
++        gfBufferLoadFailed = TRUE;
++        ScreenMsg(FONT_MCOLOR_LTGREEN, MSG_INTERFACE, L"Eyecatcher corruption detected while loading PMC data!");
++    };
++    auto action = [&](uint8_t op, uint32_t arg) -> uint32_t {
++        switch (op) {
++        case 0: return guiCurrentSaveGameVersion;
++        case 1: return gfBufferLoadFailed;
++        case 2: gfBufferLoadFailed = TRUE; return 0;
++        case 3: return LoadBufferContainsElements(*ppBuffer, size, sizeof(PMCReinforcesHireEvent), sizeof(UINT32), "PMC records");
++        case 4: return size;
++        case 5:
++            gPMCData = data;
++            gPMCHiringEvents.swap(loaded);
++            return 1;
++        case 6:
++            try { loaded.reserve(arg); return 1; }
++            catch (const std::bad_alloc&) { return 0; }
++        case 7:
++            try {
++                event.emplace();
++                rowBytes = ReadFieldByFieldFromBuffer(ppBuffer, &*event, sizeof(*event), sizeof(*event), 0);
++                return 1;
++            } catch (const std::bad_alloc&) { return 0; }
++        case 8:
++            try { loaded.push_back(*event); return 1; }
++            catch (const std::bad_alloc&) { return 0; }
++        case 10: return ReadFieldByFieldFromBuffer(ppBuffer, &data, sizeof(data), sizeof(data), arg);
++        case 12: return ReadFieldByFieldFromBuffer(ppBuffer, &size, sizeof(size), sizeof(UINT32), arg);
++        case 13:
++        case 19:
++            check = 0;
++            return ReadFieldByFieldFromBuffer(ppBuffer, &check, sizeof(check), sizeof(UINT32), arg);
++        case 14: return check;
++        case 15: return gPMCSaveCheck;
++        case 16: warn(); return 0;
++        case 17: GameInitPMC(); return 1;
++        case 18:
++            try { warn(); } catch (const std::bad_alloc&) { gfBufferLoadFailed = TRUE; }
++            return 0;
++        case 28: return rowBytes;
++        default: return 0;
++        }
++    };
++    return save_block::Run(action, ja2_save_pmc_read);
++#else
+ 	if ( guiCurrentSaveGameVersion >= PMC_WEBSITE )
+ 	{
+ 		auto reject = []() -> BOOLEAN {
+@@ -888,4 +942,5 @@
+ 		GameInitPMC();
+ 	}
+ 	return TRUE;
+-}
++#endif
++}
+diff --git a/Strategic/ASD.cpp b/Strategic/ASD.cpp
+--- a/Strategic/ASD.cpp
++++ b/Strategic/ASD.cpp
+@@ -96,6 +96,8 @@
+ 
+ #ifdef P710_RUST_SAVE
+ #include "ObjectWriteHost.h"
++#include "SaveBlockRead.h"
++#include <optional>
+ #endif
+ BOOLEAN SaveASDData( HWFILE hwFile )
+ {
+@@ -150,6 +152,41 @@
+ 
+ BOOLEAN LoadASDData(CHAR8** ppBuffer)
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(ASD_MONEY == 0 && ASD_RESOURCE_MAX == 6 && sizeof(ENEMY_HELI) == 12);
++    INT32 resources[ASD_RESOURCE_MAX], ordered[ASD_RESOURCE_MAX];
++    UINT32 flags, count;
++    std::vector<ENEMY_HELI> helicopters;
++    auto action = [&](uint8_t op, uint32_t arg) -> uint32_t {
++        switch (op) {
++        case 1: return gfBufferLoadFailed;
++        case 2: gfBufferLoadFailed = TRUE; return 0;
++        case 3: return LoadBufferContainsElements(*ppBuffer, count, sizeof(ENEMY_HELI), 0, "ASD helicopters");
++        case 4: return count;
++        case 5:
++            for (int i = ASD_MONEY; i < ASD_RESOURCE_MAX; ++i) {
++                gASDResource[i] = resources[i];
++                gASDResource_Ordered[i] = ordered[i];
++            }
++            gASD_Flags = flags;
++            gEnemyHeliVector.swap(helicopters);
++            return 1;
++        case 6:
++            try { helicopters.resize(arg); return 1; }
++            catch (const std::bad_alloc&) { return 0; }
++        case 7: return ReadFieldByFieldFromBuffer(ppBuffer, &helicopters[arg], sizeof(ENEMY_HELI), sizeof(ENEMY_HELI), 0);
++        case 22: return ReadFieldByFieldFromBuffer(ppBuffer, &flags, sizeof(flags), sizeof(UINT32), arg);
++        case 23: return ReadFieldByFieldFromBuffer(ppBuffer, &count, sizeof(count), sizeof(UINT32), arg);
++        default:
++            if (op >= 10 && op < 16)
++                return ReadFieldByFieldFromBuffer(ppBuffer, &resources[op - 10], sizeof(INT32), sizeof(INT32), arg);
++            if (op >= 16 && op < 22)
++                return ReadFieldByFieldFromBuffer(ppBuffer, &ordered[op - 16], sizeof(INT32), sizeof(INT32), arg);
++            return 0;
++        }
++    };
++    return save_block::Run(action, ja2_save_asd_read);
++#else
+ 	INT32 resources[ASD_RESOURCE_MAX], ordered[ASD_RESOURCE_MAX];
+ 	UINT32 flags, count;
+ 	UINT32 bytes = 0;
+@@ -189,6 +226,7 @@
+ 	gASD_Flags = flags;
+ 	gEnemyHeliVector.swap(helicopters);
+ 	return TRUE;
++#endif
+ }
+ 
+ // when called, evaluate the current situation, and perform actions to harm the player if necessary
+diff --git a/Tactical/DynamicDialogue.cpp b/Tactical/DynamicDialogue.cpp
+--- a/Tactical/DynamicDialogue.cpp
++++ b/Tactical/DynamicDialogue.cpp
+@@ -256,6 +256,8 @@
+ UINT32 gDynDiaSaveCheck = 0xF123456F;
+ #ifdef P710_RUST_SAVE
+ #include "ObjectWriteHost.h"
++#include "SaveBlockRead.h"
++#include <optional>
+ #endif
+ BOOLEAN SaveDynamicDialogue( HWFILE hwFile )
+ {
+@@ -332,6 +334,71 @@
+ 		gDynamicOpinionSpeechInCurrentDialogue.clear();
+ 		SetfDynamicOpinionSpeechInProgress(FALSE);
+ 	};
++#ifdef P710_RUST_SAVE
++    static_assert(DYNAMIC_DIALOGUE == 157 && OPINIONEVENT_MAX == 40 && DOST_MAX == 17 &&
++                  NUM_PROFILES == 255 && DOST_INTERJECTORS_MAX == 4);
++    DynamicOpinionSpeechEvent_EventData current{};
++    UINT32 counter = 0;
++    UINT32 size = 0, check = 0, rowBytes = 0;
++    std::vector<DynamicOpinionSpeechEvent> loaded;
++    std::optional<DynamicOpinionSpeechEvent> event;
++    auto warn = [] {
++        gfBufferLoadFailed = TRUE;
++        ScreenMsg(FONT_MCOLOR_LTGREEN, MSG_INTERFACE, L"Eyecatcher corruption detected while loading dynamic dialogue events!");
++    };
++    auto action = [&](uint8_t op, uint32_t arg) -> uint32_t {
++        switch (op) {
++        case 0: return guiCurrentSaveGameVersion;
++        case 1: return gfBufferLoadFailed;
++        case 2: gfBufferLoadFailed = TRUE; return 0;
++        case 3: return LoadBufferContainsElements(*ppBuffer, size, sizeof(DynamicOpinionSpeechEvent), sizeof(UINT32), "DynamicDialogue records");
++        case 4: return size;
++        case 5:
++            resetDialogue();
++            gCurrentDynamicDialogueEventData = current;
++            gDynamicDialogueEventCounter = counter;
++            gDynamicOpinionSpeechEventArchiveVector.swap(loaded);
++            return 1;
++        case 6:
++            try { loaded.reserve(arg); return 1; }
++            catch (const std::bad_alloc&) { return 0; }
++        case 7:
++            try {
++                event.emplace();
++                rowBytes = ReadFieldByFieldFromBuffer(ppBuffer, &*event, sizeof(*event), sizeof(*event), 0);
++                return 1;
++            } catch (const std::bad_alloc&) { return 0; }
++        case 8:
++            try { loaded.push_back(*event); return 1; }
++            catch (const std::bad_alloc&) { return 0; }
++        case 10: return ReadFieldByFieldFromBuffer(ppBuffer, &current, sizeof(current), sizeof(current), arg);
++        case 11: return ReadFieldByFieldFromBuffer(ppBuffer, &counter, sizeof(counter), sizeof(UINT32), arg);
++        case 12: return ReadFieldByFieldFromBuffer(ppBuffer, &size, sizeof(size), sizeof(UINT32), arg);
++        case 13:
++        case 19:
++            check = 0;
++            return ReadFieldByFieldFromBuffer(ppBuffer, &check, sizeof(check), sizeof(UINT32), arg);
++        case 14: return check;
++        case 15: return gDynDiaSaveCheck;
++        case 16: warn(); return 0;
++        case 17: resetDialogue(); gDynamicOpinionSpeechEventArchiveVector.clear(); return 1;
++        case 18:
++            try { warn(); } catch (const std::bad_alloc&) { gfBufferLoadFailed = TRUE; }
++            return 0;
++        case 28: return rowBytes;
++        case 20: return event->data.event.ubEventId;
++        case 21: return event->ubEventType;
++        case 22: return event->data.event.ubProfileCause;
++        case 23: return event->data.event.ubProfileComplainant;
++        case 24: return event->data.ubProfileINTERJECTOR;
++        case 25: return event->usSpeaker;
++        case 26: return event->data.ubProfileSideCause[arg];
++        case 27: return event->data.ubProfileSideComplainant[arg];
++        default: return 0;
++        }
++    };
++    return save_block::Run(action, ja2_save_dynamic_dialogue_read);
++#else
+ 	if ( guiCurrentSaveGameVersion >= DYNAMIC_DIALOGUE )
+ 	{
+ 		auto reject = []() -> BOOLEAN {
+@@ -388,6 +455,7 @@
+ 		gDynamicOpinionSpeechEventArchiveVector.clear();
+ 	}
+ 	return TRUE;
++#endif
+ }
+ 
+ void CleanDynamicOpinionSpeechEvents( )
+diff --git a/tests/native-core/native_email_save_tests.cpp b/tests/native-core/native_email_save_tests.cpp
+--- a/tests/native-core/native_email_save_tests.cpp
++++ b/tests/native-core/native_email_save_tests.cpp
+@@ -940,7 +940,31 @@
+     }
+     test(end, true, false);
+     if (!fault && !recording)
+-        for (int limit : {-1, 0, 1, 2, 3, 4, 100}) historyLoad(b, end, end, limit);
++        for (int limit : {-1, 0, 1, 2, 3, 4, 100, 32767}) historyLoad(b, end, end, limit);
++    if (!fault && !recording) {
++        const auto version = guiCurrentSaveGameVersion;
++        {
++            BufferBounds bounds(b);
++            auto* cursor = gpLoadBufferStart;
++            guiCurrentSaveGameVersion = CAMPAIGNSTATS - 1;
++            gfBufferLoadFailed = TRUE;
++            check(gCampaignStats.Load(&cursor) && gCurrentIncident.Load(&cursor) && gfBufferLoadFailed &&
++                  cursor == gpLoadBufferStart, "old stats preserve flag and cursor");
++            guiCurrentSaveGameVersion = DYNAMIC_DIALOGUE - 1;
++            check(LoadDynamicDialogue(&cursor) && gDynamicOpinionSpeechEventArchiveVector.empty() &&
++                  !gDynamicDialogueEventCounter && gfBufferLoadFailed, "old dialogue reset");
++            guiCurrentSaveGameVersion = PMC_WEBSITE - 1;
++            gPMCData.usTotalMoneyEarned = 777;
++            check(LoadPMC(&cursor) && !gPMCData.usTotalMoneyEarned && gPMCHiringEvents.size() == 2 &&
++                  cursor == gpLoadBufferStart && gfBufferLoadFailed, "old PMC initialization retains hires");
++            guiCurrentSaveGameVersion = version;
++            historyWarnings = 0;
++            check(!gCurrentIncident.Load(&cursor) && cursor == gpLoadBufferStart, "live incident prefailed");
++            check(!gCampaignStats.Load(&cursor) && !LoadDynamicDialogue(&cursor) && !LoadPMC(&cursor) &&
++                  gfBufferLoadFailed && historyWarnings == 2, "prefailed readers and warnings");
++        }
++        historyLoad(b, end, end, -1);
++    }
+ }
+ }
+ 
+@@ -1067,6 +1091,12 @@
+     (void)fault;
+ #endif
+     Bytes b = original;
++    if (!fault && !recording) {
++        BufferBounds bounds(b);
++        auto* cursor = gpLoadBufferStart;
++        gfBufferLoadFailed = TRUE;
++        check(!LoadASDData(&cursor) && gfBufferLoadFailed, "prefailed division");
++    }
+     b.resize(2092);
+     auto test = [&](size_t n, size_t end, bool capture = true) {
+         divisionRegion(b, n, end, capture);

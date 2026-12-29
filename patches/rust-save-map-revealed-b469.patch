@@ -1,0 +1,636 @@
+diff --git a/TileEngine/SaveLoadMap.cpp b/TileEngine/SaveLoadMap.cpp
+--- a/TileEngine/SaveLoadMap.cpp
++++ b/TileEngine/SaveLoadMap.cpp
+@@ -796,21 +796,84 @@
+ 	SaveModifiedMapStructToMapTempFile( &Map, gWorldSectorX, gWorldSectorY, gbWorldSectorZ );
+ }
+ 
++#ifdef P710_RUST_SAVE
++#include "ObjectWriteHost.h"
++namespace {
++// gpRevealedMap is allocated and released only in this translation unit.
++// Keep the allocation length separate from the current world's dimensions.
++UINT32 revealedCapacity;
++struct RevealHost {
++    INT16 x = 0, y = 0;
++    INT8 z = 0;
++    CHAR8 name[128]{};
++    HWFILE file = 0;
++    UINT32 index = 0, offset = 0;
++
++    UINT32 operator()(UINT8 action, UINT32 value, bool flag) {
++        switch (action) {
++        case 0: return WORLD_ROWS;
++        case 1: return WORLD_COLS;
++        case 2:
++            GetMapTempFileName(SF_REVEALED_STATUS_TEMP_FILE_EXISTS, name, x, y, z);
++            return 0;
++        case 3: return FileExists(name);
++        case 4:
++            file = FileOpen(name, flag ? FILE_ACCESS_WRITE | FILE_OPEN_ALWAYS
++                                       : FILE_ACCESS_READ | FILE_OPEN_EXISTING, FALSE);
++            return file;
++        case 5:
++            gpRevealedMap = static_cast<UINT8*>(MemAlloc(value));
++            if (!gpRevealedMap)
++                AssertMsg(0, "Failed allocating memory for the revealed map");
++            memset(gpRevealedMap, 0, value);
++            revealedCapacity = value;
++            return 0;
++        case 6: {
++            Assert(gpRevealedMap && value <= revealedCapacity);
++            UINT32 done;
++            if (flag) FileWrite(file, gpRevealedMap, value, &done);
++            else FileRead(file, gpRevealedMap, value, &done);
++            return done;
++        }
++        case 7: FileClose(file); return 0;
++        case 8: SetSectorFlag(x, y, z, SF_REVEALED_STATUS_TEMP_FILE_EXISTS); return 0;
++        case 9:
++            MemFree(gpRevealedMap);
++            gpRevealedMap = nullptr;
++            revealedCapacity = 0;
++            return 0;
++        case 10: SetMapRevealedStatus(); return 0;
++        case 11: return index;
++        case 12:
++            Assert(gpRevealedMap && value < revealedCapacity);
++            offset = value;
++            return gpRevealedMap[offset];
++        case 13:
++            Assert(gpRevealedMap && offset < revealedCapacity);
++            gpRevealedMap[offset] = static_cast<UINT8>(value);
++            return 0;
++        case 14: ClearSlantRoofs(); return 0;
++        case 15:
++            if (flag) {
++                gpWorldLevelData[value].uiFlags |= MAPELEMENT_REVEALED;
++                SetGridNoRevealedFlag(value);
++            } else {
++                gpWorldLevelData[value].uiFlags &= ~MAPELEMENT_REVEALED;
++            }
++            return 0;
++        case 16: ExamineSlantRoofFOVSlots(); return 0;
++        default: Assert(false); return 0;
++        }
++    }
++};
++}
++#endif
++
+ void SaveBloodSmellAndRevealedStatesFromMapToTempFile()
+ {
+ 	MODIFY_MAP Map;
+-	INT32	cnt;
+ 	STRUCTURE * pStructure;
+-
+-
+-	gpRevealedMap = (UINT8 *) MemAlloc( NUM_REVEALED_BYTES );
+-	if( gpRevealedMap == NULL )
+-		AssertMsg( 0, "Failed allocating memory for the revealed map" );
+-	memset( gpRevealedMap, 0, NUM_REVEALED_BYTES );
+-
+-	//Loop though all the map elements
+-	for ( cnt = 0; cnt < WORLD_MAX; ++cnt )
+-	{
++	auto blood = [&](INT32 cnt) {
+ 		//if there is either blood or a smell on the tile, save it
+ 		if( gpWorldLevelData[cnt].ubBloodInfo || gpWorldLevelData[cnt].ubSmellInfo )
+ 		{
+@@ -829,14 +892,8 @@
+ 			//Save the change to the map file
+ 			SaveModifiedMapStructToMapTempFile( &Map, gWorldSectorX, gWorldSectorY, gbWorldSectorZ );
+ 		}
+-
+-
+-		//if the element has been revealed
+-		if( gpWorldLevelData[cnt].uiFlags & MAPELEMENT_REVEALED )
+-		{
+-			SetSectorsRevealedBit( cnt );
+-		}
+-
++	};
++	auto structures = [&](INT32 cnt) {
+ 		//if there is a structure that is damaged
+ 		if( gpWorldLevelData[cnt].uiFlags & MAPELEMENT_STRUCTURE_DAMAGED )
+ 		{
+@@ -905,7 +962,38 @@
+ 				AddOpenableStructStatusToMapTempFile( cnt, fStatusOnTheMap );
+ 			}
+ 		}
+-	}
++	};
++#ifdef P710_RUST_SAVE
++	RevealHost host;
++	auto event = [&](UINT8 action, UINT32 value, bool flag) -> UINT32 {
++		switch (action) {
++		case 17: blood(value); return 0;
++		case 18: return gpWorldLevelData[value].uiFlags & MAPELEMENT_REVEALED;
++		case 19: SetSectorsRevealedBit(value); return 0;
++		case 20: structures(value); return 0;
++		default: return host(action, value, flag);
++		}
++	};
++	RunHostedWrite(event, ja2_save_map_revealed_capture);
++#else
++	gpRevealedMap = (UINT8 *) MemAlloc( NUM_REVEALED_BYTES );
++	if( gpRevealedMap == NULL )
++		AssertMsg( 0, "Failed allocating memory for the revealed map" );
++	memset( gpRevealedMap, 0, NUM_REVEALED_BYTES );
++
++	//Loop though all the map elements
++	for ( INT32 cnt = 0; cnt < WORLD_MAX; ++cnt )
++	{
++		blood(cnt);
++		//if the element has been revealed
++		if( gpWorldLevelData[cnt].uiFlags & MAPELEMENT_REVEALED )
++		{
++			SetSectorsRevealedBit( cnt );
++		}
++
++		structures(cnt);
++	}
++#endif
+ }
+ 
+ 
+@@ -941,6 +1029,11 @@
+ 
+ BOOLEAN SaveRevealedStatusArrayToRevealedTempFile( INT16 sSectorX, INT16 sSectorY, INT8 bSectorZ )
+ {
++#ifdef P710_RUST_SAVE
++	Assert(gpRevealedMap != NULL);
++	RevealHost host{sSectorX, sSectorY, bSectorZ};
++	return RunHostedWrite(host, ja2_save_map_revealed_save);
++#else
+ 	CHAR8		zMapName[ 128 ];
+ 	HWFILE	hFile;
+ 	UINT32	uiNumBytesWritten;
+@@ -982,6 +1075,7 @@
+ 	gpRevealedMap = NULL;
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ 
+@@ -989,6 +1083,14 @@
+ 
+ BOOLEAN LoadRevealedStatusArrayFromRevealedTempFile()
+ {
++#ifdef P710_RUST_SAVE
++	RevealHost host{gWorldSectorX, gWorldSectorY, gbWorldSectorZ};
++	auto event = [&](UINT8 action, UINT32 value, bool flag) -> UINT32 {
++		if (action == 5) Assert(gpRevealedMap == NULL);
++		return host(action, value, flag);
++	};
++	return RunHostedWrite(event, ja2_save_map_revealed_load);
++#else
+ 	CHAR8		zMapName[ 128 ];
+ 	HWFILE	hFile;
+ 	UINT32	uiNumBytesRead;
+@@ -1046,10 +1148,16 @@
+ 
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ void SetSectorsRevealedBit( UINT32	usMapIndex )
+ {
++#ifdef P710_RUST_SAVE
++	RevealHost host;
++	host.index = usMapIndex;
++	RunHostedWrite(host, ja2_save_map_revealed_set_bit);
++#else
+ 	UINT32	usByteNumber;
+ 	UINT8		ubBitNumber;
+ 
+@@ -1057,12 +1165,18 @@
+ 	ubBitNumber  = usMapIndex % 8;
+ 
+ 	gpRevealedMap[ usByteNumber ] |= 1 << ubBitNumber;
++#endif
+ }
+ 
+ 
+ 
+ void SetMapRevealedStatus()
+ {
++#ifdef P710_RUST_SAVE
++	if (!gpRevealedMap) AssertMsg(0, "gpRevealedMap is NULL.	DF 1");
++	RevealHost host;
++	RunHostedWrite(host, ja2_save_map_revealed_apply);
++#else
+ 	UINT32	usByteCnt;
+ 	UINT8		ubBitCnt;
+ 	UINT32	usMapIndex;
+@@ -1095,6 +1209,7 @@
+ 
+ 	ExamineSlantRoofFOVSlots( );
+ 
++#endif
+ }
+ 
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -413,6 +413,7 @@
+                           "${P710_ENGINE_ROOT}/Strategic/Strategic Mines LUA.cpp"
+                           "${P710_ENGINE_ROOT}/TacticalAI/NPC.cpp"
+                           "${P710_ENGINE_ROOT}/TileEngine/SmokeEffects.cpp"
++                          "${P710_ENGINE_ROOT}/TileEngine/SaveLoadMap.cpp"
+                           "${P710_ENGINE_ROOT}/TileEngine/physics.cpp"
+                           "${P710_ENGINE_ROOT}/TileEngine/Explosion Control.cpp"
+                           "${P710_ENGINE_ROOT}/TileEngine/LightEffects.cpp"
+@@ -1445,6 +1446,29 @@
+   add_test(NAME save.mapfiles_dispatch COMMAND p710_native_map_file_save_tests --mapfiles-dispatch)
+ endif()
+ 
++add_executable(p710_native_map_revealed_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_map_revealed_tests.cpp")
++target_link_libraries(p710_native_map_revealed_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++foreach(symbol IN ITEMS
++    malloc
++    free
++    _Z12_FailMessagePKcjS0_S0_
++    _Z18GetMapTempFileNamejPcssa
++    _Z10FileExistsPKc
++    _Z8FileOpenPcjhS_
++    _Z8FileSeekjjh
++    _Z8FileReadjPvjPj
++    _Z9FileWritejPKvjPj
++    _Z9FileClosej
++    _Z13SetSectorFlagsshj
++    _Z13FindStructureij
++    _Z15ClearSlantRoofsv
++    _Z21SetGridNoRevealedFlagi
++    _Z24ExamineSlantRoofFOVSlotsv)
++  target_link_options(p710_native_map_revealed_tests PRIVATE "LINKER:--wrap=${symbol}")
++endforeach()
++add_test(NAME save.map_revealed_matrix COMMAND p710_native_map_revealed_tests)
+ add_executable(p710_native_map_corpse_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_map_corpse_tests.cpp")
+ target_link_libraries(p710_native_map_corpse_tests PRIVATE
+diff --git a/tests/native-core/native_map_revealed_tests.cpp b/tests/native-core/native_map_revealed_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_map_revealed_tests.cpp
+@@ -0,0 +1,355 @@
++#include "GameSettings.h"
++#include "Items.h"
++#include "strategicmap.h"
++#include "Tactical Save.h"
++#include "Campaign Types.h"
++#include "SaveLoadMap.h"
++#include "worlddef.h"
++#include "FileMan.h"
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <string>
++#include <vector>
++
++extern UINT8* gpRevealedMap;
++void SetSectorsRevealedBit(UINT32);
++void SetMapRevealedStatus();
++
++namespace {
++constexpr UINT32 reveal = SF_REVEALED_STATUS_TEMP_FILE_EXISTS;
++constexpr UINT32 mods = SF_MAP_MODIFICATIONS_TEMP_FILE_EXISTS;
++struct Interrupted {};
++struct Assertion {};
++unsigned cases, throws, fault, step, flags, grids;
++bool missing, reject, failAlloc, armed, modify, mutate, status;
++bool structureCase;
++unsigned records;
++UINT32 length, done;
++std::string trace;
++std::vector<UINT8> wire;
++std::vector<MAP_ELEMENT> tiles;
++UINT8* owned;
++void check(bool ok, int line) {
++    if (!ok) {
++        std::fprintf(stderr, "reveal case %u line %d fault %u %.120s\n", cases, line, fault, trace.c_str());
++        std::abort();
++    }
++}
++#define REQUIRE(x) check((x), __LINE__)
++void hit(char op) {
++    trace += op;
++    if (++step == fault) throw Interrupted{};
++}
++void reset(INT32 rows = 2, INT32 cols = 8) {
++    REQUIRE(!gpRevealedMap && !owned);
++    ++cases;
++    WORLD_ROWS = rows;
++    WORLD_COLS = cols;
++    gWorldSectorX = 9;
++    gWorldSectorY = 1;
++    gbWorldSectorZ = 2;
++    tiles.clear();
++    tiles.resize(WORLD_MAX);
++    gpWorldLevelData = tiles.data();
++    length = done = WORLD_MAX / 8;
++    wire.assign(length, 0x81);
++    flags = grids = step = fault = 0;
++    structureCase = false;
++    records = 0;
++    missing = reject = failAlloc = armed = modify = mutate = status = false;
++    trace.clear();
++}
++void capture() {
++    armed = true;
++    SaveBloodSmellAndRevealedStatesFromMapToTempFile();
++    REQUIRE(!armed && gpRevealedMap == owned && owned);
++}
++bool save() { return SaveRevealedStatusArrayToRevealedTempFile(9, 1, 2); }
++bool load() {
++    armed = true;
++    bool ok = LoadRevealedStatusArrayFromRevealedTempFile();
++    armed = false;
++    return ok;
++}
++void retry() {
++    fault = 0;
++    done = length;
++    reject = failAlloc = missing = armed = false;
++    if (owned) {
++        wire.assign(owned, owned + length);
++        trace.clear();
++        REQUIRE(save() && trace == "NOWCF-" && !owned && !gpRevealedMap);
++    }
++    trace.clear();
++    wire.assign(length, 0);
++    REQUIRE(load() && trace == "NEO+RC[]-" && !gpRevealedMap && !owned);
++}
++}
++
++extern "C" {
++void* __real_malloc(size_t);
++void __real_free(void*);
++void* __wrap_malloc(size_t n) {
++    if (!armed || n != length) return __real_malloc(n);
++    armed = false;
++    REQUIRE(!owned);
++    trace += '+';
++    if (failAlloc) return nullptr;
++    auto* p = static_cast<UINT8*>(__real_malloc(n + 2));
++    std::memset(p, 0xa5, n + 2);
++    owned = p + 1;
++    return owned;
++}
++void __wrap_free(void* p) {
++    if (!owned || p != owned) return __real_free(p);
++    REQUIRE(gpRevealedMap == owned && owned[-1] == 0xa5 && owned[length] == 0xa5);
++    trace += '-';
++    __real_free(owned - 1);
++    owned = nullptr;
++}
++[[noreturn]] void __wrap__Z12_FailMessagePKcjS0_S0_(const char* msg, unsigned, const char*, const char*) {
++    REQUIRE(failAlloc && !std::strcmp(msg, "Failed allocating memory for the revealed map"));
++    trace += '!';
++    throw Assertion{};
++}
++void __wrap__Z18GetMapTempFileNamejPcssa(UINT32 type, STR name, INT16 x, INT16 y, INT8 z) {
++    REQUIRE(x == 9 && y == 1 && z == 2 && (type == reveal || type == mods));
++    modify = type == mods;
++    hit(modify ? 'n' : 'N');
++    std::strcpy(name, "A9");
++}
++BOOLEAN __wrap__Z10FileExistsPKc(const char* name) {
++    REQUIRE(!std::strcmp(name, "A9"));
++    hit('E');
++    return !missing;
++}
++HWFILE __wrap__Z8FileOpenPcjhS_(STR name, UINT32 mode, BOOLEAN del, STR profile) {
++    REQUIRE(!std::strcmp(name, "A9") && !del && !profile);
++    REQUIRE(mode == (armed ? (FILE_ACCESS_READ | FILE_OPEN_EXISTING) : (FILE_ACCESS_WRITE | FILE_OPEN_ALWAYS)));
++    hit(modify ? 'o' : 'O');
++    return reject ? 0 : 7;
++}
++BOOLEAN __wrap__Z8FileSeekjjh(HWFILE h, UINT32 n, UINT8 mode) {
++    REQUIRE(h == 7 && !n && mode == FILE_SEEK_FROM_END);
++    hit('s');
++    return TRUE;
++}
++BOOLEAN __wrap__Z8FileReadjPvjPj(HWFILE h, void* p, UINT32 n, UINT32* actual) {
++    REQUIRE(h == 7 && n == length && p == owned && owned == gpRevealedMap);
++    for (unsigned i = 0; i < n; ++i) REQUIRE(!owned[i]);
++    hit('R');
++    std::memcpy(p, wire.data(), done < n ? done : n);
++    *actual = done;
++    return status;
++}
++BOOLEAN __wrap__Z9FileWritejPKvjPj(HWFILE h, const void* p, UINT32 n, UINT32* actual) {
++    REQUIRE(h == 7 && gpRevealedMap == owned);
++    if (modify) {
++        const auto& m = *static_cast<const MODIFY_MAP*>(p);
++        const MODIFY_MAP expected[] = {
++            {0, 12, 34, SLM_BLOOD_SMELL, 0, 0},
++            {0, 8, 17, SLM_DAMAGED_STRUCT, 0x83, 0},
++            {0, 8, 0, SLM_DECAL, 0x8b, 0},
++            {0, 1, 0, SLM_OPENABLE_STRUCT, 0, 0},
++        };
++        static_assert(sizeof(MODIFY_MAP) == 12);
++        REQUIRE(records < (structureCase ? 4u : 1u));
++        REQUIRE(n == sizeof m && !std::memcmp(p, &expected[records], n));
++        REQUIRE(owned[0] == (records ? 1 : 0));
++        if (structureCase) {
++            std::printf("mod %u reveal %u:", records, unsigned(owned[0]));
++            for (unsigned i = 0; i < n; ++i)
++                std::printf("%02x", unsigned(static_cast<const UINT8*>(p)[i]));
++            std::puts("");
++        }
++        ++records;
++        hit('w');
++        *actual = n;
++    } else {
++        REQUIRE(n == length && p == owned && !std::memcmp(p, wire.data(), n));
++        hit('W');
++        *actual = done;
++    }
++    return status;
++}
++void __wrap__Z9FileClosej(HWFILE h) {
++    REQUIRE(h == 7 && gpRevealedMap == owned);
++    hit(modify ? 'c' : 'C');
++}
++BOOLEAN __wrap__Z13SetSectorFlagsshj(INT16 x, INT16 y, UINT8 z, UINT32 type) {
++    REQUIRE(x == 9 && y == 1 && z == 2 && type == (modify ? mods : reveal));
++    REQUIRE(owned && gpRevealedMap == owned);
++    hit(modify ? 'f' : 'F');
++    flags |= type;
++    return FALSE;
++}
++STRUCTURE* __real__Z13FindStructureij(INT32, UINT32);
++STRUCTURE* __wrap__Z13FindStructureij(INT32 i, UINT32 type) {
++    REQUIRE(i >= 0 && i < WORLD_MAX && owned);
++    if (type == STRUCTURE_BASE_TILE) {
++        REQUIRE(i == 0 && owned[0] == 1);
++        hit('D');
++    } else {
++        REQUIRE(type == STRUCTURE_OPENABLE);
++        hit('.');
++    }
++    return structureCase ? __real__Z13FindStructureij(i, type) : nullptr;
++}
++void __wrap__Z15ClearSlantRoofsv() { REQUIRE(owned); hit('['); }
++void __wrap__Z21SetGridNoRevealedFlagi(INT32 i) {
++    REQUIRE(i >= 0 && i < WORLD_MAX && (tiles[i].uiFlags & MAPELEMENT_REVEALED));
++    REQUIRE(owned[i / 8] & (1 << (i % 8)));
++    REQUIRE(!grids || static_cast<unsigned>(i) >= grids);
++    grids = i + 1;
++    hit('G');
++    if (mutate && i == 0) owned[0] = 3;
++}
++void __wrap__Z24ExamineSlantRoofFOVSlotsv() { REQUIRE(owned); hit(']'); }
++}
++
++int main() {
++    trace.reserve(30000);
++    {
++        reset();
++        structureCase = status = true;
++        DB_STRUCTURE db{};
++        db.ubHitPoints = 40;
++        DB_STRUCTURE_REF ref{};
++        ref.pDBStructure = &db;
++        STRUCTURE object{};
++        object.pDBStructureRef = &ref;
++        object.fFlags = STRUCTURE_GENERIC | STRUCTURE_BASE_TILE | STRUCTURE_OPENABLE | STRUCTURE_OPEN;
++        object.ubHitPoints = 17;
++        object.ubDecalFlag = 1;
++        object.sCubeOffset = 4;
++        object.ubWallOrientation = 3;
++        auto& tile = tiles[0];
++        tile.pStructureHead = tile.pStructureTail = &object;
++        tile.ubBloodInfo = 12;
++        tile.ubSmellInfo = 34;
++        tile.uiFlags = MAPELEMENT_REVEALED | MAPELEMENT_STRUCTURE_DAMAGED;
++        capture();
++        REQUIRE(trace == "+noswcfDnoswcfnoswcf.noswcf...............");
++        REQUIRE(records == 4 && flags == mods && owned[0] == 1 && !owned[1]);
++        REQUIRE(object.ubHitPoints == 17 && object.ubDecalFlag && (object.fFlags & STRUCTURE_OPEN));
++        wire = {1, 0};
++        REQUIRE(save() && flags == (mods | reveal) && !gpRevealedMap && !owned);
++        tile.uiFlags &= ~MAPELEMENT_REVEALED;
++        REQUIRE(load() && grids == 1 && !gpRevealedMap && !owned);
++        REQUIRE(tile.uiFlags == (MAPELEMENT_REVEALED | MAPELEMENT_STRUCTURE_DAMAGED));
++        REQUIRE(trace == "+noswcfDnoswcfnoswcf.noswcf...............NOWCF-NEO+RC[G]-");
++        std::printf("structure %s flags %u reveal 0100\n", trace.c_str(), flags);
++        tile.pStructureHead = tile.pStructureTail = nullptr;
++    }
++    for (int cols : {8, 9, 16, 24, 160, 2000, 8}) {
++        reset(cols == 160 ? 160 : 3, cols);
++        for (int i = 0; i < WORLD_MAX; ++i)
++            tiles[i].uiFlags = MAPELEMENT_REVEALED_ROOF |
++                (i < int(length * 8) && (i % 8 == 0 || i % 8 == 7) ? MAPELEMENT_REVEALED : 0);
++        capture();
++        REQUIRE(trace == "+" + std::string(WORLD_MAX, '.') && !std::memcmp(owned, wire.data(), length));
++        for (unsigned i = 0; i < 16; ++i) {
++            SetSectorsRevealedBit(i);
++            SetSectorsRevealedBit(i);
++            wire[i / 8] |= 1 << (i % 8);
++            REQUIRE(!std::memcmp(owned, wire.data(), length));
++        }
++        trace.clear();
++        REQUIRE(save() && trace == "NOWCF-" && flags == reveal && !owned && !gpRevealedMap);
++        for (auto& tile : tiles) tile.uiFlags ^= MAPELEMENT_REVEALED;
++        trace.clear();
++        REQUIRE(load() && !owned && !gpRevealedMap);
++        REQUIRE(trace == "NEO+RC[" + std::string(16 + 2 * (length - 2), 'G') + "]-");
++        for (unsigned i = 0; i < tiles.size(); ++i) {
++            bool bit = i >= length * 8 || (wire[i / 8] & (1 << (i % 8)));
++            REQUIRE(tiles[i].uiFlags == (MAPELEMENT_REVEALED_ROOF | (bit ? MAPELEMENT_REVEALED : 0)));
++        }
++    }
++    for (unsigned byte = 0; byte < 256; ++byte) {
++        reset(1, 8);
++        wire[0] = byte;
++        REQUIRE(load());
++        for (unsigned i = 0; i < 8; ++i)
++            REQUIRE(bool(tiles[i].uiFlags & MAPELEMENT_REVEALED) == bool(byte & (1 << i)));
++    }
++    reset();
++    missing = true;
++    REQUIRE(load() && trace == "NE" && !owned);
++    retry();
++    reset();
++    reject = true;
++    REQUIRE(!load() && trace == "NEO" && !owned);
++    retry();
++    reset();
++    mutate = true;
++    REQUIRE(load() && tiles[1].uiFlags == MAPELEMENT_REVEALED && !tiles[7].uiFlags);
++    for (unsigned n : {0u, 1u, 2u, 3u}) for (bool ok : {false, true}) {
++        reset();
++        done = n;
++        status = ok;
++        REQUIRE(load() == (n == 2));
++        REQUIRE(trace == (n == 2 ? "NEO+RC[GGGG]-" : "NEO+R"));
++        if (n != 2) REQUIRE(owned && owned == gpRevealedMap && owned[0] == (n ? 0x81 : 0) && owned[1] == (n > 1 ? 0x81 : 0));
++        REQUIRE(!flags);
++        retry();
++        reset();
++        capture();
++        wire.assign(length, 0);
++        trace.clear();
++        done = n;
++        status = ok;
++        REQUIRE(save() == (n == 2));
++        REQUIRE(trace == (n == 2 ? "NOWCF-" : "NOWC"));
++        REQUIRE(flags == (n == 2 ? reveal : 0) && (owned != nullptr) == (n != 2));
++        retry();
++    }
++    reset();
++    capture();
++    trace.clear();
++    reject = true;
++    REQUIRE(!save() && trace == "NO" && owned && !flags);
++    retry();
++#ifdef FORCE_ASSERTS_ON
++    for (bool read : {false, true}) {
++        reset();
++        failAlloc = true;
++        try {
++            if (read) load(); else capture();
++            REQUIRE(false);
++        } catch (Assertion&) {
++            REQUIRE(!owned && !gpRevealedMap && trace == (read ? "NEO+!" : "+!"));
++        }
++        retry();
++    }
++#endif
++    for (std::string path : {"NOWCF", "NEO+RC[GGGG]", "+noswcfD................"}) {
++        for (unsigned n = 0; n <= path.size(); ++n) {
++            if (n && path[n - 1] == '+') continue;
++            reset();
++            if (path[1] == 'O') {
++                capture();
++                wire.assign(length, 0);
++                step = 0;
++                trace.clear();
++            }
++            fault = n - (n && path.find('+') < n);
++            try {
++                if (path[0] == '+') {
++                    tiles[0].ubBloodInfo = 12;
++                    tiles[0].ubSmellInfo = 34;
++                    tiles[0].uiFlags = MAPELEMENT_REVEALED | MAPELEMENT_STRUCTURE_DAMAGED;
++                    capture();
++                } else if (path[1] == 'O') REQUIRE(save());
++                else REQUIRE(load());
++                REQUIRE(!n && trace == path + (path[0] == '+' ? "" : "-"));
++            } catch (Interrupted&) {
++                ++throws;
++                REQUIRE(n && trace == path.substr(0, n) && !(flags & reveal));
++                REQUIRE(owned == gpRevealedMap);
++            }
++            retry();
++        }
++    }
++    std::printf("PASS: reveal file sequences: %u, throws: %u\n", cases, throws);
++}

@@ -1,0 +1,527 @@
+diff --git a/TileEngine/SaveLoadMap.cpp b/TileEngine/SaveLoadMap.cpp
+--- a/TileEngine/SaveLoadMap.cpp
++++ b/TileEngine/SaveLoadMap.cpp
+@@ -693,8 +693,71 @@
+ 
+ 
+ 
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++namespace {
++// Scalar event protocol in ja2-core/src/save/map_record.rs.
++enum MapRecordEvent : UINT8 {
++    RecordApply, RecordLoading, RecordTile, RecordImage, RecordSubIndex, RecordSub,
++    RecordGrid, RecordReport, RecordExitX, RecordExitY, RecordExitGrid, RecordExitZ,
++    RecordOpened, RecordWorldSize, RecordFlags, RecordImages, RecordKind, RecordWrite
++};
++static_assert(sizeof(MODIFY_MAP) == 12 && MAPELEMENT_PLAYER_MINE_PRESENT == 8);
++static_assert(SLM_STRUCT == 3 && SLM_OBJECT == 2 && SLM_REMOVE_OBJECT == 10 && SLM_REMOVE_STRUCT == 11);
++static_assert(SLM_REMOVE_ROOF == 14 && SLM_REMOVE_ONROOF == 15 && SLM_EXIT_GRIDS == 19);
++static_assert(SLM_OPENABLE_STRUCT == 20 && SLM_WINDOW_HIT == 21 && SLM_MINE_PRESENT == 22 && SLM_REMOVE_MINE_PRESENT == 23);
++
++void RunMapRecord(UINT32 (*run)(Ja2ObjectWriteHost), INT32 grid = 0, UINT16 index = 0,
++                  INT16 x = 0, INT16 y = 0, UINT8 z = 0, const EXITGRID* exitGrid = nullptr)
++{
++    UINT32 image = 0;
++    UINT16 sub = 0;
++    MODIFY_MAP record{};
++    auto event = [&](UINT8 action, UINT32 value, bool explicitSector) -> UINT32 {
++        switch (action) {
++            case RecordApply: return gfApplyChangesToTempFile;
++            case RecordLoading: return gTacticalStatus.uiFlags & LOADING_SAVED_GAME;
++            case RecordTile: return GetTileType(index, &image);
++            case RecordImage: return image;
++            case RecordSubIndex: return GetSubIndexFromTileIndex(index, &sub);
++            case RecordSub: return sub;
++            case RecordGrid: return static_cast<UINT32>(grid);
++            case RecordReport:
++                ScreenMsg(FONT_MCOLOR_WHITE, MSG_BETAVERSION, L"Called AddExitGridToMapTempFile() without calling ApplyMapChangesToMapTempFile()");
++                return 0;
++            case RecordExitX: return exitGrid->ubGotoSectorX;
++            case RecordExitY: return exitGrid->ubGotoSectorY;
++            case RecordExitGrid: return static_cast<UINT32>(exitGrid->usGridNo);
++            case RecordExitZ: return exitGrid->ubGotoSectorZ;
++            case RecordOpened: return index;
++            case RecordWorldSize: return static_cast<UINT32>(WORLD_MAX);
++            case RecordFlags: return gpWorldLevelData[value].uiFlags;
++            case RecordImages:
++                record.usImageType = static_cast<UINT16>(value);
++                record.usSubImageIndex = static_cast<UINT16>(value >> 16);
++                return 0;
++            case RecordKind:
++                record.ubType = static_cast<UINT8>(value);
++                record.ubExtra = static_cast<UINT8>(value >> 8);
++                record.usHiExitGridNo = static_cast<UINT16>(value >> 16);
++                return 0;
++            case RecordWrite:
++                record.usGridNo = static_cast<INT32>(value);
++                // Lookups and previous writes may have changed the current sector.
++                if (explicitSector)
++                    return SaveModifiedMapStructToMapTempFile(&record, x, y, static_cast<INT8>(z));
++                return SaveModifiedMapStructToMapTempFile(&record, gWorldSectorX, gWorldSectorY, gbWorldSectorZ);
++            default: Assert(false); return 0;
++        }
++    };
++    RunHostedWrite(event, run);
++}
++}
++#endif
+ void AddStructToMapTempFile( INT32 uiMapIndex, UINT16 usIndex )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++    RunMapRecord(ja2_save_map_record_add_struct, uiMapIndex, usIndex);
++#else
+ 	if ( !gfApplyChangesToTempFile )
+ 		return;
+ 
+@@ -720,6 +783,7 @@
+ 
+ 		SaveModifiedMapStructToMapTempFile( &Map, gWorldSectorX, gWorldSectorY, gbWorldSectorZ );
+ 	}
++#endif
+ }
+ 
+ 
+@@ -731,6 +795,9 @@
+ 
+ void AddObjectToMapTempFile( INT32 uiMapIndex, UINT16 usIndex )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++    RunMapRecord(ja2_save_map_record_add_object, uiMapIndex, usIndex);
++#else
+ 	if ( !gfApplyChangesToTempFile )
+ 		return;
+ 
+@@ -756,6 +823,7 @@
+ 
+ 		SaveModifiedMapStructToMapTempFile( &Map, gWorldSectorX, gWorldSectorY, gbWorldSectorZ );
+ 	}
++#endif
+ }
+ 
+ 
+@@ -766,6 +834,9 @@
+ 
+ void AddRemoveObjectToMapTempFile( INT32 uiMapIndex, UINT16 usIndex )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++    RunMapRecord(ja2_save_map_record_remove_object, uiMapIndex, usIndex);
++#else
+ 	MODIFY_MAP Map;
+ 	UINT32	uiType;
+ 	UINT16	usSubIndex;
+@@ -791,11 +862,15 @@
+ 
+ 		SaveModifiedMapStructToMapTempFile( &Map, gWorldSectorX, gWorldSectorY, gbWorldSectorZ );
+ 	}
++#endif
+ }
+ 
+ 
+ void RemoveStructFromMapTempFile( INT32 uiMapIndex, UINT16 usIndex )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++    RunMapRecord(ja2_save_map_record_remove_struct, uiMapIndex, usIndex);
++#else
+ 	MODIFY_MAP Map;
+ 	UINT32	uiType;
+ 	UINT16	usSubIndex;
+@@ -821,10 +896,14 @@
+ 
+ 		SaveModifiedMapStructToMapTempFile( &Map, gWorldSectorX, gWorldSectorY, gbWorldSectorZ );
+ 	}
++#endif
+ }
+ 
+ void RemoveRoofFromMapTempFile( INT32 uiMapIndex, UINT16 usIndex )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++    RunMapRecord(ja2_save_map_record_remove_roof, uiMapIndex, usIndex);
++#else
+ 	MODIFY_MAP Map;
+ 	UINT32	uiType;
+ 	UINT16	usSubIndex;
+@@ -850,10 +929,14 @@
+ 
+ 		SaveModifiedMapStructToMapTempFile( &Map, gWorldSectorX, gWorldSectorY, gbWorldSectorZ );
+ 	}
++#endif
+ }
+ 
+ void RemoveOnRoofFromMapTempFile( INT32 uiMapIndex, UINT16 usIndex )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++    RunMapRecord(ja2_save_map_record_remove_on_roof, uiMapIndex, usIndex);
++#else
+ 	MODIFY_MAP Map;
+ 	UINT32	uiType;
+ 	UINT16	usSubIndex;
+@@ -879,6 +962,7 @@
+ 
+ 		SaveModifiedMapStructToMapTempFile( &Map, gWorldSectorX, gWorldSectorY, gbWorldSectorZ );
+ 	}
++#endif
+ }
+ 
+ 
+@@ -891,6 +975,9 @@
+ // sevenfm
+ void SaveMineFlagFromMapToTempFile()
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++    RunMapRecord(ja2_save_map_record_mines);
++#else
+ 	MODIFY_MAP Map;
+ 	INT32	cnt;	
+ 
+@@ -904,16 +991,21 @@
+ 			SaveModifiedMapStructToMapTempFile( &Map, gWorldSectorX, gWorldSectorY, gbWorldSectorZ );
+ 		}
+ 	}
++#endif
+ }
+ 
+ void RemoveMineFlagFromMapTempFile( INT32 usGridNo)
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++    RunMapRecord(ja2_save_map_record_remove_mine, usGridNo);
++#else
+ 	MODIFY_MAP Map;
+ 
+ 	memset( &Map, 0, sizeof( MODIFY_MAP ) );
+ 	Map.usGridNo	= usGridNo;
+ 	Map.ubType			= SLM_REMOVE_MINE_PRESENT;
+ 	SaveModifiedMapStructToMapTempFile( &Map, gWorldSectorX, gWorldSectorY, gbWorldSectorZ );
++#endif
+ }
+ 
+ #ifdef P710_RUST_SAVE
+@@ -1469,6 +1561,9 @@
+ 
+ void AddStructToUnLoadedMapTempFile( INT32 uiMapIndex, UINT16 usIndex, INT16 sSectorX, INT16 sSectorY, UINT8 ubSectorZ  )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++    RunMapRecord(ja2_save_map_record_sector_add_struct, uiMapIndex, usIndex, sSectorX, sSectorY, ubSectorZ);
++#else
+ 	MODIFY_MAP Map;
+ 	UINT32	uiType;
+ 	UINT16	usSubIndex;
+@@ -1492,10 +1587,14 @@
+ 
+ 		SaveModifiedMapStructToMapTempFile( &Map, sSectorX, sSectorY, ubSectorZ );
+ 	}
++#endif
+ }
+ 
+ void AddObjectToUnLoadedMapTempFile( INT32 uiMapIndex, UINT16 usIndex, INT16 sSectorX, INT16 sSectorY, UINT8 ubSectorZ  )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++    RunMapRecord(ja2_save_map_record_sector_add_object, uiMapIndex, usIndex, sSectorX, sSectorY, ubSectorZ);
++#else
+ 	MODIFY_MAP Map;
+ 	UINT32	uiType;
+ 	UINT16	usSubIndex;
+@@ -1518,11 +1617,15 @@
+ 
+ 		SaveModifiedMapStructToMapTempFile( &Map, sSectorX, sSectorY, ubSectorZ );
+ 	}
++#endif
+ }
+ 
+ 
+ void RemoveStructFromUnLoadedMapTempFile( INT32 uiMapIndex, UINT16 usIndex, INT16 sSectorX, INT16 sSectorY, UINT8 ubSectorZ  )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++    RunMapRecord(ja2_save_map_record_sector_remove_struct, uiMapIndex, usIndex, sSectorX, sSectorY, ubSectorZ);
++#else
+ 	MODIFY_MAP Map;
+ 	UINT32	uiType;
+ 	UINT16	usSubIndex;
+@@ -1545,11 +1648,15 @@
+ 
+ 		SaveModifiedMapStructToMapTempFile( &Map, sSectorX, sSectorY, ubSectorZ );
+ 	}
++#endif
+ }
+ 
+ 
+ void AddRemoveObjectToUnLoadedMapTempFile( INT32 uiMapIndex, UINT16 usIndex, INT16 sSectorX, INT16 sSectorY, UINT8 ubSectorZ  )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++    RunMapRecord(ja2_save_map_record_sector_remove_object, uiMapIndex, usIndex, sSectorX, sSectorY, ubSectorZ);
++#else
+ 	MODIFY_MAP Map;
+ 	UINT32	uiType;
+ 	UINT16	usSubIndex;
+@@ -1572,11 +1679,15 @@
+ 
+ 		SaveModifiedMapStructToMapTempFile( &Map, sSectorX, sSectorY, ubSectorZ );
+ 	}
++#endif
+ }
+ 
+ 
+ void AddExitGridToMapTempFile( INT32 usGridNo, EXITGRID *pExitGrid, INT16 sSectorX, INT16 sSectorY, UINT8 ubSectorZ )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++    RunMapRecord(ja2_save_map_record_exit_grid, usGridNo, 0, sSectorX, sSectorY, ubSectorZ, pExitGrid);
++#else
+ 	MODIFY_MAP Map;
+ 
+ 	if( !gfApplyChangesToTempFile )
+@@ -1601,6 +1712,7 @@
+ 	Map.ubType		= SLM_EXIT_GRIDS;
+ 
+ 	SaveModifiedMapStructToMapTempFile( &Map, sSectorX, sSectorY, ubSectorZ );
++#endif
+ }
+ 
+ BOOLEAN RemoveGraphicFromTempFile( INT32 uiMapIndex, UINT16 usIndex, INT16 sSectorX, INT16 sSectorY, UINT8 ubSectorZ )
+@@ -1698,6 +1810,9 @@
+ 
+ void AddOpenableStructStatusToMapTempFile( INT32 uiMapIndex, BOOLEAN fOpened )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++    RunMapRecord(ja2_save_map_record_openable, uiMapIndex, fOpened);
++#else
+ 	MODIFY_MAP Map;
+ 
+ 	memset( &Map, 0, sizeof( MODIFY_MAP ) );
+@@ -1708,10 +1823,14 @@
+ 	Map.ubType = SLM_OPENABLE_STRUCT;
+ 
+ 	SaveModifiedMapStructToMapTempFile( &Map, gWorldSectorX, gWorldSectorY, gbWorldSectorZ );
++#endif
+ }
+ 
+ void AddWindowHitToMapTempFile( INT32 uiMapIndex )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++    RunMapRecord(ja2_save_map_record_window, uiMapIndex);
++#else
+ 	MODIFY_MAP Map;
+ 
+ 	memset( &Map, 0, sizeof( MODIFY_MAP ) );
+@@ -1720,6 +1839,7 @@
+ 	Map.ubType = SLM_WINDOW_HIT;
+ 
+ 	SaveModifiedMapStructToMapTempFile( &Map, gWorldSectorX, gWorldSectorY, gbWorldSectorZ );
++#endif
+ }
+ 
+ BOOLEAN ModifyWindowStatus( INT32 uiMapIndex )
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1446,6 +1446,23 @@
+   add_test(NAME save.mapfiles_dispatch COMMAND p710_native_map_file_save_tests --mapfiles-dispatch)
+ endif()
+ 
++add_executable(p710_native_map_record_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_map_record_tests.cpp")
++target_link_libraries(p710_native_map_record_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++foreach(symbol IN ITEMS
++    _Z11GetTileTypetPj
++    _Z24GetSubIndexFromTileIndextPt
++    _Z9ScreenMsgthPKwz
++    _Z18GetMapTempFileNamejPcssa
++    _Z8FileOpenPcjhS_
++    _Z8FileSeekjjh
++    _Z9FileWritejPKvjPj
++    _Z9FileClosej
++    _Z13SetSectorFlagsshj)
++  target_link_options(p710_native_map_record_tests PRIVATE "LINKER:--wrap=${symbol}")
++endforeach()
++add_test(NAME save.map_record_matrix COMMAND p710_native_map_record_tests)
+ add_executable(p710_native_map_apply_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_map_apply_tests.cpp")
+ target_link_libraries(p710_native_map_apply_tests PRIVATE
+diff --git a/tests/native-core/native_map_record_tests.cpp b/tests/native-core/native_map_record_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_map_record_tests.cpp
+@@ -0,0 +1,184 @@
++#include "GameSettings.h"
++#include "Items.h"
++#include "strategicmap.h"
++#include "Tactical Save.h"
++#include "Campaign Types.h"
++#include "SaveLoadMap.h"
++#include "FileMan.h"
++#include "Overhead.h"
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <cwchar>
++#include <string>
++#include <vector>
++
++namespace {
++constexpr UINT32 type=SF_MAP_MODIFICATIONS_TEMP_FILE_EXISTS;
++constexpr UINT16 tileIndex=65535;
++constexpr UINT8 kinds[]={SLM_STRUCT,SLM_OBJECT,SLM_REMOVE_OBJECT,SLM_REMOVE_STRUCT,
++    SLM_REMOVE_ROOF,SLM_REMOVE_ONROOF,SLM_MINE_PRESENT,SLM_REMOVE_MINE_PRESENT,
++    SLM_STRUCT,SLM_OBJECT,SLM_REMOVE_STRUCT,SLM_REMOVE_OBJECT,SLM_EXIT_GRIDS,
++    SLM_OPENABLE_STRUCT,SLM_WINDOW_HIT};
++static_assert(sizeof(MODIFY_MAP)==12);
++std::string trace;
++unsigned cases,throws,writes,flags,op;
++int fail;
++char fault;
++BOOLEAN raw;
++INT32 grid;
++EXITGRID target;
++struct Fault {char at;};
++struct Sector {INT16 x,y;INT8 z;};
++constexpr Sector current{9,1,-1},afterLookup{-101,210,-128},specified{32767,-32768,-2};
++Sector expected;
++bool scanning;
++std::vector<INT32> mineGrids;
++void check(bool ok,int line) {
++    if (!ok) {
++        std::fprintf(stderr,"map record case %u op %u line %d: %s\n",cases,op,line,trace.c_str());
++        std::abort();
++    }
++}
++#define REQUIRE(x) check((x),__LINE__)
++void hit(char c) {
++    trace+=c;
++    if (fault==c) {fault=0;throw Fault{c};}
++}
++void sector(Sector s) {
++    gWorldSectorX=s.x;gWorldSectorY=s.y;gbWorldSectorZ=s.z;
++}
++bool tile() {return op<6 || (op>=8 && op<12);}
++bool explicitSector() {return op>=8 && op<=12;}
++void reset(unsigned which) {
++    ++cases;op=which;trace.clear();writes=flags=0;fail=fault=0;
++    raw=255;grid=INT32_MIN;scanning=false;
++    sector(current);
++    expected=explicitSector()?specified:tile()?afterLookup:current;
++    ApplyMapChangesToMapTempFile(2);gTacticalStatus.uiFlags=~UINT32(LOADING_SAVED_GAME);
++    target.usGridNo=-1985229329; // 0x89abcdef
++    target.ubGotoSectorX=0xf1;target.ubGotoSectorY=0xa2;target.ubGotoSectorZ=0xfe;
++    guiWorldCols=1;guiWorldRows=1;gpWorldLevelData[0].uiFlags=0xffff;mineGrids={0};
++}
++void invoke() {
++    using Local=void(*)(INT32,UINT16);
++    using Remote=void(*)(INT32,UINT16,INT16,INT16,UINT8);
++    const Local local[]={AddStructToMapTempFile,AddObjectToMapTempFile,AddRemoveObjectToMapTempFile,
++        RemoveStructFromMapTempFile,RemoveRoofFromMapTempFile,RemoveOnRoofFromMapTempFile};
++    const Remote remote[]={AddStructToUnLoadedMapTempFile,AddObjectToUnLoadedMapTempFile,
++        RemoveStructFromUnLoadedMapTempFile,AddRemoveObjectToUnLoadedMapTempFile};
++    if(op<6) local[op](grid,tileIndex);
++    else if(op==6) SaveMineFlagFromMapToTempFile();
++    else if(op==7) RemoveMineFlagFromMapTempFile(grid);
++    else if(op<12) remote[op-8](grid,tileIndex,specified.x,specified.y,254);
++    else if(op==12) AddExitGridToMapTempFile(grid,&target,specified.x,specified.y,254);
++    else if(op==13) AddOpenableStructStatusToMapTempFile(grid,raw);
++    else AddWindowHitToMapTempFile(grid);
++}
++void verify(const void* data) {
++    REQUIRE(op!=6 || writes<mineGrids.size());
++    MODIFY_MAP want{};
++    want.ubType=kinds[op];want.usGridNo=op==6?mineGrids[writes]:grid;
++    if(tile()) {want.usImageType=0xba98;want.usSubImageIndex=0xef01;}
++    if(op==12) {
++        want.usImageType=0xa2f1;want.ubExtra=254;
++        const auto dest=static_cast<UINT32>(target.usGridNo);
++        want.usSubImageIndex=UINT16(dest%65536);want.usHiExitGridNo=UINT16(dest/65536);
++    }
++    if(op==13) want.usImageType=raw;
++    REQUIRE(!std::memcmp(data,&want,12));
++}
++}
++
++extern "C" {
++BOOLEAN __wrap__Z11GetTileTypetPj(UINT16 i,UINT32* out) {
++    REQUIRE(i==tileIndex && out);hit('T');sector({11,22,33});
++    if(fail==1)return FALSE;
++    *out=0xfedcba98;return 2;
++}
++BOOLEAN __wrap__Z24GetSubIndexFromTileIndextPt(UINT16 i,UINT16* out) {
++    REQUIRE(i==tileIndex && out);hit('S');sector(afterLookup);
++    if(fail==2)return FALSE;
++    *out=0xef01;return 255;
++}
++void __wrap__Z9ScreenMsgthPKwz(UINT16 color,UINT8 priority,const wchar_t* text,...) {
++    REQUIRE(color==208 && priority==6);
++    REQUIRE(!std::wcscmp(text,L"Called AddExitGridToMapTempFile() without calling ApplyMapChangesToMapTempFile()"));
++    hit('M');
++}
++void __wrap__Z18GetMapTempFileNamejPcssa(UINT32 t,STR path,INT16 x,INT16 y,INT8 z) {
++    REQUIRE(t==type && x==expected.x && y==expected.y && z==expected.z);
++    hit('N');std::strcpy(path,"record");sector({1,1,1});
++}
++HWFILE __wrap__Z8FileOpenPcjhS_(STR path,UINT32 mode,BOOLEAN del,STR profile) {
++    REQUIRE(!std::strcmp(path,"record") && mode==(FILE_ACCESS_WRITE|FILE_OPEN_ALWAYS) && !del && !profile);
++    hit('O');return fail==3?0:42;
++}
++BOOLEAN __wrap__Z8FileSeekjjh(HWFILE h,UINT32 n,UINT8 origin) {
++    REQUIRE(h==42 && !n && origin==FILE_SEEK_FROM_END);hit('E');return FALSE;
++}
++BOOLEAN __wrap__Z9FileWritejPKvjPj(HWFILE h,const void* data,UINT32 n,UINT32* out) {
++    REQUIRE(h==42 && n==12 && out);verify(data);hit('W');++writes;
++    *out=fail==4 || (scanning && writes==1)?5:12;
++    if(scanning && writes==1) {
++        guiWorldCols=257;guiWorldRows=256;
++        gpWorldLevelData[1].uiFlags|=MAPELEMENT_PLAYER_MINE_PRESENT;
++        expected=afterLookup;sector(expected);
++    }
++    return fail==5?FALSE:TRUE;
++}
++void __wrap__Z9FileClosej(HWFILE h) {REQUIRE(h==42);hit('C');}
++BOOLEAN __wrap__Z13SetSectorFlagsshj(INT16 x,INT16 y,UINT8 z,UINT32 t) {
++    REQUIRE(t==type && x==expected.x && y==expected.y && z==UINT8(expected.z));
++    hit('F');++flags;
++    if(scanning) {expected=current;sector(current);}
++    return FALSE;
++}
++}
++
++int main() {
++    std::vector<MAP_ELEMENT> world(257*256+1);
++    gpWorldLevelData=world.data();
++    for(unsigned k=0;k<15;++k) {
++        reset(k);
++        const std::string prefix=tile()?"TS":"";
++        const auto full=prefix+"NOEWCF";
++        for(int apply:{0,1,2,255}) for(int load:{0,1}) {
++            reset(k);ApplyMapChangesToMapTempFile(apply);
++            gTacticalStatus.uiFlags=load?LOADING_SAVED_GAME:0;
++            bool blocked=(k<6 && !apply) || ((tile() || k==12) && load);
++            if(k==12 && (!apply || load))
++                AddExitGridToMapTempFile(grid,nullptr,1,1,0);
++            else invoke();
++            REQUIRE(trace==(k==12&&!apply?"M":blocked?"":full));
++        }
++        for(int error=tile()?1:3;error<=5;++error) {
++            reset(k);fail=error;invoke();
++            REQUIRE(trace==(error==1?"T":error==2?"TS":error==3?prefix+"NO":error==4?prefix+"NOEWC":full));
++            reset(k);grid=INT32_MAX;invoke();REQUIRE(trace==full && writes==1 && flags==1);
++        }
++        for(char c:full+(k==12?"M":"")) {
++            reset(k);fault=c;
++            if(c=='M') ApplyMapChangesToMapTempFile(FALSE);
++            try {invoke();REQUIRE(false);}
++            catch(const Fault& e) {
++                ++throws;REQUIRE(e.at==c && !fault && trace==(c=='M'?"M":full.substr(0,full.find(c)+1)));
++                REQUIRE(!flags && writes==unsigned(c=='C'||c=='F'));
++            }
++            reset(k);invoke();REQUIRE(trace==full && writes==1 && flags==1);
++        }
++    }
++    for(int value=0;value<=255;++value) {
++        reset(13);raw=value;grid=65536;invoke();REQUIRE(trace=="NOEWCF");
++    }
++    for(INT32 dest:{INT32_MIN,-1,0,65535,65536,INT32_MAX}) {
++        reset(12);target.usGridNo=dest;invoke();REQUIRE(trace=="NOEWCF");
++    }
++    reset(6);guiWorldRows=0;invoke();REQUIRE(trace.empty());
++    reset(6);world[0].uiFlags=0xfff7;invoke();REQUIRE(trace.empty());
++    reset(6);scanning=true;mineGrids={0,1,65536,257*256-1};
++    world[65536].uiFlags=world[257*256-1].uiFlags=world[257*256].uiFlags=MAPELEMENT_PLAYER_MINE_PRESENT;
++    invoke();REQUIRE(trace=="NOEWCNOEWCFNOEWCFNOEWCF" && writes==4 && flags==3);
++    gpWorldLevelData=nullptr;
++    std::printf("PASS: map record sequences: %u, throws: %u\n",cases,throws);
++}

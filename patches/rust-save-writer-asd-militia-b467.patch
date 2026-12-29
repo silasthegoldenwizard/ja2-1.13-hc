@@ -1,0 +1,300 @@
+diff --git a/Strategic/ASD.cpp b/Strategic/ASD.cpp
+--- a/Strategic/ASD.cpp
++++ b/Strategic/ASD.cpp
+@@ -94,8 +94,30 @@
+ 	EnemyHeliInit( );
+ }
+ 
++#ifdef P710_RUST_SAVE
++#include "ObjectWriteHost.h"
++#endif
+ BOOLEAN SaveASDData( HWFILE hwFile )
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(ASD_MONEY == 0 && ASD_RESOURCE_MAX == 6 && sizeof(ENEMY_HELI) == 12);
++    UINT32 written = 0, size = 0;
++    auto write = [&](const auto& data) { return FileWrite(hwFile, &data, sizeof(data), &written); };
++    auto action = [&](uint8_t op, uint32_t index, bool) -> uint32_t {
++        switch (op) {
++        case 0: return write(gASDResource[index]);
++        case 1: return write(gASDResource_Ordered[index]);
++        case 2: return write(gASD_Flags);
++        case 3:
++            size = static_cast<UINT32>(gEnemyHeliVector.size());
++            return size;
++        case 4: return write(size);
++        case 5: return write(gEnemyHeliVector[index]);
++        default: return 0;
++        }
++    };
++    return RunHostedWrite(action, ja2_save_asd_write);
++#else
+ 	UINT32 uiNumBytesWritten = 0;
+ 
+ 	// ASD data
+@@ -123,6 +145,7 @@
+ 	}
+ 
+ 	return TRUE;
++#endif
+ }
+ 
+ BOOLEAN LoadASDData(CHAR8** ppBuffer)
+diff --git a/Strategic/MilitiaIndividual.cpp b/Strategic/MilitiaIndividual.cpp
+--- a/Strategic/MilitiaIndividual.cpp
++++ b/Strategic/MilitiaIndividual.cpp
+@@ -34,9 +34,35 @@
+ 	this->history.clear();
+ }
+ 
++#ifdef P710_RUST_SAVE
++#include "ObjectWriteHost.h"
++#include <optional>
++#endif
+ BOOLEAN
+ MILITIA::Save( HWFILE hFile )
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(SIZEOF_MILITIA_POD == 36 && sizeof(MILITIA_BATTLEREPORT) == 8);
++    UINT32 written = 0, size = 0;
++    // The count write can replace the vector. Defer both iterators until it returns.
++    std::optional<std::vector<MILITIA_BATTLEREPORT>::iterator> it, end;
++    auto action = [&](uint8_t op, uint32_t, bool) -> uint32_t {
++        switch (op) {
++        case 0: return FileWrite(hFile, this, SIZEOF_MILITIA_POD, &written);
++        case 1:
++            size = static_cast<UINT32>(history.size());
++            return FileWrite(hFile, &size, sizeof(size), &written);
++        case 2:
++            end.emplace(history.end());
++            it.emplace(history.begin());
++            return *it != *end;
++        case 3: return FileWrite(hFile, &(**it), sizeof(MILITIA_BATTLEREPORT), &written);
++        case 4: return ++(*it) != *end;
++        default: return 0;
++        }
++    };
++    return RunHostedWrite(action, ja2_save_militia_record_write);
++#else
+ 	UINT32 uiNumBytesWritten = 0;
+ 	
+ 	if ( !FileWrite( hFile, this, SIZEOF_MILITIA_POD, &uiNumBytesWritten ) )
+@@ -55,6 +81,7 @@
+ 	}
+ 
+ 	return(TRUE);
++#endif
+ }
+ 
+ BOOLEAN
+@@ -258,6 +285,26 @@
+ 
+ BOOLEAN SaveIndividualMilitiaData( HWFILE hwFile )
+ {
++#ifdef P710_RUST_SAVE
++    UINT32 written = 0, size = 0;
++    // The count write can replace the vector. Defer both iterators until it returns.
++    std::optional<std::vector<MILITIA>::iterator> it, end;
++    auto action = [&](uint8_t op, uint32_t, bool) -> uint32_t {
++        switch (op) {
++        case 1:
++            size = static_cast<UINT32>(gIndividualMilitiaVector.size());
++            return FileWrite(hwFile, &size, sizeof(size), &written);
++        case 2:
++            end.emplace(gIndividualMilitiaVector.end());
++            it.emplace(gIndividualMilitiaVector.begin());
++            return *it != *end;
++        case 3: return (**it).Save(hwFile);
++        case 4: return ++(*it) != *end;
++        default: return 0;
++        }
++    };
++    return RunHostedWrite(action, ja2_save_individual_militia_write);
++#else
+ 	UINT32 uiNumBytesWritten = 0;
+ 		
+ 	// in order to save a vector, we first save its size and then its content
+@@ -273,6 +320,7 @@
+ 	}
+ 
+ 	return TRUE;
++#endif
+ }
+ 
+ void InitIndividualMilitiaData()
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -395,6 +395,7 @@
+                           "${P710_ENGINE_ROOT}/Strategic/Strategic Movement.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/LuaInitNPCs.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Map Screen Interface Map.cpp"
++                          "${P710_ENGINE_ROOT}/Strategic/ASD.cpp" "${P710_ENGINE_ROOT}/Strategic/MilitiaIndividual.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/MilitiaSquads.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Scheduling.cpp"
+                           "${P710_ENGINE_ROOT}/Strategic/Queen Command.cpp"
+@@ -1038,6 +1039,16 @@
+   add_test(NAME save.general_span_dispatch COMMAND p710_native_general_save_tests --general-span-dispatch)
+   add_test(NAME save.general_dispatch COMMAND p710_native_general_save_tests --general-dispatch)
+ endif()
++
++add_executable(p710_native_asd_militia_write_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_asd_militia_write_tests.cpp")
++target_link_libraries(p710_native_asd_militia_write_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++target_link_options(p710_native_asd_militia_write_tests PRIVATE "LINKER:--wrap=_Z9FileWritejPKvjPj" "LINKER:--wrap=_Z9FileClosej")
++if(P710_RUST_SAVE)
++  target_compile_definitions(p710_native_asd_militia_write_tests PRIVATE P710_RUST_SAVE)
++endif()
++add_test(NAME save.asd_militia_write_matrix COMMAND p710_native_asd_militia_write_tests)
+ 
+ add_executable(p710_native_history_write_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_history_write_tests.cpp")
+diff --git a/tests/native-core/native_asd_militia_write_tests.cpp b/tests/native-core/native_asd_militia_write_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_asd_militia_write_tests.cpp
+@@ -0,0 +1,143 @@
++#include "GameSettings.h"
++#include "ASD.h"
++#include "MilitiaIndividual.h"
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++extern INT32 gASDResource[ASD_RESOURCE_MAX], gASDResource_Ordered[ASD_RESOURCE_MAX];
++extern UINT32 gASD_Flags;
++
++namespace {
++static_assert(ASD_MONEY==0 && ASD_RESOURCE_MAX==6 && sizeof(ENEMY_HELI)==12);
++static_assert(SIZEOF_MILITIA_POD==36 && sizeof(MILITIA_BATTLEREPORT)==8);
++struct Failure {unsigned step;};
++struct Scenario {unsigned helicopters, before, after, reports;};
++Scenario scene;
++unsigned cases, step, fault, code, mode, owner, part;
++bool throwing;
++UINT32 *previous, reported;
++std::vector<MILITIA> incoming;
++std::vector<MILITIA_BATTLEREPORT> replacement;
++void check(bool ok) {
++    if (!ok) { std::fprintf(stderr,"division case %u step %u\n",cases,step); std::abort(); }
++}
++void expect(const void* ptr,unsigned n,unsigned seed) {
++    unsigned char image[36];
++    std::memset(image,seed,sizeof image);
++    check(n<=sizeof image && !std::memcmp(ptr,image,n));
++}
++unsigned reports(unsigned i) {return i==1 ? 0 : scene.reports+i;}
++unsigned writes() {
++    unsigned n=15+scene.helicopters;
++    for (unsigned i=0;i<scene.after;i++) n+=2+reports(i);
++    return n;
++}
++void observe(const void* ptr,UINT32 n,UINT32* out) {
++    auto& helis=gEnemyHeliVector;
++    auto& people=gIndividualMilitiaVector;
++    const unsigned outer=15+scene.helicopters;
++    if (step==1 || step==outer || (step>outer && !part)) {
++        previous=out;
++        reported=0;
++    }
++    check(out==previous && *out==reported);
++    if (step<=12) {
++        auto& value=step<=6 ? gASDResource[step-1] : gASDResource_Ordered[step-7];
++        check(ptr==&value && n==4 && value==-INT32(100+step));
++        if (step<6) gASDResource[step]=-INT32(101+step);
++        else if (step<12) gASDResource_Ordered[step-6]=-INT32(101+step);
++        else gASD_Flags=0xabcdef98;
++    } else if (step==13) {
++        check(ptr==&gASD_Flags && n==4 && gASD_Flags==0xabcdef98);
++        helis.resize(scene.helicopters);
++    } else if (step==14) {
++        check(n==4 && ptr!=out && *static_cast<const UINT32*>(ptr)==scene.helicopters);
++        helis.reserve(scene.helicopters+2);
++        helis.resize(scene.helicopters+1);
++        for (auto& h:helis) std::memset(&h,61,sizeof h);
++    } else if (step<outer) {
++        const unsigned i=step-15;
++        check(ptr==&helis[i] && n==12);
++        expect(ptr,n,61+i);
++        if (!i) helis.emplace_back(); // capacity reserved before borrowing the first entry
++        if (i+1<scene.helicopters) std::memset(&helis[i+1],62+i,12);
++    } else if (step==outer) {
++        check(n==4 && ptr!=out && *static_cast<const UINT32*>(ptr)==scene.before);
++        people.swap(incoming); // before begin/end, including empty-to-full and full-to-empty
++    } else {
++        check(owner<scene.after);
++        auto& m=people[owner];
++        const unsigned count=reports(owner);
++        if (!part) {
++            check(ptr==&m && n==36 && m.endOfPOD==45);
++            expect(ptr,n,71+owner);
++            if (owner+1<scene.after) std::memset(static_cast<void*>(&people[owner+1]),72+owner,36);
++            m.history.resize(count ? 0 : 3);
++        } else if (part==1) {
++            check(n==4 && ptr!=out && *static_cast<const UINT32*>(ptr)==(count ? 0u : 3u));
++            replacement.resize(count);
++            for (auto& r:replacement) std::memset(static_cast<void*>(&r),31,sizeof r);
++            m.history.swap(replacement); // before either report iterator is obtained
++        } else {
++            unsigned j=part-2;
++            check(j<count && ptr==&m.history[j] && n==8);
++            expect(ptr,n,31+j);
++            if (j+1<count) std::memset(static_cast<void*>(&m.history[j+1]),32+j,8);
++        }
++        if (++part==2+count) {++owner;part=0;}
++    }
++}
++void run(unsigned at=0,unsigned rc=1,unsigned len=0,bool raises=false) {
++    ++cases; step=owner=part=0;fault=at;code=rc;mode=len;throwing=raises;
++    for (auto& x:gASDResource) x=0;
++    for (auto& x:gASDResource_Ordered) x=0;
++    gASDResource[0]=-101;gASD_Flags=0;
++    gEnemyHeliVector.resize(scene.helicopters ? 0 : 2);
++    gIndividualMilitiaVector.clear();gIndividualMilitiaVector.resize(scene.before);
++    incoming.clear();incoming.resize(scene.after);
++    for (auto& m:incoming) {
++        std::memset(static_cast<void*>(&m),71,36);
++        m.endOfPOD=45;m.history.resize(1);
++    }
++    try {
++        const bool ok=SaveASDData(29) && SaveIndividualMilitiaData(29);
++        check(!raises && ok==(rc!=0));
++    } catch (Failure e) { check(raises && e.step==at); }
++    check(step==((raises || !rc) ? at : writes()));
++    if (step==writes()) {
++        check(owner==scene.after && !part && gIndividualMilitiaVector.size()==owner);
++        for (unsigned i=0;i<owner;i++) {
++            auto& m=gIndividualMilitiaVector[i];
++            expect(&m,36,71+i);
++            check(m.endOfPOD==45 && m.history.size()==reports(i));
++            for (unsigned j=0;j<reports(i);j++) expect(&m.history[j],8,31+j);
++        }
++        for (unsigned i=0;i<scene.helicopters;i++) expect(&gEnemyHeliVector[i],12,61+i);
++    }
++}
++}
++extern "C" void __wrap__Z9FileClosej(HWFILE) {check(false);}
++extern "C" BOOLEAN __wrap__Z9FileWritejPKvjPj(HWFILE f,const void* ptr,UINT32 n,UINT32* out) {
++    check(f==29 && ptr && out && ++step<=writes());
++    observe(ptr,n,out);
++    const UINT32 lengths[]={n,0,n-1,n+1,0xffffffffu};
++    *out=reported=step==fault ? lengths[mode] : n;
++    const unsigned result=step==fault ? code : 1;
++    if (throwing && step==fault) throw Failure{step};
++    return result;
++}
++int main() {
++    constexpr Scenario scenarios[]={{0,3,0,0},{1,0,1,0},{3,1,3,2},{2,2,2,1}};
++    for (auto s:scenarios) {
++        scene=s;
++        for (unsigned at=1;at<=writes();at++)
++            for (unsigned rc:{0u,1u,2u,255u})
++                for (unsigned len=0;len<5;len++)
++                    for (int raises=0;raises<2;raises++) {
++                        run(at,rc,len,raises!=0);
++                        run();
++                    }
++    }
++    scene={1025,0,1,1025};run();
++    std::printf("PASS: %u division writes, fixed helicopter count and live militia iterators\n",cases);
++}

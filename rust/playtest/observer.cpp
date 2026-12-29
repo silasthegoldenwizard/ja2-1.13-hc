@@ -1,4 +1,27 @@
 #include "types.h"
+#ifdef JA2_TEST_POOL_INSERT
+#include "Overhead.h"
+#include "Handle Items.h"
+// Count cross-unit callers (map placement and pool refresh) independently
+// of the Rust export and its callback. Local drops do not cross this link.
+extern "C" {
+void count_ja2_save_pool_insert_add(void*);
+void count_ja2_save_pool_insert_indexed(void*);
+decltype(AddItemToPool) __real__Z13AddItemToPooliP10OBJECTTYPEahtas;
+decltype(AddItemToPoolAndGetIndex) __real__Z24AddItemToPoolAndGetIndexiP10OBJECTTYPEahta9SoldierIDPi;
+OBJECTTYPE* __wrap__Z13AddItemToPooliP10OBJECTTYPEahtas(
+    INT32 grid, OBJECTTYPE* obj, INT8 visible, UINT8 level, UINT16 flags, INT8 height, INT16 soldier) {
+    count_ja2_save_pool_insert_add(__builtin_extract_return_addr(__builtin_return_address(0)));
+    return __real__Z13AddItemToPooliP10OBJECTTYPEahtas(grid, obj, visible, level, flags, height, soldier);
+}
+OBJECTTYPE* __wrap__Z24AddItemToPoolAndGetIndexiP10OBJECTTYPEahta9SoldierIDPi(
+    INT32 grid, OBJECTTYPE* obj, INT8 visible, UINT8 level, UINT16 flags, INT8 height, SoldierID soldier, INT32* index) {
+    count_ja2_save_pool_insert_indexed(__builtin_extract_return_addr(__builtin_return_address(0)));
+    return __real__Z24AddItemToPoolAndGetIndexiP10OBJECTTYPEahta9SoldierIDPi(
+        grid, obj, visible, level, flags, height, soldier, index);
+}
+}
+#endif
 #ifdef JA2_TEST_RUST_CALLS
 #include "FileManIO.h"
 #endif
@@ -1267,18 +1290,22 @@ extern thread_local unsigned long long utf16Writes[2];
 // soldier slots and before the mail list. Later map files cannot substitute.
 extern thread_local uint32_t profileSteps;
 extern thread_local unsigned long long soldierSlots, embeddedPrefixes, mailLists, mapFiles, knowledgeFields, npcLists, savedTables;
+extern thread_local unsigned long long completedMailSections;
+void resetMailSection();
 namespace embedded_calls {
 struct Load {
-    unsigned long long slots, mail, before;
+    unsigned long long slots, mail, before, sections;
     HWFILE file;
     unsigned completed, prefixes[3];
     bool active, failed;
 
     void begin() {
+        resetMailSection();
         *this = {};
         active = true;
         slots = soldierSlots;
         mail = mailLists;
+        sections = completedMailSections;
     }
     void opened(const char* path, UINT32 mode, HWFILE handle) {
         if (!active || soldierSlots - slots != 1284 || mailLists != mail ||
@@ -1298,7 +1325,8 @@ struct Load {
         file = 0;
     }
     void finish() {
-        failed |= !active || file || completed != 3 || mailLists - mail != 1;
+        failed |= !active || file || completed != 3 || mailLists - mail != 1 ||
+                  completedMailSections - sections != 1;
         active = false;
         if (failed) std::abort();
     }

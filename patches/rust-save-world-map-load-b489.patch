@@ -1,0 +1,428 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -5444,6 +5444,31 @@
+ // WANNE - BMP: DONE!
+ BOOLEAN WORLDITEM::Load(INT8** hBuffer, float dMajorMapVersion, UINT8 ubMinorMapVersion)//dnl ch42 271009
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    auto host = [&](UINT8 op, UINT32 value, bool) -> UINT32 {
++        switch (op) {
++            case 0: memcpy(&value, &dMajorMapVersion, sizeof(value)); return value;
++            case 1: return ubMinorMapVersion;
++            case 2: {
++                OLD_WORLDITEM_101 oldItem;
++                LOADDATA(&oldItem, *hBuffer, sizeof(oldItem));
++                *this = oldItem;
++                break;
++            }
++            case 3: {
++                _OLD_WORLDITEM oldItem;
++                LOADDATA(&oldItem, *hBuffer, _OLD_SIZEOF_WORLDITEM_POD);
++                *this = oldItem;
++                break;
++            }
++            case 4: LOADDATA(this, *hBuffer, _SIZEOF_WORLDITEM_INT8_ID_POD); break;
++            case 5: LOADDATA(this, *hBuffer, SIZEOF_WORLDITEM_POD); break;
++            case 6: return object.Load(hBuffer, dMajorMapVersion, ubMinorMapVersion);
++        }
++        return 0;
++    };
++    return RunHostedWrite(host, ja2_save_world_map_item);
++#else
+ 	if(dMajorMapVersion >= 6.0 && ubMinorMapVersion > 26)
+ 	{
+ 		if(dMajorMapVersion < 7.0)
+@@ -5471,6 +5496,7 @@
+ 		*this = oldWorldItem;
+ 	}
+ 	return(TRUE);
++#endif
+ }
+ 
+ BOOLEAN WORLDITEM::Load(HWFILE hFile)
+diff --git a/Tactical/World Items.cpp b/Tactical/World Items.cpp
+--- a/Tactical/World Items.cpp
++++ b/Tactical/World Items.cpp
+@@ -1326,6 +1326,72 @@
+ // WANNE - BMP: DONE!
+ void LoadWorldItemsFromMap( INT8 **hBuffer, float dMajorMapVersion, int ubMinorMapVersion )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    static_assert(WORLD_ITEM_ARMED_BOMB == 0x40 && WORLD_ITEM_SCIFI_ONLY == 0x80 &&
++                  WORLD_ITEM_REALISTIC_ONLY == 0x100 && MAP_ROW_P == 16);
++    enum : UINT8 {
++        WLTrash = 7, WLCount, WLLoading, WLEditor, WLSkip, WLRead, WLTranslate, WLOwner, WLAlways,
++        WLChance, WLDraw, WLOverride, WLFlags, WLSciFi, WLAction, WLUnarmed, WLSmall, WLLarge,
++        WLDisarm, WLBury, WLClearDetonator, WLHidden, WLTrap, WLMine, WLFlare, WLKlaxon,
++        WLArm, WLMarkArmed, WLEnemyMine, WLThreshold, WLStatus, WLRepair, WLInsert, WLPublish,
++        WLTerrorists, WLX, WLY, WLZ, WLQueen
++    };
++    WORLDITEM item;
++    INT32 index = -1;
++    auto host = [&](UINT8 op, UINT32 value, bool) -> UINT32 {
++        auto& object = item.object;
++        switch (op) {
++            case 0: memcpy(&value, &dMajorMapVersion, sizeof(value)); return value;
++            case 1: return ubMinorMapVersion;
++            case WLTrash: TrashWorldItems(); break;
++            case WLCount: LOADDATA(&value, *hBuffer, 4); return value;
++            case WLLoading: return gTacticalStatus.uiFlags & LOADING_SAVED_GAME;
++            case WLEditor: return gfEditMode;
++            case WLSkip: *hBuffer += sizeof(OLD_WORLDITEM_101) * value; break;
++            case WLRead: return item.Load(hBuffer, dMajorMapVersion, ubMinorMapVersion);
++            case WLTranslate: gMapTrn.GetTrnCnt(item.sGridNo); break;
++            case WLOwner: return object.usItem == OWNERSHIP;
++            case WLAlways: item.ubNonExistChance = 0; break;
++            case WLChance: return item.ubNonExistChance;
++            case WLDraw: return PreRandom(value);
++            case WLOverride: return gGameExternalOptions.ubMapItemChanceOverride;
++            case WLFlags: return item.usFlags;
++            case WLSciFi: return gGameOptions.ubGameStyle == STYLE_SCIFI;
++            case WLAction: return object.usItem == ACTION_ITEM;
++            case WLUnarmed: return gfLoadPitsWithoutArming;
++            case WLSmall: return object[0]->data.misc.bActionValue == ACTION_ITEM_SMALL_PIT;
++            case WLLarge: return object[0]->data.misc.bActionValue == ACTION_ITEM_LARGE_PIT;
++            case WLDisarm: item.usFlags &= ~WORLD_ITEM_ARMED_BOMB; break;
++            case WLBury: item.bVisible = BURIED; break;
++            case WLClearDetonator: object[0]->data.misc.bDetonatorType = 0; break;
++            case WLHidden: return item.bVisible == HIDDEN_ITEM;
++            case WLTrap: return object[0]->data.bTrap;
++            case WLMine: return ItemIsMine(object.usItem);
++            case WLFlare: return object.usItem == TRIP_FLARE;
++            case WLKlaxon: return object.usItem == TRIP_KLAXON;
++            case WLArm: ArmBomb(&object, BOMB_PRESSURE); break;
++            case WLMarkArmed: item.usFlags |= WORLD_ITEM_ARMED_BOMB; break;
++            case WLEnemyMine: gpWorldLevelData[item.sGridNo].uiFlags |= MAPELEMENT_ENEMY_MINE_PRESENT; break;
++            case WLThreshold: return object[0]->data.sRepairThreshold;
++            case WLStatus: return object[0]->data.objectStatus;
++            case WLRepair: object[0]->data.sRepairThreshold = static_cast<INT16>(value); break;
++            case WLInsert:
++                // A pointer result and a published world index are independent.
++                index = -1;
++                AddItemToPoolAndGetIndex(item.sGridNo, &object, item.bVisible, item.ubLevel,
++                    item.usFlags, item.bRenderZHeightAboveLevel, item.soldierID, &index);
++                return index >= 0 && static_cast<size_t>(index) < gWorldItems.size();
++            case WLPublish: gWorldItems[index].ubNonExistChance = item.ubNonExistChance; break;
++            case WLTerrorists: DeleteWorldItemsBelongingToTerroristsWhoAreNotThere(); break;
++            case WLX: return gWorldSectorX;
++            case WLY: return gWorldSectorY;
++            case WLZ: return gbWorldSectorZ;
++            case WLQueen: DeleteWorldItemsBelongingToQueenIfThere(); break;
++        }
++        return 0;
++    };
++    RunHostedWrite(host, ja2_save_world_map_load);
++#else
+ 	// Start loading itmes...
+ 
+ 	UINT32			i;
+@@ -1460,6 +1526,7 @@
+ 			DeleteWorldItemsBelongingToQueenIfThere();
+ 		}
+ 	}
++#endif
+ }
+ 
+ void DeleteWorldItemsBelongingToTerroristsWhoAreNotThere( void )
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1734,6 +1734,25 @@
+   target_link_options(p710_native_world_map_tests PRIVATE "LINKER:--wrap=${symbol}")
+ endforeach()
+ add_test(NAME save.world_map_matrix COMMAND p710_native_world_map_tests)
++
++add_executable(p710_native_world_map_load_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_world_map_load_tests.cpp")
++target_link_libraries(p710_native_world_map_load_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++foreach(symbol IN ITEMS
++    _ZN14MAPTRANSLATION9GetTrnCntERi
++    _Z9NewRandomj
++    _Z10ItemIsMinet
++    _Z7ArmBombP10OBJECTTYPEa
++    _Z24AddItemToPoolAndGetIndexiP10OBJECTTYPEahta9SoldierIDPi
++    _Z19IsProfileATerroristh
++    _Z18RemoveItemFromPooliih)
++  target_link_options(p710_native_world_map_load_tests PRIVATE "LINKER:--wrap=${symbol}")
++endforeach()
++if(P710_RUST_SAVE)
++  target_compile_definitions(p710_native_world_map_load_tests PRIVATE WORLD_MAP_LOAD_RUST_TEST)
++endif()
++add_test(NAME save.world_map_load_matrix COMMAND p710_native_world_map_load_tests)
+ 
+ add_executable(p710_native_npc_temp_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_npc_temp_tests.cpp")
+diff --git a/tests/native-core/native_world_map_load_tests.cpp b/tests/native-core/native_world_map_load_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_world_map_load_tests.cpp
+@@ -0,0 +1,267 @@
++#include "Items.h"
++#include "Handle Items.h"
++#include "Overhead.h"
++#include "worlddef.h"
++#include "World Items.h"
++#include "Action Items.h"
++#include "GameSettings.h"
++#include "Sys Globals.h"
++#include "pits.h"
++#include "strategicmap.h"
++#include "Soldier Profile.h"
++#include "SaveLoadGame.h"
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <cstdint>
++#include <random>
++#include <string>
++#include <vector>
++
++extern std::mt19937 gRandomNumberGenerator;
++namespace {
++using Bytes = std::vector<INT8>;
++MAP_ELEMENT tiles[8]{};
++std::string trace;
++unsigned profile;
++int nextSlot;
++char fault;
++bool nullResult;
++#ifdef WORLD_MAP_LOAD_RUST_TEST
++int missing;
++#endif
++#define CHECK(x) do { if (!(x)) { std::fprintf(stderr,"map load %u line %d: %s\n",profile,__LINE__,trace.c_str()); std::abort(); } } while (0)
++void step(char c) {
++    trace += c;
++    if (fault == c) throw c;
++}
++template<class T> void append(Bytes& b, const T& t, size_t n=sizeof(T)) {
++    auto* p = reinterpret_cast<const INT8*>(&t);
++    b.insert(b.end(),p,p+n);
++}
++template<class T> size_t prefix(const T& t) {
++    return reinterpret_cast<uintptr_t>(&t.endOfPod)-reinterpret_cast<uintptr_t>(&t);
++}
++size_t prefix(const OBJECTTYPE& t) {
++    return reinterpret_cast<uintptr_t>(&t.endOfPOD)-reinterpret_cast<uintptr_t>(&t);
++}
++void record(Bytes& b, UINT16 id, UINT8 chance, UINT16 flags, INT16 status, INT16 limit,
++            UINT8 action=0, UINT8 owner=0) {
++    WORLDITEM w;
++    w.fExists=TRUE; w.sGridNo=2; w.ubLevel=1; w.bVisible=HIDDEN_ITEM;
++    w.bRenderZHeightAboveLevel=3; w.ubNonExistChance=chance; w.usFlags=flags; w.soldierID=NOBODY;
++    append(b,w,prefix(w));
++    w.object.usItem=id; w.object.ubNumberOfObjects=1;
++    append(b,w.object,prefix(w.object));
++    append(b,1);
++    ObjectData data{};
++    data.objectStatus=status; data.sRepairThreshold=limit; data.bTrap=2;
++    if (id==ACTION_ITEM) {
++        data.misc.bActionValue=action;
++        data.misc.bDetonatorType=3;
++    }
++    if (id==OWNERSHIP) data.owner.ubOwnerProfile=owner;
++    append(b,data); append(b,0);
++}
++void reset() {
++    trace.clear(); fault=0; nextSlot=1; nullResult=false;
++    gWorldItems.clear(); gWorldItems.resize(8); guiNumWorldItems=8;
++    gWorldItems[0].fExists=TRUE; gWorldItems[0].sGridNo=1;
++    gpWorldLevelData=tiles; tiles[3].uiFlags=0;
++    gfEditMode=FALSE; gfLoadPitsWithoutArming=FALSE;
++    gTacticalStatus.uiFlags=0; gGameExternalOptions.fNewRandom=TRUE;
++    gGameExternalOptions.ubMapItemChanceOverride=0;
++    gWorldSectorX=3; gWorldSectorY=16; gbWorldSectorZ=1;
++}
++void read(Bytes& b,float major=8, int minor=99) {
++    auto* p=b.data();
++    LoadWorldItemsFromMap(&p,major,minor);
++    CHECK(p==b.data()+b.size());
++}
++void versions() {
++    for (float v : {5.99f,6.f,6.99f,7.f,7.99f,8.f}) for (int m : {26,27,255}) {
++        reset();
++        Bytes b;
++        bool legacy=v<6 || m<=26;
++        if (legacy) {
++            OLD_WORLDITEM_101 old{};
++            old.sGridNo=24; old.ubNonExistChance=33; append(b,old);
++        } else {
++            if (v<7) {
++                _OLD_WORLDITEM old{};
++                old.sGridNo=24; old.ubNonExistChance=33; append(b,old,prefix(old));
++            } else if (v<8) {
++                _WORLDITEM_INT8_ID old{};
++                old.sGridNo=24; old.ubNonExistChance=33; append(b,old,prefix(old));
++            } else {
++                WORLDITEM w;
++                w.sGridNo=24; w.ubNonExistChance=33;
++                append(b,w,prefix(w));
++            }
++            OBJECTTYPE o;
++            o.usItem=NONE; o.ubNumberOfObjects=0;
++            append(b,o,prefix(o)); append(b,0);
++        }
++        WORLDITEM w;
++        auto* p=b.data();
++        CHECK(w.Load(&p,v,m) && p==b.data()+b.size() && w.sGridNo==24 && w.ubNonExistChance==33);
++        Bytes map;
++        append(map,2u);
++        for (int i=0;i<2;++i) map.insert(map.end(),b.begin(),b.end());
++        gTacticalStatus.uiFlags=LOADING_SAVED_GAME;
++        read(map,v,m);
++        CHECK(trace=="D" && !gWorldItems[0].fExists);
++    }
++    // OBJECTTYPE rejects the negative size without advancing. Its caller still succeeds.
++    WORLDITEM w;
++    Bytes b;
++    append(b,w,prefix(w));
++    OBJECTTYPE o;
++    append(b,o,prefix(o)); append(b,-1);
++    auto* p=b.data();
++    CHECK(w.Load(&p,8,99) && p==b.data()+prefix(w));
++}
++void one(unsigned n) {
++    reset();
++    gfEditMode=!!(n&1);
++    if (gfEditMode) gTacticalStatus.uiFlags=LOADING_SAVED_GAME;
++    bool sci=n&2;
++    gGameOptions.ubGameStyle=sci?STYLE_SCIFI:0;
++    UINT16 flags=((n>>2)&3)*WORLD_ITEM_SCIFI_ONLY;
++    UINT8 chance=n&16?100:0;
++    gGameExternalOptions.ubMapItemChanceOverride=n&32?100:0;
++    gfLoadPitsWithoutArming=!!(n&64);
++    const UINT16 ids[]={1,TRIP_FLARE,TRIP_KLAXON,2,ACTION_ITEM,ACTION_ITEM,ACTION_ITEM,OWNERSHIP};
++    int k=n>>7;
++    UINT16 id=ids[k];
++    bool pit=k==4 || k==5;
++    if (pit) flags|=WORLD_ITEM_ARMED_BOMB;
++    Bytes b;
++    append(b,1u);
++    record(b,id,chance,flags,n&2?80:30,50,k==4?ACTION_ITEM_SMALL_PIT:k==5?ACTION_ITEM_LARGE_PIT:0);
++    auto rng=gRandomNumberGenerator;
++    std::string expected="DT";
++    if (id==OWNERSHIP) chance=0;
++    bool keep=true;
++    if (!gfEditMode) {
++        std::uniform_int_distribution<int> roll(0,99);
++        expected+='R';
++        keep=chance<=roll(rng);
++        if (!keep && gGameExternalOptions.ubMapItemChanceOverride) {
++            expected+='R';
++            keep=gGameExternalOptions.ubMapItemChanceOverride>=roll(rng);
++        }
++        keep=keep && !(flags&(sci?WORLD_ITEM_REALISTIC_ONLY:WORLD_ITEM_SCIFI_ONLY));
++    }
++    bool arm=k>=1 && k<=3;
++    if (keep) {
++        if (!(id==ACTION_ITEM && gfLoadPitsWithoutArming)) expected+='M';
++        if (arm) expected+='A';
++        expected+='I';
++        if (!gfEditMode && id==OWNERSHIP) expected+='O';
++    }
++    nullResult=n&1;
++    read(b);
++    CHECK(trace==expected && rng==gRandomNumberGenerator);
++    CHECK(gWorldItems[1].fExists==keep);
++    CHECK(!!(tiles[3].uiFlags&MAPELEMENT_ENEMY_MINE_PRESENT)==(keep&&arm));
++    if (!keep) return;
++    auto& w=gWorldItems[1];
++    CHECK(w.ubNonExistChance==chance && w.sGridNo==3 && w.object.usItem==id);
++    if (arm) flags|=WORLD_ITEM_ARMED_BOMB;
++    if (pit && gfLoadPitsWithoutArming) flags&=~WORLD_ITEM_ARMED_BOMB;
++    CHECK(w.usFlags==flags && w.bVisible==(pit||arm?BURIED:HIDDEN_ITEM));
++    auto& data=w.object[0]->data;
++    CHECK(data.sRepairThreshold==std::max(data.objectStatus,INT16(50)));
++    if (pit) CHECK(data.misc.bDetonatorType==(gfLoadPitsWithoutArming?0:3));
++}
++void owners() {
++    for (int mode=0;mode<5;++mode) {
++        reset();
++        auto& q=gMercProfiles[QUEEN];
++        if (mode==2) gWorldSectorX=4;
++        if (mode==3) gWorldSectorY=15;
++        if (mode==4) gbWorldSectorZ=0;
++        q.sSectorX=gWorldSectorX; q.sSectorY=gWorldSectorY; q.bSectorZ=gbWorldSectorZ;
++        gMercProfiles[1].sSectorX=0;
++        Bytes b;
++        append(b,2u); record(b,1,0,0,60,10); record(b,OWNERSHIP,100,0,50,20,0,mode?QUEEN:1);
++        read(b);
++        CHECK(trace==(mode<2?"DTRMITRMIODD":"DTRMITRMIO"));
++        CHECK(gWorldItems[1].fExists==(mode>=2) && gWorldItems[2].fExists==(mode>=2));
++    }
++}
++void failures() {
++    Bytes b;
++    append(b,1u); record(b,2,0,0,80,40);
++    for (char c:std::string("DTRMAI")) {
++        reset(); fault=c;
++        auto* p=b.data();
++        try { LoadWorldItemsFromMap(&p,8,99); CHECK(false); }
++        catch (char e) {CHECK(c==e);}
++        CHECK(p==b.data()+(c=='D'?0:b.size()));
++        CHECK(gWorldItems[0].fExists==(c=='D') && !gWorldItems[1].fExists);
++        CHECK(!!(tiles[3].uiFlags&MAPELEMENT_ENEMY_MINE_PRESENT)==(c=='I'));
++        trace.clear(); fault=0;
++        read(b);
++        CHECK(trace==(c=='D'?"DTRMAI":"TRMAI") && gWorldItems[1].fExists);
++    }
++#ifdef WORLD_MAP_LOAD_RUST_TEST
++    for (int mode:{1,2,3}) {
++        reset(); gfEditMode=TRUE; missing=mode;
++        Bytes map;
++        append(map,3u);
++        for (int chance:{31,32,33}) record(map,1,chance,0,5,8);
++        read(map);
++        CHECK(gWorldItems[1].ubNonExistChance==31 && gWorldItems[3].ubNonExistChance==33);
++        CHECK(!gWorldItems[2].fExists && trace=="DTMITMITMI");
++        missing=0; read(b);
++        CHECK(gWorldItems[4].fExists);
++    }
++#endif
++}
++}
++extern "C" {
++void __wrap__ZN14MAPTRANSLATION9GetTrnCntERi(MAPTRANSLATION*,INT32& grid) {
++    CHECK(grid==2); step('T'); ++grid;
++}
++UINT32 __real__Z9NewRandomj(UINT32);
++UINT32 __wrap__Z9NewRandomj(UINT32 range) {
++    CHECK(range==100); step('R'); return __real__Z9NewRandomj(range);
++}
++BOOLEAN __wrap__Z10ItemIsMinet(UINT16 id) {step('M');return id==2;}
++BOOLEAN __wrap__Z7ArmBombP10OBJECTTYPEa(OBJECTTYPE*,INT8 setting) {
++    CHECK(setting==BOMB_PRESSURE); step('A'); return FALSE;
++}
++BOOLEAN __wrap__Z19IsProfileATerroristh(UINT8 id) {step('O');return id==1;}
++BOOLEAN __wrap__Z18RemoveItemFromPooliih(INT32 grid,INT32 index,UINT8 level) {
++    auto& w=gWorldItems.at(index);
++    CHECK(w.fExists && w.sGridNo==grid && w.ubLevel==level);
++    step('D'); w.fExists=FALSE; return TRUE;
++}
++OBJECTTYPE* __wrap__Z24AddItemToPoolAndGetIndexiP10OBJECTTYPEahta9SoldierIDPi(
++    INT32 grid,OBJECTTYPE* o,INT8 visible,UINT8 level,UINT16 flags,INT8 height,SoldierID id,INT32* index) {
++    CHECK(grid==3 && level==1 && height==3 && id==NOBODY && index);
++    step('I');
++    int slot=nextSlot++;
++#ifdef WORLD_MAP_LOAD_RUST_TEST
++    CHECK(*index==-1);
++    if (slot==2 && missing) {
++        if (missing==3) *index=8;
++        return missing==1?nullptr:o;
++    }
++#endif
++    *index=slot;
++    auto& w=gWorldItems.at(slot);
++    w.fExists=TRUE; w.sGridNo=grid; w.ubLevel=level; w.usFlags=flags;
++    w.bVisible=visible; w.object=*o; w.ubNonExistChance=255;
++    return nullResult?nullptr:o;
++}
++}
++int main() {
++    guiCurrentSaveGameVersion=187;
++    versions();
++    for (profile=0;profile<1024;++profile) one(profile);
++    owners(); failures();
++    std::puts("PASS: world map load profiles: 1024");
++}

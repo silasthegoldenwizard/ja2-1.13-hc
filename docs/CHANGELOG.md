@@ -1,5 +1,17 @@
 # What’s new in Hades Core?
 
+## Patch 500
+
+**December 29, 2026** · [Build instructions](STATUS.md#build-the-game) · [Test results](RUST-PORT.md#what-the-tests-established)
+
+Since Alpha.6, 98 integration patches have moved more save and load decisions
+into Rust. Rust now orders soldier placements, restores links between soldiers
+and placements, and counts enemy units in temporary sector files. C++ still
+manages the underlying objects and file access.
+
+Keep a backup of the whole save directory. A failed load can still change
+part of the running game or its temporary files.
+
 ## Patch 402
 
 **December 27, 2026** · [Build instructions](STATUS.md#build-the-game) · [Test results](RUST-PORT.md#what-the-tests-established)

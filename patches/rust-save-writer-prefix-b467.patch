@@ -1,0 +1,221 @@
+diff --git a/Ja2/SaveEntry.inc b/Ja2/SaveEntry.inc
+--- a/Ja2/SaveEntry.inc
++++ b/Ja2/SaveEntry.inc
+@@ -9,6 +9,7 @@
+     Ja2WriterMilitiaPlan writerMilitiaPlan{};
+     Ja2WriterQuestPlan writerQuestPlan{};
+     Ja2WriterLaptopPlan writerLaptopPlan{};
++    Ja2WriterPrefixPlan writerPrefixPlan{};
+     {
+         static_assert(INT_MIN == INT32_MIN && INT_MAX == INT32_MAX && UINT8_MAX == 255);
+         static_assert(NUM_SAVE_GAMES == 255 && EARLIST_SPECIAL_SAVE == 247 && SAVE__END_TURN_NUM == 248);
+@@ -96,6 +97,12 @@
+                     ready = ja2_save_writer_laptop_plan_confirm(writerLaptopPlan) == 1;
+                 }
+                 if (!ready) return FALSE;
++                ready = false;
++                for (unsigned attempt = 0; attempt < 2 && !ready; ++attempt) {
++                    writerPrefixPlan = ja2_save_writer_prefix_plan();
++                    ready = ja2_save_writer_prefix_plan_confirm(writerPrefixPlan) == 1;
++                }
++                if (!ready) return FALSE;
+                 alreadySaving = true;
+                 break;
+             }
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -6036,6 +6036,9 @@
+ 
+ 
+ 
++#ifdef P710_RUST_SAVE
++#include "SaveWriterPrefix.inc"
++#else
+ 	FileWrite( hFile, &SaveGameHeader, sizeof( SAVED_GAME_HEADER ), &uiNumBytesWritten );
+ 	if( uiNumBytesWritten != sizeof( SAVED_GAME_HEADER ) )
+ 	{
+@@ -6085,6 +6088,7 @@
+ 	#ifdef JA2BETAVERSION
+ 		SaveGameFilePosition( FileGetPos( hFile ), "Game Clock" );
+ 	#endif
++#endif
+ 
+ 
+ 
+diff --git a/Ja2/SaveWriterPrefix.inc b/Ja2/SaveWriterPrefix.inc
+new file mode 100644
+--- /dev/null
++++ b/Ja2/SaveWriterPrefix.inc
+@@ -0,0 +1,53 @@
++    // The entire plan was confirmed before alreadySaving. Zero enters the event writer.
++    for (unsigned action = writerPrefixPlan.next[0]; action != 0; ) {
++        unsigned edge = action;
++        switch (action) {
++        case 1:
++            FileWrite(hFile, &SaveGameHeader, sizeof(SAVED_GAME_HEADER), &uiNumBytesWritten);
++            if (uiNumBytesWritten != sizeof(SAVED_GAME_HEADER)) edge = 10;
++            break;
++        case 2:
++#ifdef JA2BETAVERSION
++            SaveGameFilePosition(FileGetPos(hFile), "Save Game Header");
++#endif
++            break;
++        case 3:
++            // Legacy options write checks neither the return value nor the count.
++            FileWrite(hFile, &gGameOptions, sizeof(GAME_OPTIONS), &uiNumBytesWritten);
++            break;
++        case 4:
++            if (bHideTopMessage) gTacticalStatus.fInTopMessage = TRUE;
++            break;
++        case 5:
++            if (!SaveTacticalStatusToSavedGame(hFile)) edge = 11;
++            break;
++        case 6:
++#ifdef JA2BETAVERSION
++            SaveGameFilePosition(FileGetPos(hFile), "Tactical Status");
++#endif
++            break;
++        case 7:
++#if LOADSAVEGAME_LOGTIME
++            TimingLog("SaveTacticalStatusToSavedGame", 6);
++#endif
++            break;
++        case 8:
++            if (!SaveGameClock(hFile, fPausedStateBeforeSaving, fLockPauseStateBeforeSaving)) edge = 12;
++            break;
++        case 9:
++#ifdef JA2BETAVERSION
++            SaveGameFilePosition(FileGetPos(hFile), "Game Clock");
++#endif
++            break;
++        case 10:
++            ScreenMsg(FONT_MCOLOR_WHITE, MSG_ERROR, L"ERROR writing save game header");
++            goto FAILED_TO_SAVE;
++        case 11:
++            ScreenMsg(FONT_MCOLOR_WHITE, MSG_ERROR, L"ERROR writing tactical status");
++            goto FAILED_TO_SAVE;
++        case 12:
++            ScreenMsg(FONT_MCOLOR_WHITE, MSG_ERROR, L"ERROR writing game clock");
++            goto FAILED_TO_SAVE;
++        }
++        action = writerPrefixPlan.next[edge];
++    }
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1499,6 +1499,7 @@
+   add_test(NAME save.writer_militia_effects COMMAND p710_native_save_input_tests --writer-militia-effects)
+   add_test(NAME save.writer_quest_effects COMMAND p710_native_save_input_tests --writer-quest-effects)
+   add_test(NAME save.writer_laptop_effects COMMAND p710_native_save_input_tests --writer-laptop-effects)
++  add_test(NAME save.writer_prefix_effects COMMAND p710_native_save_input_tests --writer-prefix-effects)
+   add_test(NAME save.save_pause_effects COMMAND p710_native_save_input_tests --save-pause-effects)
+   add_test(NAME save.save_return_effects COMMAND p710_native_save_input_tests --save-return-effects)
+   add_test(NAME save.header_sector_effects COMMAND p710_native_save_input_tests --header-sector-effects)
+@@ -1535,6 +1536,7 @@
+     "LINKER:--wrap=ja2_save_writer_militia_plan" "LINKER:--wrap=ja2_save_writer_militia_plan_confirm"
+     "LINKER:--wrap=ja2_save_writer_quest_plan" "LINKER:--wrap=ja2_save_writer_quest_plan_confirm"
+     "LINKER:--wrap=ja2_save_writer_laptop_plan" "LINKER:--wrap=ja2_save_writer_laptop_plan_confirm"
++    "LINKER:--wrap=ja2_save_writer_prefix_plan" "LINKER:--wrap=ja2_save_writer_prefix_plan_confirm"
+     "LINKER:--wrap=ja2_save_return_plan" "LINKER:--wrap=ja2_save_return_plan_confirm"
+     "LINKER:--wrap=ja2_save_header_sector_plan" "LINKER:--wrap=ja2_save_header_sector_plan_confirm"
+     "LINKER:--wrap=ja2_save_description_plan" "LINKER:--wrap=ja2_save_description_plan_confirm"
+diff --git a/tests/native-core/native_save_input_tests.cpp b/tests/native-core/native_save_input_tests.cpp
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -3024,6 +3024,9 @@
+     unsigned plans, checks, fault, edge;
+ } laptopProbe;
+ struct {
++    unsigned plans, checks, fault, edge;
++} prefixProbe;
++struct {
+     bool active;
+     BOOLEAN paused;
+     UINT32 afterQuery, afterClose;
+@@ -3157,6 +3160,22 @@
+     entryCheck(!alreadySaving && !saving.step && laptopProbe.plans == ++laptopProbe.checks);
+     const auto status = __real_ja2_save_writer_laptop_plan_confirm(candidate);
+     return laptopProbe.fault == 4 || (laptopProbe.fault == 3 && laptopProbe.checks == 1) ? 2 : status;
++}
++extern "C" decltype(ja2_save_writer_prefix_plan) __real_ja2_save_writer_prefix_plan;
++extern "C" Ja2WriterPrefixPlan __wrap_ja2_save_writer_prefix_plan() {
++    entryCheck(!alreadySaving && !saving.step && laptopProbe.plans &&
++               laptopProbe.plans == laptopProbe.checks && prefixProbe.plans == prefixProbe.checks);
++    auto plan = __real_ja2_save_writer_prefix_plan();
++    ++prefixProbe.plans;
++    if (prefixProbe.fault == 2 || (prefixProbe.fault == 1 && prefixProbe.plans == 1))
++        plan.next[prefixProbe.edge] ^= 1;
++    return plan;
++}
++extern "C" decltype(ja2_save_writer_prefix_plan_confirm) __real_ja2_save_writer_prefix_plan_confirm;
++extern "C" uint8_t __wrap_ja2_save_writer_prefix_plan_confirm(Ja2WriterPrefixPlan candidate) {
++    entryCheck(!alreadySaving && !saving.step && prefixProbe.plans == ++prefixProbe.checks);
++    const auto status = __real_ja2_save_writer_prefix_plan_confirm(candidate);
++    return prefixProbe.fault == 4 || (prefixProbe.fault == 3 && prefixProbe.checks == 1) ? 2 : status;
+ }
+ extern "C" decltype(ja2_save_return_plan) __real_ja2_save_return_plan;
+ extern "C" Ja2SaveReturnPlan __wrap_ja2_save_return_plan() {
+@@ -3512,7 +3531,8 @@
+                            bool writerPostal = false, bool writerCombat = false,
+                            bool writerMilitia = false,
+                            bool writerQuest = false,
+-                           bool writerLaptop = false) {
++                           bool writerLaptop = false,
++                           bool writerPrefix = false) {
+     static STR16 messages[MSG_SAVE_END_TURN_SAVE_SAVING_TEXT + 1]{}, texts[SLG_SAVING_GAME_MESSAGE + 1]{};
+     static CHAR16 timed[] = L"Auto", turn[] = L"Turn", normal[] = L"Normal", desc[] = L"Fixture";
+     static CHAR16 ext[] = L"sav", save[] = L"Slot";
+@@ -3546,6 +3566,7 @@
+         militiaProbe.plans = militiaProbe.checks = 0;
+         questProbe.plans = questProbe.checks = 0;
+         laptopProbe.plans = laptopProbe.checks = 0;
++        prefixProbe.plans = prefixProbe.checks = 0;
+         if (returns) {
+             texts[SLG_SAVE_GAME_ERROR] = normal;
+             guiCurrentSaveGameVersion = SAVE_GAME_VERSION;
+@@ -3583,7 +3604,8 @@
+         const bool combatReady = postalReady && combatProbe.fault != 2 && combatProbe.fault != 4;
+         const bool militiaReady = combatReady && militiaProbe.fault != 2 && militiaProbe.fault != 4;
+         const bool questReady = militiaReady && questProbe.fault != 2 && questProbe.fault != 4;
+-        const bool accept = questReady && laptopProbe.fault != 2 && laptopProbe.fault != 4;
++        const bool laptopReady = questReady && laptopProbe.fault != 2 && laptopProbe.fault != 4;
++        const bool accept = laptopReady && prefixProbe.fault != 2 && prefixProbe.fault != 4;
+         const bool complete = accept && stop >= 11;
+         const bool returned = returns && accept && stop == 23;
+         entryCheck(stopped == (accept && !returned) && alreadySaving == stopped &&
+@@ -3607,6 +3629,7 @@
+         entryCheck(militiaProbe.plans == militiaProbe.checks && militiaProbe.plans == (!combatReady ? 0u : militiaProbe.fault ? 2u : 1u));
+         entryCheck(questProbe.plans == questProbe.checks && questProbe.plans == (!militiaReady ? 0u : questProbe.fault ? 2u : 1u));
+         entryCheck(laptopProbe.plans == laptopProbe.checks && laptopProbe.plans == (!questReady ? 0u : laptopProbe.fault ? 2u : 1u));
++        entryCheck(prefixProbe.plans == prefixProbe.checks && prefixProbe.plans == (!laptopReady ? 0u : prefixProbe.fault ? 2u : 1u));
+ #endif
+         if (descriptions) {
+             const auto cap = description.capacity;
+@@ -3621,7 +3644,17 @@
+         }
+     };
+     auto follow = [&] { run(0, normal, GAME_SCREEN, MAP_SCREEN, true, 11, 0); };
+-    if (writerLaptop) {
++    if (writerPrefix) {
++        for (unsigned edge = 0; edge < 13; ++edge) {
++            for (unsigned fault : {1,2,3,4}) {
++                prefixProbe = {0, 0, fault, edge};
++                run(8, normal, GAME_SCREEN, MAP_SCREEN, false, 23, 0);
++                prefixProbe = {};
++                run(0, normal, MAP_SCREEN, GAME_SCREEN, true, 23, 0);
++            }
++        }
++        std::puts("PASS: writer prefix retries and rejection before effects with clean followup");
++    } else if (writerLaptop) {
+         for (unsigned edge = 0; edge < 31; ++edge) {
+             for (unsigned fault : {1,2,3,4}) {
+                 laptopProbe = {0, 0, fault, edge};
+@@ -4060,6 +4093,7 @@
+     if (argc == 2 && !std::strcmp(argv[1], "--writer-militia-effects")) return saveEntryMatrix(true, false, false, false, true, false, false, false, false, false, true);
+     if (argc == 2 && !std::strcmp(argv[1], "--writer-quest-effects")) return saveEntryMatrix(true, false, false, false, true, false, false, false, false, false, false, true);
+     if (argc == 2 && !std::strcmp(argv[1], "--writer-laptop-effects")) return saveEntryMatrix(true, false, false, false, true, false, false, false, false, false, false, false, true);
++    if (argc == 2 && !std::strcmp(argv[1], "--writer-prefix-effects")) return saveEntryMatrix(true, false, false, false, true, false, false, false, false, false, false, false, false, true);
+     if (argc == 2 && !std::strcmp(argv[1], "--save-pause-effects")) return saveEntryMatrix(true, false, false, false, true, true);
+ #endif
+     if (argc == 2 && !std::strcmp(argv[1], "--save-return")) return saveEntryMatrix(false, false, false, false, true);

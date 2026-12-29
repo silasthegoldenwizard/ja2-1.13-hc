@@ -1,0 +1,282 @@
+diff --git a/Laptop/BobbyRMailOrder.cpp b/Laptop/BobbyRMailOrder.cpp
+--- a/Laptop/BobbyRMailOrder.cpp
++++ b/Laptop/BobbyRMailOrder.cpp
+@@ -33,6 +33,9 @@
+ #include "connect.h"
+ #include "GameSettings.h"
+ #include "BufferMan.h"
++#ifdef P710_RUST_SAVE
++#include "ObjectWriteHost.h"
++#endif
+ #include "PendingDelivery.h"
+ #include <vfs/Core/vfs.h>
+ #include <vfs/Core/File/vfs_file.h>
+@@ -3026,6 +3029,24 @@
+ 
+ BOOLEAN NewWayOfSavingBobbyRMailOrdersToSaveGameFile( HWFILE hFile )
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(sizeof(giNumberOfNewBobbyRShipment) == 4 && sizeof(NewBobbyRayOrderStruct) == 824);
++    UINT32 written = 0;
++    auto action = [&](uint8_t op, uint32_t index, bool) -> uint32_t {
++        switch (op) {
++        case 0:
++            FileWrite(hFile, &giNumberOfNewBobbyRShipment, sizeof(INT32), &written);
++            return written;
++        case 1: return giNumberOfNewBobbyRShipment;
++        case 2:
++            FileWrite(hFile, &gpNewBobbyrShipments[index], sizeof(NewBobbyRayOrderStruct), &written);
++            return written;
++        case 3: FileClose(hFile); break;
++        }
++        return 0;
++    };
++    return RunHostedWrite(action, ja2_save_orders_write);
++#else
+ 	INT32		iCnt;
+ 	UINT32	uiNumBytesWritten;
+ 
+@@ -3050,6 +3071,7 @@
+ 	}
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ 
+diff --git a/Laptop/PostalService.cpp b/Laptop/PostalService.cpp
+--- a/Laptop/PostalService.cpp
++++ b/Laptop/PostalService.cpp
+@@ -10,6 +10,9 @@
+ #include "Game Clock.h"
+ #include "GameSettings.h"
+ #include "BufferMan.h"
++#ifdef P710_RUST_SAVE
++#include "ObjectWriteHost.h"
++#endif
+ #include <list>
+ #include <string>
+ #include <iostream>
+@@ -880,6 +883,57 @@
+ 
+ BOOLEAN CPostalService::SaveShipmentListToSaveGameFile(HWFILE hFile)
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(sizeof(ShipmentListSaveFileDataHeaderStruct) == 12 &&
++                  sizeof(ShipmentSaveFileDataStruct) == 24 && sizeof(ShipmentPackageStruct) == 4);
++    static_assert(sizeof(int) == 4);
++    ShipmentListIterator current;
++    UINT32 written = 0;
++    auto action = [&](uint8_t op, uint32_t index, bool) -> uint32_t {
++        switch (op) {
++        case 0: {
++            ShipmentListSaveFileDataHeaderStruct header;
++            header.uiNumberOfShipments = _Shipments.size();
++            header.uiPackageDataSize = sizeof(ShipmentPackageStruct);
++            header.uiShipmentDataSize = sizeof(ShipmentSaveFileDataStruct);
++            FileWrite(hFile, &header, sizeof(header), &written);
++            return written;
++        }
++        case 1: return _Shipments.empty();
++        case 2: current = _Shipments.begin(); break;
++        case 3: return current != _Shipments.end();
++        case 4: {
++            ShipmentSaveFileDataStruct row;
++            memset(&row, 0, sizeof(row));
++            written = 0;
++            row.ShipmentStatus = current->ShipmentStatus;
++            row.sReceiverID = current->sReceiverID;
++            row.sSenderID = current->sSenderID;
++            row.ubDeliveryMethodIndex = current->pDestinationDeliveryInfo->ubParentDeliveryMethodIndex;
++            row.uiNumberOfPackages = current->ShipmentPackages.size();
++            row.usDestinationID = current->pDestination->usID;
++            row.usID = current->usID;
++            row.uiOrderDate = current->uiOrderDate;
++            FileWrite(hFile, &row, sizeof(row), &written);
++            return written;
++        }
++        case 5: return static_cast<int>(current->ShipmentPackages.size());
++        case 6: {
++            ShipmentPackageStruct package;
++            memset(&package, 0, sizeof(package));
++            written = 0;
++            package.bItemQuality = current->ShipmentPackages[index].bItemQuality;
++            package.ubNumber = current->ShipmentPackages[index].ubNumber;
++            package.usItemIndex = current->ShipmentPackages[index].usItemIndex;
++            FileWrite(hFile, &package, sizeof(package), &written);
++            return written;
++        }
++        case 7: ++current; break;
++        }
++        return 0;
++    };
++    return RunHostedWrite(action, ja2_save_shipping_write);
++#else
+ 	ShipmentListSaveFileDataHeaderStruct sls;
+ 
+ 	sls.uiNumberOfShipments = _Shipments.size();
+@@ -941,6 +995,7 @@
+ 	}
+ 
+ 	return TRUE;
++#endif
+ }
+ 
+ UINT16 CPostalService::AddDestination(UINT32 uiIndex, UINT8 ubMapX, UINT8 ubMapY, UINT8 ubMapZ, UINT32 sGridNo, STR16 pszName)
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -380,7 +380,8 @@
+   set_property(SOURCE "${P710_ENGINE_ROOT}/sgp/BufferMan.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_save_include}")
+   add_dependencies(p710_engine_sgp p710_rust_save_header)
+   foreach(source IN ITEMS "${P710_ENGINE_ROOT}/Laptop/history.cpp" "${P710_ENGINE_ROOT}/Laptop/finances.cpp"
+-      "${P710_ENGINE_ROOT}/Laptop/files.cpp")
++      "${P710_ENGINE_ROOT}/Laptop/files.cpp" "${P710_ENGINE_ROOT}/Laptop/BobbyRMailOrder.cpp"
++      "${P710_ENGINE_ROOT}/Laptop/PostalService.cpp")
+     set_property(SOURCE "${source}" APPEND PROPERTY COMPILE_DEFINITIONS
+       "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,p710_engine_Laptop>:P710_RUST_SAVE>")
+     set_property(SOURCE "${source}" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_save_include}")
+@@ -1027,6 +1028,16 @@
+   add_test(NAME save.general_span_dispatch COMMAND p710_native_general_save_tests --general-span-dispatch)
+   add_test(NAME save.general_dispatch COMMAND p710_native_general_save_tests --general-dispatch)
+ endif()
++
++add_executable(p710_native_shipping_write_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_shipping_write_tests.cpp")
++target_link_libraries(p710_native_shipping_write_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++target_link_options(p710_native_shipping_write_tests PRIVATE "LINKER:--wrap=_Z9FileWritejPKvjPj" "LINKER:--wrap=_Z9FileClosej")
++if(P710_RUST_SAVE)
++  target_compile_definitions(p710_native_shipping_write_tests PRIVATE P710_RUST_SAVE)
++endif()
++add_test(NAME save.shipping_write_matrix COMMAND p710_native_shipping_write_tests)
+ 
+ add_executable(p710_native_leave_write_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_leave_write_tests.cpp")
+diff --git a/tests/native-core/native_shipping_write_tests.cpp b/tests/native-core/native_shipping_write_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_shipping_write_tests.cpp
+@@ -0,0 +1,122 @@
++#include "BufferMan.h"
++#include "BobbyRMailOrder.h"
++#include "PostalService.h"
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++
++extern CPostalService gPostalService;
++namespace {
++struct Failure {unsigned at;};
++unsigned cases,step,scenario,fault,mode,status,closed;
++NewBobbyRayOrderStruct first[4],second[4];
++DestinationStruct dest{};
++DestinationDeliveryInfoStruct info{};
++void check(bool ok) {
++    if (!ok) {
++        std::fprintf(stderr,"shipping case %u step %u scenario %u fault %u mode %u\n",cases,step,scenario,fault,mode);
++        std::abort();
++    }
++}
++void add(unsigned id,unsigned packages) {
++    auto& rows=gPostalService.LookupShipmentList();
++    rows.emplace_back();
++    auto& s=rows.back();
++    s.usID=id; s.ShipmentStatus=SHIPMENT_CANCEL_DELIVERY;
++    s.sReceiverID=-7; s.sSenderID=-9; s.uiOrderDate=0xff000000u+id;
++    s.pDestination=&dest; s.pDestinationDeliveryInfo=&info;
++    for (unsigned j=0;j<packages;++j) s.ShipmentPackages.push_back({UINT16(500+id+j),255,-100});
++}
++void run(unsigned kind,unsigned at=0,unsigned rc=1,unsigned how=0) {
++    ++cases; step=closed=0; scenario=kind; fault=at; status=rc; mode=how;
++    auto& rows=gPostalService.LookupShipmentList();
++    rows.clear();
++    const INT32 counts[]={0,-1,INT32_MIN,3,1,3};
++    const unsigned lengths[]={1,1,1,4,4,2,1,7,3,1,6,3};
++    giNumberOfNewBobbyRShipment=kind<6?counts[kind]:0;
++    gpNewBobbyrShipments=giNumberOfNewBobbyRShipment>0?first:nullptr;
++    dest.usID=65001; info.ubParentDeliveryMethodIndex=254;
++    if (kind==7) {add(1,2);add(2,0);add(3,1);}
++    if (kind==9 || kind==10) add(4,1);
++    if (kind==11) add(5,3);
++    try {
++        auto result=kind<6?NewWayOfSavingBobbyRMailOrdersToSaveGameFile(29):gPostalService.SaveShipmentListToSaveGameFile(29);
++        check(mode!=4 && mode!=5 && result==(mode==0));
++    } catch (Failure e) {check((mode==4 || mode==5) && e.at==fault);}
++    check(step==(mode?at:lengths[kind]));
++    check(closed==unsigned(kind<6 && mode && mode!=4));
++}
++}
++extern "C" void __wrap__Z9FileClosej(HWFILE f) {
++    check(f==29 && scenario<6 && step==fault && ++closed==1);
++    if (mode==5) throw Failure{step};
++}
++extern "C" BOOLEAN __wrap__Z9FileWritejPKvjPj(HWFILE f,const void* ptr,UINT32 n,UINT32* out) {
++    check(f==29 && ptr && out && !closed && ++step<=7);
++    auto& rows=gPostalService.LookupShipmentList();
++    if (scenario<6) {
++        if (step==1) check(ptr==&giNumberOfNewBobbyRShipment && n==4);
++        else check(n==824 && ptr==&gpNewBobbyrShipments[step-2]);
++    } else {
++        check(*out==0);
++        if (step==1) {
++            check(n==12);
++            const auto& h=*static_cast<const ShipmentListSaveFileDataHeaderStruct*>(ptr);
++            check(h.uiNumberOfShipments==rows.size() && h.uiShipmentDataSize==24 && h.uiPackageDataSize==4);
++        } else if (n==24) {
++            const auto& row=*static_cast<const ShipmentSaveFileDataStruct*>(ptr);
++            auto p=static_cast<const unsigned char*>(ptr);
++            check(!p[2] && !p[3] && !p[15] && row.sReceiverID==-7 && row.sSenderID==-9);
++            check(row.usDestinationID==dest.usID && row.ubDeliveryMethodIndex==info.ubParentDeliveryMethodIndex);
++            check(row.ShipmentStatus==SHIPMENT_CANCEL_DELIVERY && row.uiOrderDate==0xff000000u+row.usID);
++            if (scenario==7) check((step==2 && row.usID==1 && row.uiNumberOfPackages==2) ||
++                (step==5 && row.usID==2 && !row.uiNumberOfPackages) ||
++                (step==6 && row.usID==3 && row.uiNumberOfPackages==1));
++        } else {
++            check(n==4);
++            const auto& p=*static_cast<const ShipmentPackageStruct*>(ptr);
++            check(p.ubNumber==255 && p.bItemQuality==-100);
++            if (scenario==10) check(p.usItemIndex==(step==3?504:step==4?777:888));
++        }
++    }
++    *out=n;
++    if (step==fault) {
++        if (mode==1 || mode==5) --*out;
++        if (mode==2) ++*out;
++        if (mode==3) *out=0;
++    }
++    const auto rc=step==fault?status:1u;
++    if (scenario==4) {
++        if (step==1) {giNumberOfNewBobbyRShipment=2; gpNewBobbyrShipments=second;}
++        if (step==2) {giNumberOfNewBobbyRShipment=3; gpNewBobbyrShipments=first;}
++    }
++    if (scenario==5 && step==2) giNumberOfNewBobbyRShipment=-1;
++    if (scenario==8 && step==1) add(6,1);
++    if (scenario==9 && step==1) rows.clear();
++    if (scenario==10) {
++        if (step==2) rows.front().ShipmentPackages.push_back({777,255,-100});
++        if (step==3) rows.front().ShipmentPackages.push_back({888,255,-100});
++        if (step==5) {add(9,0);dest.usID=42;info.ubParentDeliveryMethodIndex=11;}
++    }
++    if (scenario==11 && step==3) rows.front().ShipmentPackages.clear();
++    if (scenario>=6 && n==24) std::memset(const_cast<void*>(ptr),0xa5,n);
++    if (step==fault && mode==4) throw Failure{step};
++    return rc;
++}
++int main() {
++    for (unsigned i=0;i<4;i++) {
++        std::memset(first+i,0xa0+i,824);
++        std::memset(second+i,0xb0+i,824);
++    }
++    static_assert(sizeof(first[0])==824 && sizeof(ShipmentSaveFileDataStruct)==24);
++    for (unsigned k=0;k<12;++k) run(k);
++    for (unsigned k:{3,7})
++        for (unsigned at=1;at<=(k==3?4u:7u);++at)
++            for (unsigned rc:{0,1,2,255})
++                for (unsigned how=0;how<=(k==3?5u:4u);++how) {
++                    run(k,at,rc,how);run(k);
++                }
++    gPostalService.LookupShipmentList().clear();
++    gpNewBobbyrShipments=nullptr;giNumberOfNewBobbyRShipment=0;
++    std::printf("PASS: %u mail orders and shipments, live packages and close\n",cases);
++}

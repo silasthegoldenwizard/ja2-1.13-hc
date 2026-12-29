@@ -1,0 +1,461 @@
+diff --git a/Tactical/World Items.cpp b/Tactical/World Items.cpp
+--- a/Tactical/World Items.cpp
++++ b/Tactical/World Items.cpp
+@@ -31,8 +31,118 @@
+ UINT32				guiNumWorldItems = 0;
+ WorldItems gAllWorldItems; // World items for all unloaded sectors
+ 
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++#include "ObjectWriteHost.h"
++void RemoveSectorFromWorldItems(INT16, INT16, INT16);
++
++namespace {
++enum StoreAction : UINT8 {
++    StoreHasSector = 0,
++    StoreMatches = 1,
++    StoreIndex = 2,
++    StoreNext = 3,
++    StoreOutput = 4,
++    StorePushSector = 5,
++    StorePushCount = 6,
++    StorePushItems = 7,
++    StoreEraseSector = 8,
++    StoreEraseCount = 9,
++    StoreEraseItems = 10,
++    StoreInputCount = 11,
++    StoreRemove = 12,
++    StoreResetFlag = 13,
++    StoreContains = 14,
++    StoreFind = 15,
++    StoreReplaceCount = 16,
++    StoreReplaceItems = 17,
++    StoreAdd = 18,
++    StoreSetFlag = 19,
++    StoreVisible = 20,
++    StoreObjects = 21,
++    StorePublish = 22,
++    StoreClearSectors = 23,
++    StoreClearCounts = 24,
++    StoreClearItems = 25,
++    StoreCount = 26,
++    StoreHasItems = 27,
++    StoreSizeLow = 28,
++    StoreExists = 29,
++    StoreEraseItem = 30,
++    StoreNonempty = 31,
++    StoreResizeCount = 32,
++    StoreResetStoredFlag = 33,
++};
++
++struct WorldStoreHost {
++    INT16 x = 0, y = 0, z = 0;
++    UINT32 count = 0;
++    std::vector<WORLDITEM>* input = nullptr;
++    size_t cursor = 0;
++    UINT32 result = 0;
++
++    UINT32 operator()(UINT8 op, UINT32 value, bool) {
++        auto& store = gAllWorldItems;
++        switch (op) {
++            case StoreHasSector: return cursor < store.sectors.size();
++            case StoreMatches: {
++                const auto sector = store.sectors[cursor];
++                return sector.x == x && sector.y == y && sector.z == z;
++            }
++            case StoreIndex: return static_cast<UINT32>(cursor);
++            case StoreNext: ++cursor; break;
++            case StoreOutput: result = value; break;
++            case StorePushSector: store.sectors.push_back(SectorCoords{x, y, z}); break;
++            case StorePushCount: store.NumItems.push_back(count); break;
++            case StorePushItems: store.Items.push_back(*input); break;
++            case StoreEraseSector: store.sectors.erase(store.sectors.begin() + cursor); break;
++            case StoreEraseCount: store.NumItems.erase(store.NumItems.begin() + cursor); break;
++            case StoreEraseItems: store.Items.erase(store.Items.begin() + cursor); break;
++            case StoreInputCount: return count;
++            case StoreRemove: RemoveSectorFromWorldItems(x, y, z); break;
++            case StoreResetFlag: ReSetSectorFlag(x, y, z, SF_ITEM_TEMP_FILE_EXISTS); break;
++            case StoreContains: return SectorIsInWorldItems(x, y, z);
++            case StoreFind: return FindWorldItemSector(x, y, z);
++            case StoreReplaceCount: store.NumItems[static_cast<INT32>(value)] = count; break;
++            case StoreReplaceItems: store.Items[static_cast<INT32>(value)] = *input; break;
++            case StoreAdd: AddSectorItemsToWorldItems(x, y, z, count, *input); break;
++            case StoreSetFlag: SetSectorFlag(x, y, z, SF_ITEM_TEMP_FILE_EXISTS); break;
++            case StoreVisible: return IsMapScreenWorldItemVisibleInMapInventory(&(*input)[value]);
++            case StoreObjects: return (*input)[value].object.ubNumberOfObjects;
++            case StorePublish: SetNumberOfVisibleWorldItemsInSectorStructureForSector(x, y, z, value); break;
++            case StoreClearSectors: store.sectors.clear(); break;
++            case StoreClearCounts: store.NumItems.clear(); break;
++            case StoreClearItems: store.Items.clear(); break;
++            case StoreCount: return store.NumItems[static_cast<INT32>(value)];
++            case StoreHasItems: return cursor < store.Items.size();
++            case StoreSizeLow: return static_cast<UINT32>(store.Items[cursor].size());
++            case StoreExists: return store.Items[cursor][value].fExists;
++            case StoreEraseItem: {
++                auto& items = store.Items[cursor];
++                items.erase(items.begin() + value);
++                break;
++            }
++            case StoreNonempty: return !store.Items[cursor].empty();
++            case StoreResizeCount: store.NumItems[cursor] = value; break;
++            case StoreResetStoredFlag: {
++                const auto sector = store.sectors[cursor];
++                ReSetSectorFlag(sector.x, sector.y, sector.z, SF_ITEM_TEMP_FILE_EXISTS);
++                break;
++            }
++            default: Assert(false); return 0;
++        }
++        return 1;
++    }
++};
++}
++#endif
++
+ INT32 FindWorldItemSector(INT16 x, INT16 y, INT16 z)
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++    WorldStoreHost host{x, y, z};
++    RunHostedWrite(host, ja2_save_world_store_find);
++    return static_cast<INT32>(host.result);
++#else
+ 	for (size_t i = 0; i < gAllWorldItems.sectors.size(); i++)
+ 	{
+ 		const auto sector = gAllWorldItems.sectors[i];
+@@ -42,10 +152,16 @@
+ 		}
+ 	}
+ 	return -1;
++#endif
+ }
+ 
+ bool SectorIsInWorldItems(INT16 x, INT16 y, INT16 z)
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++    WorldStoreHost host{x, y, z};
++    RunHostedWrite(host, ja2_save_world_store_contains);
++    return host.result != 0;
++#else
+ 	for (size_t i = 0; i < gAllWorldItems.sectors.size(); i++)
+ 	{
+ 		const auto sector = gAllWorldItems.sectors[i];
+@@ -55,17 +171,27 @@
+ 		}
+ 	}
+ 	return false;
++#endif
+ }
+ 
+ void AddSectorItemsToWorldItems(INT16 x, INT16 y, INT16 z, UINT32 nItems, std::vector<WORLDITEM> &Items)
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++    WorldStoreHost host{x, y, z, nItems, &Items};
++    RunHostedWrite(host, ja2_save_world_store_add);
++#else
+ 	gAllWorldItems.sectors.push_back(SectorCoords{ x, y, z });
+ 	gAllWorldItems.NumItems.push_back(nItems);
+ 	gAllWorldItems.Items.push_back(Items);
++#endif
+ }
+ 
+ void RemoveSectorFromWorldItems(INT16 x, INT16 y, INT16 z)
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++    WorldStoreHost host{x, y, z};
++    RunHostedWrite(host, ja2_save_world_store_remove);
++#else
+ 	for (size_t i = 0; i < gAllWorldItems.sectors.size(); i++)
+ 	{
+ 		const auto sector = gAllWorldItems.sectors[i];
+@@ -76,10 +202,15 @@
+ 			gAllWorldItems.Items.erase(gAllWorldItems.Items.begin() + i);
+ 		}
+ 	}
++#endif
+ }
+ 
+ void UpdateWorldItems(INT16 x, INT16 y, INT16 z, UINT32 nItems, std::vector<WORLDITEM> &Items)
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++    WorldStoreHost host{x, y, z, nItems, &Items};
++    RunHostedWrite(host, ja2_save_world_store_update);
++#else
+ 	if (nItems == 0)
+ 	{
+ 		RemoveSectorFromWorldItems(x, y, z);
+@@ -107,17 +238,28 @@
+ 		}
+ 	}	
+ 	SetNumberOfVisibleWorldItemsInSectorStructureForSector(x, y, z, visibleItemCount);
++#endif
+ }
+ 
+ void ClearAllWorldItems(void)
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++    WorldStoreHost host{};
++    RunHostedWrite(host, ja2_save_world_store_clear);
++#else
+ 	gAllWorldItems.sectors.clear();
+ 	gAllWorldItems.NumItems.clear();
+ 	gAllWorldItems.Items.clear();
++#endif
+ }
+ 
+ INT32 GetAmountOfWorldItems(INT16 x, INT16 y, INT16 z)
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++    WorldStoreHost host{x, y, z};
++    RunHostedWrite(host, ja2_save_world_store_amount);
++    return static_cast<INT32>(host.result);
++#else
+ 	const auto i = FindWorldItemSector(x,y, z);
+ 	if (i != -1)
+ 	{
+@@ -127,10 +269,15 @@
+ 	{
+ 		return 0;
+ 	}
++#endif
+ }
+ 
+ void PruneWorldItems(void)
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++    WorldStoreHost host{};
++    RunHostedWrite(host, ja2_save_world_store_prune);
++#else
+ 	for (size_t i = 0; i < gAllWorldItems.Items.size(); i++)
+ 	{
+ 		std::vector<WORLDITEM>& items = gAllWorldItems.Items[i];
+@@ -157,6 +304,7 @@
+ 			gAllWorldItems.Items.erase(gAllWorldItems.Items.begin() + i);
+ 		}
+ 	}
++#endif
+ }
+ 
+ WORLDBOMB *		gWorldBombs = NULL;
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -442,6 +442,7 @@
+                       "${P710_ENGINE_ROOT}/Tactical/Civ Quotes.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Arms Dealer Init.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Interface Items.cpp"
++                      "${P710_ENGINE_ROOT}/Tactical/World Items.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Tactical Save.cpp" APPEND PROPERTY COMPILE_DEFINITIONS
+     "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,p710_engine_Tactical>:P710_RUST_SAVE>")
+   set_property(SOURCE "${P710_ENGINE_ROOT}/Tactical/Squads.cpp" "${P710_ENGINE_ROOT}/Tactical/Vehicles.cpp"
+@@ -454,6 +455,7 @@
+                       "${P710_ENGINE_ROOT}/Tactical/Civ Quotes.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Arms Dealer Init.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Interface Items.cpp"
++                      "${P710_ENGINE_ROOT}/Tactical/World Items.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Tactical Save.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_save_include}")
+   add_dependencies(p710_engine_Tactical p710_rust_save_header)
+ endif()
+@@ -1589,6 +1591,19 @@
+   target_link_options(p710_native_map_revealed_tests PRIVATE "LINKER:--wrap=${symbol}")
+ endforeach()
+ add_test(NAME save.map_revealed_matrix COMMAND p710_native_map_revealed_tests)
++add_executable(p710_native_world_store_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_world_store_tests.cpp")
++target_link_libraries(p710_native_world_store_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++foreach(symbol IN ITEMS
++    _Z13SetSectorFlagsshj
++    _Z15ReSetSectorFlagsshj
++    _Z41IsMapScreenWorldItemVisibleInMapInventoryP9WORLDITEM
++    _Z54SetNumberOfVisibleWorldItemsInSectorStructureForSectorssaj)
++  target_link_options(p710_native_world_store_tests PRIVATE "LINKER:--wrap=${symbol}")
++endforeach()
++add_test(NAME save.world_store_matrix COMMAND p710_native_world_store_tests)
++
+ add_executable(p710_native_sector_flow_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_sector_flow_tests.cpp")
+ target_link_libraries(p710_native_sector_flow_tests PRIVATE
+diff --git a/tests/native-core/native_world_store_tests.cpp b/tests/native-core/native_world_store_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_world_store_tests.cpp
+@@ -0,0 +1,181 @@
++#include "GameSettings.h"
++#include "Items.h"
++#include "World Items.h"
++#include "Campaign Types.h"
++#include "Tactical Save.h"
++#include <cstdio>
++#include <cstdlib>
++#include <exception>
++#include <string>
++
++extern WorldItems gAllWorldItems;
++void RemoveSectorFromWorldItems(INT16, INT16, INT16);
++void PruneWorldItems();
++INT32 GetAmountOfWorldItems(INT16, INT16, INT16);
++
++namespace {
++auto& store = gAllWorldItems;
++using List = std::vector<WORLDITEM>;
++List input;
++std::string trace;
++unsigned cases, throws, stop;
++UINT32 published;
++bool flag;
++struct Interrupted {};
++const auto fault = std::make_exception_ptr(Interrupted{});
++#define REQUIRE(x) do { if (!(x)) { std::fprintf(stderr, "store case %u line %d: %s\n", cases, __LINE__, trace.c_str()); std::abort(); } } while (0)
++void step(char c) {
++    trace += c;
++    if (trace.size() == stop) std::rethrow_exception(fault);
++}
++void reset() {
++    ++cases;
++    ClearAllWorldItems();
++    REQUIRE(store.Items.empty() && store.sectors.empty() && store.NumItems.empty());
++    trace.clear();
++    stop = 0;
++    flag = false;
++    published = 99;
++}
++void sizeIs(size_t n) {
++    REQUIRE(store.Items.size() == n && store.sectors.size() == n && store.NumItems.size() == n);
++}
++void add(INT16 x, UINT32 count) {
++    AddSectorItemsToWorldItems(x, 1, -1, count, input);
++}
++void update(UINT32 n) { UpdateWorldItems(9, 1, -1, n, input); }
++}
++
++extern "C" {
++BOOLEAN __wrap__Z13SetSectorFlagsshj(INT16 x, INT16 y, UINT8 z, UINT32 f) {
++    REQUIRE(x == 9 && y == 1 && z == 255 && f == SF_ITEM_TEMP_FILE_EXISTS);
++    step('+');
++    flag = true;
++    return FALSE;
++}
++BOOLEAN __wrap__Z15ReSetSectorFlagsshj(INT16 x, INT16 y, UINT8 z, UINT32 f) {
++    REQUIRE(y == 1 && z == 255 && f == SF_ITEM_TEMP_FILE_EXISTS);
++    step(char('0' + x));
++    flag = false;
++    return FALSE;
++}
++BOOLEAN __wrap__Z41IsMapScreenWorldItemVisibleInMapInventoryP9WORLDITEM(WORLDITEM* item) {
++    for (size_t i = 0; i < input.size(); ++i) {
++        if (item == &input[i]) {
++            step(char('a' + i));
++            return i == 1 ? FALSE : 2;
++        }
++    }
++    REQUIRE(false);
++}
++void __wrap__Z54SetNumberOfVisibleWorldItemsInSectorStructureForSectorssaj(INT16 x, INT16 y, INT8 z, UINT32 n) {
++    REQUIRE(x == 9 && y == 1 && z == -1);
++    step('=');
++    published = n;
++}
++}
++
++int main() {
++    input.resize(4);
++    for (unsigned i = 0; i < input.size(); ++i) {
++        input[i].sGridNo = 100 + i;
++        input[i].object.ubNumberOfObjects = i == 0 ? 255 : 2;
++        input[i].fExists = i == 2 ? 2 : TRUE;
++    }
++    reset();
++    REQUIRE(!SectorIsInWorldItems(9, 1, -1) && FindWorldItemSector(9, 1, -1) == -1);
++    REQUIRE(GetAmountOfWorldItems(9, 1, -1) == 0);
++    AddSectorItemsToWorldItems(-32768, 32767, -257, 0x80000000u, input);
++    REQUIRE(GetAmountOfWorldItems(-32768, 32767, -257) == (-2147483647 - 1));
++    REQUIRE(!SectorIsInWorldItems(-32768, 32767, -1) && !SectorIsInWorldItems(-32768, -1, -257));
++    add(9, 0xffffffffu);
++    add(9, 0);
++    REQUIRE(FindWorldItemSector(9, 1, -1) == 1 && GetAmountOfWorldItems(9, 1, -1) == -1);
++    REQUIRE(SectorIsInWorldItems(9, 1, -1) && trace.empty());
++    update(3);
++    REQUIRE(store.NumItems[1] == 3 && store.NumItems[2] == 0 && trace == "abc=" && published == 257);
++    input[0].sGridNo = 901;
++    REQUIRE(store.Items[1].size() == 4 && store.Items[1][0].sGridNo == 100 && store.Items[2][0].sGridNo == 100);
++    update(0);
++    REQUIRE(trace == "abc=9=" && !published && FindWorldItemSector(9, 1, -1) == 1);
++    sizeIs(2);
++    for (unsigned mask = 0; mask < 256; ++mask) {
++        reset();
++        int first = -1;
++        for (int i = 0; i < 8; ++i) {
++            bool hit = mask & (1u << i);
++            if (hit && first < 0) first = i;
++            add(hit ? 9 : 8, i);
++        }
++        REQUIRE(FindWorldItemSector(9, 1, -1) == first && SectorIsInWorldItems(9, 1, -1) == (first >= 0));
++        RemoveSectorFromWorldItems(9, 1, -1);
++        bool skipped = false;
++        size_t pos = 0;
++        for (unsigned i = 0; i < 8; ++i) {
++            bool hit = mask & (1u << i);
++            if (!skipped && hit) { skipped = true; continue; }
++            skipped = false;
++            REQUIRE(pos < store.sectors.size() && store.sectors[pos].x == (hit ? 9 : 8));
++            REQUIRE(store.NumItems[pos++] == i);
++        }
++        sizeIs(pos);
++        REQUIRE(trace.empty());
++    }
++    for (unsigned mask = 0; mask < 256; ++mask) {
++        reset();
++        List v(8);
++        for (unsigned i = 0; i < 8; ++i) {
++            v[i].sGridNo = 300 + i;
++            v[i].fExists = mask & (1u << i) ? 255 : 0;
++        }
++        AddSectorItemsToWorldItems(9, 1, -1, 0xffffffffu, v);
++        PruneWorldItems();
++        sizeIs(mask ? 1 : 0);
++        REQUIRE(trace == (mask ? "" : "9"));
++        if (mask) {
++            size_t pos = 0;
++            for (int i = 0; i < 8; ++i) if (mask & (1u << i)) {
++                REQUIRE(pos < store.Items[0].size() && store.Items[0][pos++].sGridNo == 300 + i);
++            }
++            REQUIRE(store.NumItems[0] == pos && store.Items[0].size() == pos);
++        }
++    }
++    for (unsigned mode = 0; mode < 3; ++mode) {
++        const std::string full = mode == 0 ? "+abc=" : mode == 1 ? "abc=" : "9=";
++        for (unsigned at = 1; at <= full.size(); ++at) {
++            reset();
++            if (mode) add(9, 1);
++            flag = mode != 0;
++            stop = at;
++            try { update(mode == 2 ? 0 : 3); REQUIRE(false); }
++            catch (const Interrupted&) { REQUIRE(std::current_exception() == fault); ++throws; }
++            sizeIs(mode == 2 ? 0 : 1);
++            REQUIRE(trace == full.substr(0, at) && published == 99);
++            REQUIRE(flag == (mode == 2 ? at == 1 : mode == 1 || at > 1));
++            if (mode != 2) REQUIRE(store.NumItems[0] == 3 && store.Items[0].size() == 4);
++            update(mode == 2 ? 0 : 3);
++            REQUIRE(trace == full.substr(0, at) + (mode == 2 ? "9=" : "abc="));
++            REQUIRE(published == (mode == 2 ? 0u : 257u));
++            REQUIRE(flag == (mode != 2 && (mode == 1 || at > 1)));
++        }
++    }
++    reset();
++    List empty, dead(2);
++    dead[0].fExists = dead[1].fExists = FALSE;
++    AddSectorItemsToWorldItems(7, 1, -1, 40, empty);
++    AddSectorItemsToWorldItems(8, 1, -1, 41, dead);
++    AddSectorItemsToWorldItems(9, 1, -1, 42, dead);
++    stop = 2;
++    try { PruneWorldItems(); REQUIRE(false); }
++    catch (const Interrupted&) { REQUIRE(std::current_exception() == fault); ++throws; }
++    sizeIs(2);
++    REQUIRE(trace == "79" && store.Items[0].size() == 2 && store.Items[1].empty());
++    REQUIRE(store.NumItems[0] == 41 && store.NumItems[1] == 42);
++    PruneWorldItems();
++    sizeIs(1);
++    REQUIRE(trace == "798" && store.sectors[0].x == 9 && store.NumItems[0] == 42);
++    PruneWorldItems();
++    sizeIs(0);
++    REQUIRE(trace == "7989");
++    std::printf("PASS: world store sequences: %u, throws: %u\n", cases, throws);
++}

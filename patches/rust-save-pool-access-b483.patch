@@ -1,0 +1,311 @@
+diff --git a/Tactical/Handle Items.cpp b/Tactical/Handle Items.cpp
+--- a/Tactical/Handle Items.cpp
++++ b/Tactical/Handle Items.cpp
+@@ -3278,8 +3278,74 @@
+ }
+ 
+ 
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++#include "ObjectWriteHost.h"
++namespace {
++enum PoolAccessAction : UINT8 {
++    PALookup = 0,
++    PACurrent = 1,
++    PANext = 2,
++    PAIndex = 3,
++    PAItem = 4,
++    PAWanted = 5,
++    PAMarbles = 6,
++    PAHasOutput = 7,
++    PAPublish = 8,
++    PAFlags = 9,
++    PAHeight = 10,
++    PALevel = 11,
++    PAVisibility = 12,
++    PATeam = 13,
++    PAPlayer = 14,
++    PADisplay = 15,
++    PAResultValue = 16,
++};
++static_assert(SHOW_ALL_ITEMS == 0x10 && VISIBLE == 1);
++
++// All pointers are borrowed for this call. Nested queries have independent cursors.
++struct PoolAccessHost {
++    ITEM_POOL* pool = nullptr;
++    INT8 z = 0;
++    SOLDIERTYPE* soldier = nullptr;
++    INT32 grid = 0;
++    UINT8 level = 0;
++    UINT32 wanted = 0;
++    INT32* out = nullptr;
++    UINT32 result = 0;
++
++    UINT32 operator()(UINT8 action, UINT32 value, bool) {
++        switch (action) {
++            case PALookup: return GetItemPool(grid, &pool, level);
++            case PACurrent: return pool != nullptr;
++            case PANext: pool = pool->pNext; break;
++            case PAIndex: return static_cast<UINT32>(pool->iItemIndex);
++            case PAItem: return gWorldItems[pool->iItemIndex].object.usItem;
++            case PAWanted: return wanted;
++            case PAMarbles: return ItemIsMarbles(gWorldItems[pool->iItemIndex].object.usItem);
++            case PAHasOutput: return out != nullptr;
++            case PAPublish: *out = pool->iItemIndex; break;
++            case PAFlags: return static_cast<UINT32>(gTacticalStatus.uiFlags);
++            case PAHeight: return static_cast<UINT32>(pool->bRenderZHeightAboveLevel);
++            case PALevel: return static_cast<UINT32>(z);
++            case PAVisibility: return static_cast<UINT32>(gWorldItems[pool->iItemIndex].bVisible);
++            case PATeam: return static_cast<UINT32>(soldier->bTeam);
++            case PAPlayer: return static_cast<UINT32>(gbPlayerNum);
++            case PADisplay: return ItemPoolOKForDisplay(pool, z);
++            case PAResultValue: result = value; break;
++        }
++        return 0;
++    }
++};
++}
++#endif
++
+ BOOLEAN ItemExistsAtLocation( INT32 sGridNo, INT32 iItemIndex, UINT8 ubLevel )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    PoolAccessHost host{nullptr, 0, nullptr, sGridNo, ubLevel, static_cast<UINT32>(iItemIndex)};
++    RunHostedWrite(host, ja2_save_pool_access_exists);
++    return host.result;
++#else
+ 	ITEM_POOL		*pItemPool;
+ 	ITEM_POOL		*pItemPoolTemp;
+ 
+@@ -3300,10 +3366,16 @@
+ 	}
+ 
+ 	return( FALSE );
++#endif
+ }
+ 
+ BOOLEAN ItemTypeExistsAtLocation( INT32 sGridNo, UINT16 usItem, UINT8 ubLevel, INT32 * piItemIndex )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    PoolAccessHost host{nullptr, 0, nullptr, sGridNo, ubLevel, usItem, piItemIndex};
++    RunHostedWrite(host, ja2_save_pool_access_type);
++    return host.result;
++#else
+ 	ITEM_POOL		*pItemPool;
+ 	ITEM_POOL		*pItemPoolTemp;
+ 
+@@ -3328,10 +3400,16 @@
+ 	}
+ 
+ 	return( FALSE );
++#endif
+ }
+ 
+ BOOLEAN MarblesExistAtLocation( INT32 sGridNo, UINT8 ubLevel, INT32 * piItemIndex )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    PoolAccessHost host{nullptr, 0, nullptr, sGridNo, ubLevel, 0, piItemIndex};
++    RunHostedWrite(host, ja2_save_pool_access_marbles);
++    return host.result;
++#else
+ 	ITEM_POOL		*pItemPool;
+ 	ITEM_POOL		*pItemPoolTemp;
+ 
+@@ -3356,6 +3434,7 @@
+ 	}
+ 
+ 	return( FALSE );
++#endif
+ }
+ 
+ 
+@@ -4222,6 +4301,11 @@
+ 
+ INT16 GetNumOkForDisplayItemsInPool( ITEM_POOL *pItemPool, INT8 bZLevel )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    PoolAccessHost host{pItemPool, bZLevel};
++    RunHostedWrite(host, ja2_save_pool_access_count);
++    return static_cast<INT16>(static_cast<UINT16>(host.result));
++#else
+ 	INT32						cnt;
+ 
+ 	//Determine total #
+@@ -4237,11 +4321,17 @@
+ 	}
+ 
+ 	return( (UINT16) cnt );
++#endif
+ }
+ 
+ 
+ BOOLEAN AnyItemsVisibleOnLevel( ITEM_POOL *pItemPool, INT8 bZLevel )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    PoolAccessHost host{pItemPool, bZLevel};
++    RunHostedWrite(host, ja2_save_pool_access_visible);
++    return host.result;
++#else
+ 	if ( ( gTacticalStatus.uiFlags & SHOW_ALL_ITEMS ) )
+ 	{
+ 		return( TRUE );
+@@ -4263,11 +4353,17 @@
+ 	}
+ 
+ 	return( FALSE );
++#endif
+ }
+ 
+ 
+ BOOLEAN ItemPoolOKForDisplay( ITEM_POOL *pItemPool, INT8 bZLevel )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    PoolAccessHost host{pItemPool, bZLevel};
++    RunHostedWrite(host, ja2_save_pool_access_display);
++    return host.result;
++#else
+ 	if (gTacticalStatus.uiFlags&SHOW_ALL_ITEMS)
+ 	{
+ 		return( TRUE );
+@@ -4286,10 +4382,16 @@
+ 	}
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ BOOLEAN ItemPoolOKForPickup( SOLDIERTYPE * pSoldier, ITEM_POOL *pItemPool, INT8 bZLevel )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    PoolAccessHost host{pItemPool, bZLevel, pSoldier};
++    RunHostedWrite(host, ja2_save_pool_access_pickup);
++    return host.result;
++#else
+ 	if (gTacticalStatus.uiFlags&SHOW_ALL_ITEMS)
+ 	{
+ 		return( TRUE );
+@@ -4311,6 +4413,7 @@
+ 	}
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1593,6 +1593,12 @@
+   target_link_options(p710_native_map_revealed_tests PRIVATE "LINKER:--wrap=${symbol}")
+ endforeach()
+ add_test(NAME save.map_revealed_matrix COMMAND p710_native_map_revealed_tests)
++add_executable(p710_native_pool_access_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_pool_access_tests.cpp")
++target_link_libraries(p710_native_pool_access_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++add_test(NAME save.pool_access_matrix COMMAND p710_native_pool_access_tests)
++
+ add_executable(p710_native_pool_query_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_pool_query_tests.cpp")
+ target_link_libraries(p710_native_pool_query_tests PRIVATE
+diff --git a/tests/native-core/native_pool_access_tests.cpp b/tests/native-core/native_pool_access_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_pool_access_tests.cpp
+@@ -0,0 +1,97 @@
++#include "GameSettings.h"
++#include "Items.h"
++#include "Overhead.h"
++#include "World Items.h"
++#include "Handle Items.h"
++#include "worlddef.h"
++#include <cstdio>
++#include <cstdlib>
++#include <vector>
++
++BOOLEAN ItemPoolOKForPickup(SOLDIERTYPE*, ITEM_POOL*, INT8);
++BOOLEAN AnyItemsVisibleOnLevel(ITEM_POOL*, INT8);
++#define CHECK(x) do { if (!(x)) { std::fprintf(stderr,"pool access line %d\n",__LINE__); std::abort(); } } while (0)
++
++int main() {
++    MAP_ELEMENT tile{};
++    gpWorldLevelData = &tile;
++    LEVELNODE ground{}, roof{};
++    tile.pStructHead = &ground;
++    tile.pOnRoofHead = &roof;
++    ground.uiFlags = roof.uiFlags = LEVELNODE_ITEM;
++    ITEM_POOL p[4]{};
++    ground.pItemPool = p;
++    roof.pItemPool = p+3;
++    gWorldItems.resize(4);
++    guiNumWorldItems = 4;
++    for (int i = 0; i < 4; ++i) {
++        p[i].iItemIndex = 3-i;
++        if (i < 2) p[i].pNext = p+i+1;
++        gWorldItems[i].object.usItem = i == 3 ? 10 : 11;
++    }
++    Item[10].usItemFlag2 = ITEM_marbles << 1;
++    Item[11].usItemFlag2 = ITEM_marbles;
++    for (UINT8 level : {0, 1, 2, 255}) {
++        const int first = level ? 0 : 2;
++        CHECK(ItemExistsAtLocation(0, first, level));
++        CHECK(!ItemExistsAtLocation(0, -1, level));
++        CHECK(!ItemExistsAtLocation(0, level ? 2 : 0, level));
++        INT32 out = -55;
++        CHECK(!ItemTypeExistsAtLocation(0, 65535, level, &out) && out == -55);
++        CHECK(ItemTypeExistsAtLocation(0, 11, level, &out) && out == first);
++        CHECK(ItemTypeExistsAtLocation(0, 11, level, nullptr));
++        out = -99;
++        CHECK(MarblesExistAtLocation(0, level, &out) && out == first);
++        CHECK(MarblesExistAtLocation(0, level, nullptr));
++        Item[11].usItemFlag2 = 0;
++        CHECK(!MarblesExistAtLocation(0, level, &out) && out == first);
++        Item[11].usItemFlag2 = ITEM_marbles;
++    }
++    ground.pItemPool = nullptr;
++    INT32 out = 88;
++    CHECK(!ItemExistsAtLocation(0, 3, 0));
++    CHECK(!ItemTypeExistsAtLocation(0, 10, 0, &out) && out == 88);
++    CHECK(!MarblesExistAtLocation(0, 0, &out) && out == 88);
++    ground.pItemPool = p;
++    static SOLDIERTYPE soldier{};
++    gbPlayerNum = 2;
++    unsigned cases = 0;
++    for (int show : {0, 1}) for (int team : {0, 2})
++    for (int v : {-128, -4, -1, 0, 1, 2, 3, 127})
++    for (int z : {-128, -2, -1, 0, 1, 2, 3, 127})
++    for (int h : {-128, -2, -1, 0, 1, 2, 3, 127}) {
++        gTacticalStatus.uiFlags = 0x100 | (show ? SHOW_ALL_ITEMS : 0);
++        soldier.bTeam = team;
++        gWorldItems[3].bVisible = v;
++        p[0].bVisible = v == 1 ? 0 : 1;
++        p[0].bRenderZHeightAboveLevel = h;
++        p[1].bRenderZHeightAboveLevel = 3;
++        p[2].bRenderZHeightAboveLevel = -1;
++        gWorldItems[2].bVisible = VISIBLE;
++        gWorldItems[1].bVisible = HIDDEN_ITEM;
++        bool matches = h == z || z == -1;
++        bool display = show || (v == 1 && matches);
++        CHECK(ItemPoolOKForDisplay(p, z) == display);
++        CHECK(ItemPoolOKForPickup(&soldier, p, z) == (show || ((team != 2 || v == 1) && matches)));
++        CHECK(AnyItemsVisibleOnLevel(p, z) == (show || (h == z && v == 1) || z == 3));
++        CHECK(GetNumOkForDisplayItemsInPool(p, z) == (show ? 3 : display + (z == 3 || z == -1)));
++        CHECK(p[0].pNext == p+1 && p[1].pNext == p+2 && !p[2].pNext);
++        CHECK(gWorldItems[3].bVisible == v && soldier.bTeam == team);
++        ++cases;
++    }
++    CHECK(AnyItemsVisibleOnLevel(nullptr, 1));
++    CHECK(ItemPoolOKForDisplay(nullptr, 1));
++    CHECK(ItemPoolOKForPickup(nullptr, nullptr, 1));
++    CHECK(GetNumOkForDisplayItemsInPool(nullptr, 1) == 0);
++    gTacticalStatus.uiFlags = 0;
++    CHECK(!AnyItemsVisibleOnLevel(nullptr, -1));
++    std::vector<ITEM_POOL> many(65537);
++    gWorldItems[0].bVisible = VISIBLE;
++    for (unsigned i = 1; i < many.size(); ++i) many[i-1].pNext = &many[i];
++    const int expected[] = {32767, -32768, -1, 0, 1};
++    int k = 0;
++    for (int n : {32767, 32768, 65535, 65536, 65537})
++        CHECK(GetNumOkForDisplayItemsInPool(many.data()+many.size()-n, -1) == expected[k++]);
++    gpWorldLevelData = nullptr;
++    std::printf("PASS: pool access sequences: %u\n", cases);
++}

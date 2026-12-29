@@ -1,0 +1,358 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -2092,6 +2092,42 @@
+ 
+ static bool ReadProfileOpinions(MERCPROFILESTRUCT& p, HWFILE file, CHAR8** buffer)
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(NUM_PROFILES == 255 && OPINION_FLAGMASKS_NUMBER == 6);
++    UINT32 words[NUM_PROFILES * 5];
++    UINT8 columns = 0;
++    bool loaded = false;
++    auto read = [&](void* dest, UINT32 bytes, const CHAR8* label) {
++        UINT32 got;
++        return buffer ? LoadDataFromBuffer(dest, *buffer, bytes, label) : FileRead(file, dest, bytes, &got);
++    };
++    auto action = [&](UINT8 op, UINT32 arg) -> UINT32 {
++        switch (op) {
++        case 0:
++            columns = ProfileOpinionColumns(guiCurrentSaveGameVersion);
++            return columns;
++        case 1: return buffer != nullptr;
++        case 2:
++            if (arg != columns) return 0;
++            if (columns == 6)
++                return read(p.usDynamicOpinionFlagmask, sizeof(p.usDynamicOpinionFlagmask),
++                            "MERCPROFILESTRUCT::usDynamicOpinionFlagmask");
++            if (columns != 3 && columns != 5) return 0;
++            loaded = read(words, NUM_PROFILES * columns * sizeof(UINT32),
++                          columns == 3 ? "MERCPROFILESTRUCT::tmp2" : "MERCPROFILESTRUCT::tmp");
++            return loaded;
++        case 3:
++            if (!loaded || arg >= NUM_PROFILES) return 0;
++            ExpandProfileOpinion(p.usDynamicOpinionFlagmask[arg], words + arg * columns, columns);
++            return 1;
++        case 4:
++            return read(p.sDynamicOpinionLongTerm, sizeof(p.sDynamicOpinionLongTerm),
++                        "MERCPROFILESTRUCT::sDynamicOpinionLongTerm");
++        default: return 0;
++        }
++    };
++    return save_block::Run(action, ja2_save_profile_opinions_read);
++#else
+ 	static_assert(NUM_PROFILES == 255 && OPINION_FLAGMASKS_NUMBER == 6);
+ 	const auto columns = ProfileOpinionColumns(guiCurrentSaveGameVersion);
+ 	if (!columns) return true;
+@@ -2117,6 +2153,7 @@
+ 	if (columns >= 5 && !read(p.sDynamicOpinionLongTerm, sizeof(p.sDynamicOpinionLongTerm),
+ 	                          "MERCPROFILESTRUCT::sDynamicOpinionLongTerm") && !buffer) return false;
+ 	return true;
++#endif
+ }
+ 
+ //BOOLEAN MERCPROFILESTRUCT::Load(HWFILE hFile, bool forceLoadOldVersion)
+@@ -2573,18 +2610,56 @@
+ // those slots preserve defined column values and subsequent suffix reads.
+ static bool ReadProfileInventory(CHAR8*& cursor, MERCPROFILESTRUCT& profile)
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(sizeof(int) == 4);
++    Ja2SaveItemCount size{};
++    int row[3]{};
++    std::vector<int>* lists[] = {&profile.inv, &profile.bInvStatus, &profile.bInvNumber};
++    const CHAR8* labels[] = {"MERCPROFILESTRUCT::item", "MERCPROFILESTRUCT::status", "MERCPROFILESTRUCT::number"};
++    auto action = [&](UINT8 op, UINT32 arg) -> UINT32 {
++        switch (op) {
++        case 0: return LoadDataFromBuffer(size.bytes, cursor, sizeof(size.bytes), "MERCPROFILESTRUCT invsize");
++        case 1: return static_cast<UINT32>(giLoadBufferSize - (cursor - gpLoadBufferStart));
++        case 2: return ja2_save_profile_items(size, arg);
++        case 3: {
++            UINT32 raw;
++            memcpy(&raw, size.bytes, sizeof(raw));
++            return raw;
++        }
++        case 4: return arg > profile.inv.size() || arg > profile.bInvStatus.size() || arg > profile.bInvNumber.size();
++        case 5: gfBufferLoadFailed = TRUE; return 1;
++        case 6: case 7: case 8:
++            try { lists[op - 6]->reserve(arg); }
++            catch (const std::bad_alloc&) { return 0; }
++            return 1;
++        case 9: case 10: case 11:
++            lists[op - 9]->resize(arg);
++            return 1;
++        case 12:
++            return arg < 3 && LoadDataFromBuffer(&row[arg], cursor, sizeof(int), labels[arg]);
++        case 13: {
++            if (arg >= profile.inv.size() || arg >= profile.bInvStatus.size() || arg >= profile.bInvNumber.size()) return 0;
++            Ja2SaveItemBytes wire{};
++            memcpy(wire.bytes, row, sizeof(row));
++            const auto decoded = ja2_save_profile_item(wire);
++            static_assert(sizeof(decoded) == sizeof(row));
++            const bool confirmed = memcmp(&decoded, row, sizeof(row)) == 0;
++            profile.inv[arg] = confirmed ? decoded.item : row[0];
++            profile.bInvStatus[arg] = confirmed ? decoded.status : row[1];
++            profile.bInvNumber[arg] = confirmed ? decoded.number : row[2];
++            return 1;
++        }
++        default: return 0;
++        }
++    };
++    return save_block::Run(action, ja2_save_profile_inventory_read);
++#else
+ 	static_assert(sizeof(int) == 4);
+ 	int count = 0;
+ 	UINT8 sizeBytes[4];
+ 	if (LoadDataFromBuffer(sizeBytes, cursor, sizeof(sizeBytes), "MERCPROFILESTRUCT invsize"))
+ 	{
+ 		const auto remaining = static_cast<UINT32>(giLoadBufferSize - (cursor - gpLoadBufferStart));
+-#ifdef P710_RUST_SAVE
+-		Ja2SaveItemCount wire{};
+-		memcpy(wire.bytes, sizeBytes, sizeof(sizeBytes));
+-		count = ja2_save_profile_items(wire, remaining);
+-		if (count < 0 || static_cast<UINT32>(count) > remaining / 12 || memcmp(&count, sizeBytes, sizeof(count)))
+-#endif
+ 		{
+ 			memcpy(&count, sizeBytes, sizeof(count));
+ 			const auto size = static_cast<UINT32>(count);
+@@ -2619,24 +2694,12 @@
+ 		LoadDataFromBuffer(&row[0], cursor, sizeof(int), "MERCPROFILESTRUCT::item");
+ 		LoadDataFromBuffer(&row[1], cursor, sizeof(int), "MERCPROFILESTRUCT::status");
+ 		LoadDataFromBuffer(&row[2], cursor, sizeof(int), "MERCPROFILESTRUCT::number");
+-#ifdef P710_RUST_SAVE
+-		Ja2SaveItemBytes wire{};
+-		memcpy(wire.bytes, row, sizeof(row));
+-		const auto decoded = ja2_save_profile_item(wire);
+-		static_assert(sizeof(decoded) == sizeof(row));
+-		if (memcmp(&decoded, row, sizeof(row)) == 0)
+-		{
+-			profile.inv[i] = decoded.item;
+-			profile.bInvStatus[i] = decoded.status;
+-			profile.bInvNumber[i] = decoded.number;
+-			continue;
+-		}
+-#endif
+ 		profile.inv[i] = row[0];
+ 		profile.bInvStatus[i] = row[1];
+ 		profile.bInvNumber[i] = row[2];
+ 	}
+ 	return true;
++#endif
+ }
+ 
+ BOOLEAN MERCPROFILESTRUCT::Load(CHAR8 **ppBuffer, bool forceLoadOldVersion, bool forceLoadOldEncryption, bool wasSavedWithEncryption)
+@@ -10107,46 +10170,73 @@
+ 
+ #endif
+ 
++#ifndef P710_RUST_SAVE
+ UINT32 SavedProfileCount(UINT32 version)
+ {
+ 	static_assert(NUM_PROFILES_v111 <= NUM_PROFILES && NUM_PROFILES <= UINT16_MAX);
+-#ifdef P710_RUST_SAVE
+-	static_assert(STOMP12_SAVEGAME_DATATYPE_CHANGE == 111 && NUM_PROFILES_v111 == 170 && NUM_PROFILES == 255);
+-	return CheckedLoadDecision(ja2_save_profile_count_checked(version),
+-		[=] { return ja2_save_profile_count(version); },
+-		[](UINT32 count) { return count == NUM_PROFILES_v111 || count == NUM_PROFILES; });
+-#else
+ 	return version < STOMP12_SAVEGAME_DATATYPE_CHANGE ? NUM_PROFILES_v111 : NUM_PROFILES;
+-#endif
+ }
+ 
+ UINT32 LoadedProfileAction(UINT32 version, INT8 lifeMax)
+ {
+-#ifdef P710_RUST_SAVE
+-	static_assert(SEPARATE_VOICESETS == 173 && PROFILETYPE_STORED == 180);
+-	return CheckedLoadDecision(ja2_save_profile_action_checked(version, lifeMax),
+-		[=] { return ja2_save_profile_action(version, lifeMax); },
+-		[=](UINT32 action) {
+-			const auto extensions = action & ~RestoreProfileBody;
+-			return bool(action & RestoreProfileBody) == (lifeMax <= 0) &&
+-				(!extensions || extensions == TypeFromTable || extensions == (VoiceFromSlot | TypeFromTable));
+-		});
+-#else
+ 	UINT32 fallback = lifeMax <= 0 ? RestoreProfileBody : 0;
+ 	if (version < SEPARATE_VOICESETS) fallback |= VoiceFromSlot;
+ 	if (version < PROFILETYPE_STORED) fallback |= TypeFromTable;
+ 	return fallback;
+-#endif
+-}
++}
++#endif
+ }
+ 
+ BOOLEAN	LoadSavedMercProfiles(CHAR8** ppBuffer)
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(STOMP12_SAVEGAME_DATATYPE_CHANGE == 111 && NUM_PROFILES_v111 == 170 && NUM_PROFILES == 255);
++    static_assert(SEPARATE_VOICESETS == 173 && PROFILETYPE_STORED == 180);
++    MERCPROFILESTRUCT tempMercProfile;
++    Ja2SaveProfileDecision answer{};
++    UINT32 version = 0, retry = UINT32_MAX;
++    INT8 life = 0;
++    bool count = true;
++    auto action = [&](UINT8 op, UINT32 slot) -> UINT32 {
++        if (slot >= NUM_PROFILES) return 0;
++        auto& profile = gMercProfiles[slot];
++        switch (op) {
++        case 0:
++            version = guiCurrentSaveGameVersion;
++            answer = ja2_save_profile_count_checked(version);
++            return answer.value;
++        case 1: tempMercProfile = profile; return 1;
++        case 2: return profile.Load(ppBuffer, false, false, true);
++        case 3:
++            count = false;
++            version = guiCurrentSaveGameVersion;
++            retry = UINT32_MAX;
++            answer = ja2_save_profile_action_checked(version, life);
++            return answer.value;
++        // Legacy assignment restores the POD and inventory only.
++        case 4: profile = tempMercProfile; return 1;
++        case 5: profile.usVoiceIndex = slot; return 1;
++        case 6: profile.Type = gProfileType[slot]; return 1;
++        case 7: return answer.complement;
++        case 8: return answer.copy;
++        case 9:
++            retry = count ? ja2_save_profile_count(version) : ja2_save_profile_action(version, life);
++            return retry;
++        case 10:
++            return CheckedLoadDecision(answer, [&] { return retry; }, [&](UINT32 value) {
++                if (count) return value == NUM_PROFILES_v111 || value == NUM_PROFILES;
++                const auto extensions = value & ~RestoreProfileBody;
++                return bool(value & RestoreProfileBody) == (life <= 0) &&
++                    (!extensions || extensions == TypeFromTable || extensions == (VoiceFromSlot | TypeFromTable));
++            });
++        case 11: life = profile.bLifeMax; return life;
++        default: return 0;
++        }
++    };
++    return save_block::Run(action, ja2_save_profile_table_read);
++#else
+ 	MERCPROFILESTRUCT tempMercProfile;
+ 	const UINT32 count = SavedProfileCount(guiCurrentSaveGameVersion);
+-#ifdef P710_RUST_SAVE
+-	if (count == UINT32_MAX) return FALSE;
+-#endif
+ 	for (UINT16 cnt = 0; cnt < count; ++cnt)
+ 	{
+ 		tempMercProfile = gMercProfiles[cnt];
+@@ -10157,15 +10247,13 @@
+ 
+ 		auto& profile = gMercProfiles[cnt];
+ 		const auto action = LoadedProfileAction(guiCurrentSaveGameVersion, profile.bLifeMax);
+-#ifdef P710_RUST_SAVE
+-		if (action == UINT32_MAX) return FALSE;
+-#endif
+ 		// The legacy assignment restores only the POD and three inventory vectors.
+ 		if (action & RestoreProfileBody) profile = tempMercProfile;
+ 		if (action & VoiceFromSlot) profile.usVoiceIndex = cnt;
+ 		if (action & TypeFromTable) profile.Type = gProfileType[cnt];
+ 	}
+ 	return(TRUE);
++#endif
+ }
+ 
+ 
+diff --git a/tests/native-core/native_save_header_tests.cpp b/tests/native-core/native_save_header_tests.cpp
+--- a/tests/native-core/native_save_header_tests.cpp
++++ b/tests/native-core/native_save_header_tests.cpp
+@@ -1596,6 +1596,11 @@
+     }
+ };
+ ProfileProbe profileProbe;
++enum class ProfileThrow { None, Count, Action, Items, Row, Columns, Expand };
++ProfileThrow profileThrow{};
++void throwAt(ProfileThrow point) {
++    if (profileThrow == point) throw point;
++}
+ extern "C" UINT32 __real_ja2_save_profile_count(UINT32);
+ extern "C" UINT32 __wrap_ja2_save_profile_count(UINT32 version) {
+     if (version != profileProbe.version) throw std::runtime_error("profile count retry version");
+@@ -1609,6 +1614,7 @@
+ }
+ extern "C" Ja2SaveProfileDecision __real_ja2_save_profile_count_checked(UINT32);
+ extern "C" Ja2SaveProfileDecision __wrap_ja2_save_profile_count_checked(UINT32 version) {
++    throwAt(ProfileThrow::Count);
+     auto answer = __real_ja2_save_profile_count_checked(version);
+     auto& p = profileProbe;
+     if (!p.active) return answer;
+@@ -1621,6 +1627,7 @@
+ }
+ extern "C" Ja2SaveProfileDecision __real_ja2_save_profile_action_checked(UINT32, INT8);
+ extern "C" Ja2SaveProfileDecision __wrap_ja2_save_profile_action_checked(UINT32 version, INT8 life) {
++    throwAt(ProfileThrow::Action);
+     auto answer = __real_ja2_save_profile_action_checked(version, life);
+     auto& p = profileProbe;
+     if (!p.active) return answer;
+@@ -1920,6 +1927,7 @@
+ } itemProbe;
+ extern "C" INT32 __real_ja2_save_profile_items(Ja2SaveItemCount, UINT32);
+ extern "C" INT32 __wrap_ja2_save_profile_items(Ja2SaveItemCount wire, UINT32 left) {
++    throwAt(ProfileThrow::Items);
+     const auto result = __real_ja2_save_profile_items(wire, left);
+     if (!itemProbe.active) return result;
+     int count;
+@@ -1935,6 +1943,7 @@
+ }
+ extern "C" Ja2SaveProfileItem __real_ja2_save_profile_item(Ja2SaveItemBytes);
+ extern "C" Ja2SaveProfileItem __wrap_ja2_save_profile_item(Ja2SaveItemBytes wire) {
++    throwAt(ProfileThrow::Row);
+     auto result = __real_ja2_save_profile_item(wire);
+     if (!itemProbe.active) return result;
+     const unsigned i = itemProbe.rows++;
+@@ -2087,6 +2096,7 @@
+ } opinionProbe;
+ extern "C" UINT8 __real_ja2_save_opinion_columns(UINT32);
+ extern "C" UINT8 __wrap_ja2_save_opinion_columns(UINT32 version) {
++    throwAt(ProfileThrow::Columns);
+     const auto columns = __real_ja2_save_opinion_columns(version);
+     auto& p = opinionProbe;
+     if (!p.version) return columns;
+@@ -2095,6 +2105,7 @@
+ }
+ extern "C" Ja2SaveOpinion __real_ja2_save_expand_opinion(UINT8, Ja2SaveLegacyOpinion);
+ extern "C" Ja2SaveOpinion __wrap_ja2_save_expand_opinion(UINT8 columns, Ja2SaveLegacyOpinion row) {
++    throwAt(ProfileThrow::Expand);
+     auto result = __real_ja2_save_expand_opinion(columns, row);
+     auto& p = opinionProbe;
+     if (!p.version) return result;
+@@ -2106,6 +2117,30 @@
+     if (p.rows++ == 254 && p.replacement >= 256 && p.replacement < 262)
+         result.words[p.replacement-256] ^= 0x80000000u;
+     return result;
++}
++// Throw from inside a nested native callback, then load on the same globals.
++void profileThrows() {
++    const auto source = saveProfiles();
++    for (auto point : {ProfileThrow::Count, ProfileThrow::Action, ProfileThrow::Items,
++                       ProfileThrow::Row, ProfileThrow::Columns, ProfileThrow::Expand}) {
++        const unsigned version = point == ProfileThrow::Expand ? 162 : SAVE_GAME_VERSION;
++        const auto legacy = opinions::block(version);
++        auto attempt = [&] {
++            if (version == 162) opinions::run(legacy, version, false, 0);
++            else profileCase(source, -1);
++        };
++        profileThrow = point;
++        bool caught = false;
++        try { attempt(); }
++        catch (ProfileThrow actual) { caught = actual == point; }
++        profileThrow = ProfileThrow::None;
++        profileProbe = {};
++        gpLoadBufferStart = nullptr;
++        giLoadBufferSize = 0;
++        gfBufferLoadFailed = FALSE;
++        check(caught, "missing or altered profile exception");
++        attempt();
++    }
+ }
+ void opinionDispatch() {
+     for (unsigned v : {155u, 156u, 157u, 162u, 163u, 187u}) {
+@@ -5435,6 +5470,7 @@
+ #ifdef P710_RUST_SAVE
+         if (argc == 2 && !std::strcmp(argv[1], "--profiles-dispatch")) {
+             profileDispatch();
++            profileThrows();
+             cleanup();
+             std::cout << "PASS: profile count and action substitutions with clean follow-ups\n";
+             return std::cout ? 0 : 1;

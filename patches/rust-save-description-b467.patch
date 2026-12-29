@@ -1,0 +1,313 @@
+diff --git a/Ja2/SaveDescription.inc b/Ja2/SaveDescription.inc
+new file mode 100644
+--- /dev/null
++++ b/Ja2/SaveDescription.inc
+@@ -0,0 +1,38 @@
++    {
++        unsigned edge = 0;
++        while (const unsigned action = descriptionPlan.next[edge]) {
++            edge = action;
++            switch (action) {
++            case 1:
++#ifdef JA2BETAVERSION
++                ++guiCurrentQuickSaveNumber;
++                if (gfUseConsecutiveQuickSaveSlots) edge = 7;
++#endif
++                break;
++            case 2:
++                P710_WIDE_LITERAL_FORMAT(pGameDesc, textCapacity, pMessageStrings[MSG_QUICKSAVE_NAME]);
++                break;
++#ifdef JA2BETAVERSION
++            case 3:
++                P710_WIDE_FORMAT(pGameDesc, textCapacity, L"%s%03d",
++                                 pMessageStrings[MSG_QUICKSAVE_NAME], guiCurrentQuickSaveNumber);
++                break;
++#endif
++            case 4:
++#ifdef _WIN32
++                wcscpy(SaveGameHeader.sSavedGameDesc, pGameDesc);
++#else
++                ja2::native::FormatWide(SaveGameHeader.sSavedGameDesc,
++                    sizeof(SaveGameHeader.sSavedGameDesc) / sizeof(SaveGameHeader.sSavedGameDesc[0]),
++                    L"%s", pGameDesc);
++#endif
++                break;
++            case 5:
++                if (pGameDesc[0] != '\0') edge = 8;
++                break;
++            case 6:
++                P710_WIDE_LITERAL_COPY(pGameDesc, textCapacity, pMessageStrings[MSG_NODESC]);
++                break;
++            }
++        }
++    }
+diff --git a/Ja2/SaveEntry.inc b/Ja2/SaveEntry.inc
+--- a/Ja2/SaveEntry.inc
++++ b/Ja2/SaveEntry.inc
+@@ -1,4 +1,5 @@
+     Ja2HeaderStatePlan headerStatePlan{};
++    Ja2DescriptionPlan descriptionPlan{};
+     {
+         static_assert(INT_MIN == INT32_MIN && INT_MAX == INT32_MAX && UINT8_MAX == 255);
+         static_assert(NUM_SAVE_GAMES == 255 && EARLIST_SPECIAL_SAVE == 247 && SAVE__END_TURN_NUM == 248);
+@@ -24,6 +25,12 @@
+                 for (unsigned attempt = 0; attempt < 2 && !ready; ++attempt) {
+                     headerStatePlan = ja2_save_header_state_plan();
+                     ready = ja2_save_header_state_plan_confirm(headerStatePlan) == 1;
++                }
++                if (!ready) return FALSE;
++                ready = false;
++                for (unsigned attempt = 0; attempt < 2 && !ready; ++attempt) {
++                    descriptionPlan = ja2_save_description_plan(ubSaveGameID);
++                    ready = ja2_save_description_plan_confirm(ubSaveGameID, descriptionPlan) == 1;
+                 }
+                 if (!ready) return FALSE;
+                 alreadySaving = true;
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -5886,6 +5886,9 @@
+ 	}
+ 	
+ 	//if we are saving the quick save,
++#ifdef P710_RUST_SAVE
++#include "SaveDescription.inc"
++#else
+ 	if( ubSaveGameID == 0 )
+ 	{
+ #ifdef JA2BETAVERSION
+@@ -5907,6 +5910,7 @@
+ 	//If there was no string, add one
+ 	if( pGameDesc[0] == '\0' )
+ 		P710_WIDE_LITERAL_COPY( pGameDesc, textCapacity, pMessageStrings[ MSG_NODESC ] );
++#endif
+ 
+ 	//Check to see if the save directory exists
+ 	/*if( FileGetAttributes( (STR) saveDir ) ==	0xFFFFFFFF )
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1357,6 +1357,7 @@
+   "LINKER:--wrap=_Z15GetLoadScreenIDssa"
+   "LINKER:--wrap=_Z9NewRandomj"
+   "LINKER:--wrap=_Z43SaveCurrentSectorsInformationToTempItemFilev"
++  "LINKER:--wrap=_ZN3ja26native10FormatWideEPwmPKwz"
+   "LINKER:--wrap=_Z21SetCurrentWorldSectorssa"
+   "LINKER:--wrap=_Z46LoadCurrentSectorsInformationFromTempItemsFilev"
+   "LINKER:--wrap=_Z41InitExitGameDialogBecauseFileHackDetectedv"
+@@ -1421,6 +1422,7 @@
+   "LINKER:--wrap=_Z38LoadUnderGroundSectorInfoFromSavedGamePPc" "LINKER:--wrap=_Z33UpdateFortificationPossibleAmountv"
+   "LINKER:--wrap=_Z30LoadSquadInfoFromSavedGameFilePPc" "LINKER:--wrap=_Z44LoadStrategicMovementGroupsFromSavedGameFilePPc"
+   "LINKER:--wrap=_Z33LoadMapTempFilesFromSavedGameFilePPc")
++add_test(NAME save.description COMMAND p710_native_save_input_tests --description)
+ add_test(NAME save.header_state COMMAND p710_native_save_input_tests --header-state)
+ add_test(NAME save.save_entry COMMAND p710_native_save_input_tests --save-entry)
+ add_test(NAME save.load_return COMMAND p710_native_save_input_tests --load-return)
+@@ -1459,6 +1461,7 @@
+   add_test(NAME save.chain_dispatch COMMAND p710_native_save_input_tests --chain-dispatch)
+   add_test(NAME save.gate_effects COMMAND p710_native_save_input_tests --gate-effects)
+   add_test(NAME save.prefix_effects COMMAND p710_native_save_input_tests --prefix-effects)
++  add_test(NAME save.description_effects COMMAND p710_native_save_input_tests --description-effects)
+   add_test(NAME save.header_state_effects COMMAND p710_native_save_input_tests --header-state-effects)
+   add_test(NAME save.save_entry_effects COMMAND p710_native_save_input_tests --save-entry-effects)
+   add_test(NAME save.load_return_effects COMMAND p710_native_save_input_tests --load-return-effects)
+@@ -1484,6 +1487,7 @@
+     "LINKER:--wrap=ja2_save_refuel_sites_confirm"
+     "LINKER:--wrap=ja2_save_resume_plan_confirm"
+     "LINKER:--wrap=ja2_save_inventory_load_confirm"
++    "LINKER:--wrap=ja2_save_description_plan" "LINKER:--wrap=ja2_save_description_plan_confirm"
+     "LINKER:--wrap=ja2_save_header_state_plan" "LINKER:--wrap=ja2_save_header_state_plan_confirm"
+     "LINKER:--wrap=ja2_save_entry_plan" "LINKER:--wrap=ja2_save_entry_plan_confirm"
+     "LINKER:--wrap=ja2_save_load_return_plan" "LINKER:--wrap=ja2_save_load_return_plan_confirm"
+diff --git a/tests/native-core/native_save_input_tests.cpp b/tests/native-core/native_save_input_tests.cpp
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -15,6 +15,7 @@
+ #include "Text.h"
+ #include "FileMan.h"
+ #include "FileManBackend.h"
++#include "native_format.h"
+ #ifdef P710_RUST_SAVE
+ #include "ja2_save.h"
+ #endif
+@@ -1616,8 +1617,11 @@
+     p.backendOwned = true;
+     return {&p.context, &operations};
+ }
++static bool descriptionActive;
++static void stopAfterDescription();
+ extern "C" BOOLEAN __real__Z10FileExistsPKc(const char*);
+ extern "C" BOOLEAN __wrap__Z10FileExistsPKc(const char* name) {
++    if (descriptionActive) stopAfterDescription();
+     if (soldierMail && p.active && reports >= 5) return FALSE;
+     return __real__Z10FileExistsPKc(name);
+ }
+@@ -2961,6 +2965,12 @@
+     bool network, loaded;
+     unsigned fault, plans, checks;
+ } headerProbe;
++struct DescriptionProbe {
++    unsigned fault, plans, checks, formats;
++    size_t capacity;
++    bool empty, blankQuick;
++    CHAR16 text[12], header[SIZE_OF_SAVE_GAME_DESC];
++} description;
+ struct SaveProbe {
+     bool active, paused;
+     int id;
+@@ -2978,6 +2988,21 @@
+ }
+ }
+ #ifdef P710_RUST_SAVE
++extern "C" decltype(ja2_save_description_plan) __real_ja2_save_description_plan;
++extern "C" Ja2DescriptionPlan __wrap_ja2_save_description_plan(int32_t id) {
++    entryCheck(!alreadySaving && !saving.step && id == saving.id && id != 247 && id <= 255 &&
++               headerProbe.plans && headerProbe.plans == headerProbe.checks && description.plans == description.checks);
++    auto plan = __real_ja2_save_description_plan(id);
++    ++description.plans;
++    if (description.fault == 2 || (description.fault == 1 && description.plans == 1)) plan.next[8] ^= 1;
++    return plan;
++}
++extern "C" decltype(ja2_save_description_plan_confirm) __real_ja2_save_description_plan_confirm;
++extern "C" uint8_t __wrap_ja2_save_description_plan_confirm(int32_t id, Ja2DescriptionPlan plan) {
++    entryCheck(!alreadySaving && !saving.step && id == saving.id && description.plans == ++description.checks);
++    const auto status = __real_ja2_save_description_plan_confirm(id, plan);
++    return description.fault == 4 || (description.fault == 3 && description.checks == 1) ? 2 : status;
++}
+ extern "C" decltype(ja2_save_header_state_plan) __real_ja2_save_header_state_plan;
+ extern "C" Ja2HeaderStatePlan __wrap_ja2_save_header_state_plan() {
+     entryCheck(!alreadySaving && !saving.step && saving.plans && saving.checks == saving.plans &&
+@@ -3134,11 +3159,40 @@
+ extern "C" BOOLEAN __wrap__Z43SaveCurrentSectorsInformationToTempItemFilev() {
+     if (!saving.active) return __real__Z43SaveCurrentSectorsInformationToTempItemFilev();
+     entryStep(17);
++    if (descriptionActive) {
++        static CHAR16 quick[] = L"Q%1", blank[] = L"", missing[] = L"NA";
++        pMessageStrings[MSG_QUICKSAVE_NAME] = description.blankQuick ? blank : quick;
++        pMessageStrings[MSG_NODESC] = missing;
++        if (description.empty) description.text[1] = 0;
++        return TRUE;
++    }
+     throw EntryStop{}; // Never write a sector or slot file.
+ }
+-static int saveEntryMatrix(bool effects, bool header = false) {
++extern "C" int __wrap__ZN3ja26native10FormatWideEPwmPKwz(wchar_t* out, size_t capacity, const wchar_t* format, ...) noexcept {
++    va_list args;
++    va_start(args, format);
++    const int result = ja2::native::VFormatWide(out, capacity, format, args);
++    va_end(args);
++    if (descriptionActive && saving.step == 17) {
++        const unsigned call = ++description.formats;
++        const bool copy = saving.id == 0 && call == 2;
++        if (std::wcscmp(format, L"%s") || (copy ? capacity != SIZE_OF_SAVE_GAME_DESC || out == description.text + 1 :
++            capacity != description.capacity || out != description.text + 1)) std::abort();
++        if (copy) std::wmemcpy(description.header, out, capacity);
++    }
++    return result;
++}
++static void stopAfterDescription() {
++    entryStep(18);
++    throw EntryStop{};
++}
++static int saveEntryMatrix(bool effects, bool header = false, bool descriptions = false) {
+     static STR16 messages[MSG_SAVE_END_TURN_SAVE_SAVING_TEXT + 1]{}, texts[SLG_SAVING_GAME_MESSAGE + 1]{};
+     static CHAR16 timed[] = L"Auto", turn[] = L"Turn", normal[] = L"Normal", desc[] = L"Fixture";
++    static CHAR16 ext[] = L"sav", save[] = L"Slot";
++    descriptionActive = descriptions;
++    messages[MSG_SAVEEXTENSION] = ext;
++    messages[MSG_SAVE_NAME] = save;
+     messages[MSG_SAVE_AUTOSAVE_SAVING_TEXT] = timed;
+     messages[MSG_SAVE_END_TURN_SAVE_SAVING_TEXT] = turn;
+     texts[SLG_SAVING_GAME_MESSAGE] = normal;
+@@ -3150,6 +3204,15 @@
+     auto run = [&](int id, const wchar_t* text, UINT32 before, UINT32 after, bool paused, unsigned stop, unsigned fault) {
+         saving = {true, paused, id, after, 0, stop, fault, 0, 0, text};
+         headerProbe.plans = headerProbe.checks = 0;
++        description.plans = description.checks = description.formats = 0;
++        if (descriptions) {
++            std::wmemset(description.text, L'!', 12);
++            description.text[1] = L'A';
++            description.text[2] = 0;
++            description.header[0] = L'?';
++            messages[MSG_QUICKSAVE_NAME] = save;
++            messages[MSG_NODESC] = save;
++        }
+         is_networked = headerProbe.network;
+         gfWorldLoaded = !headerProbe.loaded;
+         gGameExternalOptions.fNewRandom = TRUE;
+@@ -3159,10 +3222,14 @@
+         alreadySaving = false;
+         fMapPanelDirty = fTeamPanelDirty = fCharacterInfoPanelDirty = gfRedrawSaveLoadScreen = FALSE;
+         bool stopped = false;
+-        try { entryCheck(!SaveGame(id, desc)); }
++        try {
++            if (descriptions) entryCheck(!SaveGame(id, description.text + 1, description.capacity));
++            else entryCheck(!SaveGame(id, desc));
++        }
+         catch (EntryStop&) { stopped = true; }
+         const bool slot = id != 247 && id <= 255 && fault != 2 && fault != 4;
+-        const bool accept = slot && headerProbe.fault != 2 && headerProbe.fault != 4;
++        const bool ready = slot && headerProbe.fault != 2 && headerProbe.fault != 4;
++        const bool accept = ready && description.fault != 2 && description.fault != 4;
+         const bool complete = accept && stop >= 11;
+         entryCheck(stopped == accept && alreadySaving == accept && saving.step == (accept ? stop : 0u));
+         entryCheck(gubSaveGameLoc == (complete ? id : 88) &&
+@@ -3172,10 +3239,45 @@
+ #ifdef P710_RUST_SAVE
+         entryCheck(saving.plans == saving.checks && saving.plans == (fault ? 2u : 1u));
+         entryCheck(headerProbe.plans == headerProbe.checks && headerProbe.plans == (!slot ? 0u : headerProbe.fault ? 2u : 1u));
+-#endif
++        entryCheck(description.plans == description.checks && description.plans == (!ready ? 0u : description.fault ? 2u : 1u));
++#endif
++        if (descriptions) {
++            const auto cap = description.capacity;
++            const bool quick = id == 0 && accept && stop == 18;
++            const bool empty = accept && stop == 18 &&
++                (quick && cap ? description.blankQuick || cap < 4 : description.empty);
++            const wchar_t* expected = empty ? (cap >= 3 ? L"NA" : L"") : quick && cap ? L"Q%1" : L"A";
++            entryCheck(!std::wcscmp(description.text + 1, expected) && description.text[0] == L'!' &&
++                       description.text[11] == L'!' && description.formats == 2u * quick + empty);
++            if (quick) entryCheck(!std::wcscmp(description.header, empty ? L"" : cap ? L"Q%1" : L"A"));
++            else entryCheck(description.header[0] == L'?');
++        }
+     };
+     auto follow = [&] { run(0, normal, GAME_SCREEN, MAP_SCREEN, true, 11, 0); };
+-    if (header) {
++    if (descriptions) {
++        auto attempt = [&](int id, unsigned stop, unsigned fault) {
++            description.fault = fault;
++            run(id, normal, GAME_SCREEN, MAP_SCREEN, false, stop, 0);
++            description.fault = 0;
++            run(0, normal, MAP_SCREEN, GAME_SCREEN, true, 18, 0);
++        };
++        if (effects) {
++            description.capacity = 5;
++            for (unsigned fault = 1; fault <= 4; ++fault) attempt(0, 18, fault);
++            std::puts("PASS: description retries before alreadySaving and clean followup");
++        } else {
++            for (unsigned cap : {0,1,2,3,4,5,10}) for (unsigned bits = 0; bits < 4; ++bits) {
++                description.capacity = cap;
++                description.empty = bits & 1;
++                description.blankQuick = bits & 2;
++                for (int id : {0,8}) attempt(id, 18, 0);
++            }
++            attempt(0, 17, 0);
++            attempt(247, 18, 0);
++            attempt(256, 18, 0);
++            std::puts("PASS: quick description, late fallback, caller capacity and clean followup");
++        }
++    } else if (header) {
+         auto attempt = [&](unsigned stop, unsigned fault) {
+             headerProbe.fault = fault;
+             run(0, normal, GAME_SCREEN, MAP_SCREEN, false, stop, 0);
+@@ -3453,6 +3555,10 @@
+ void chainCallerStart(unsigned fault, bool current);
+ unsigned chainCallerCount();
+ int main(int argc, char** argv) {
++    if (argc == 2 && !std::strcmp(argv[1], "--description")) return saveEntryMatrix(false, false, true);
++#ifdef P710_RUST_SAVE
++    if (argc == 2 && !std::strcmp(argv[1], "--description-effects")) return saveEntryMatrix(true, false, true);
++#endif
+     if (argc == 2 && !std::strcmp(argv[1], "--header-state")) return saveEntryMatrix(false, true);
+ #ifdef P710_RUST_SAVE
+     if (argc == 2 && !std::strcmp(argv[1], "--header-state-effects")) return saveEntryMatrix(true, true);

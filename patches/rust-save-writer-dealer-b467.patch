@@ -1,0 +1,287 @@
+diff --git a/Ja2/ObjectWriteHost.h b/Ja2/ObjectWriteHost.h
+new file mode 100644
+--- /dev/null
++++ b/Ja2/ObjectWriteHost.h
+@@ -0,0 +1,23 @@
++#pragma once
++#include "ja2_save.h"
++#include <exception>
++
++// Each nested Save owns its exception until its Rust frame has returned.
++template<class Action> struct ObjectWriteHost {
++    Action& action;
++    std::exception_ptr exception;
++    static Ja2ObjectWriteReply Event(void* context, uint8_t action, uint32_t value, uint8_t map) noexcept {
++        auto& self = *static_cast<ObjectWriteHost*>(context);
++        if (self.exception) return {1, 0};
++        try { return {0, self.action(action, value, map != 0)}; }
++        catch (...) { self.exception = std::current_exception(); return {1, 0}; }
++    }
++};
++
++template<class Action, class Writer>
++static BOOLEAN RunDealerWrite(Action& action, Writer write) {
++    ObjectWriteHost<Action> host{action, {}};
++    const auto result = write({&host, ObjectWriteHost<Action>::Event});
++    if (host.exception) std::rethrow_exception(host.exception);
++    return result == 1;
++}
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -1000,17 +1000,7 @@
+ }
+ 
+ #ifdef P710_RUST_SAVE
+-// Each nested Save owns its exception until its Rust frame has returned.
+-template<class Action> struct ObjectWriteHost {
+-    Action& action;
+-    std::exception_ptr exception;
+-    static Ja2ObjectWriteReply Event(void* context, uint8_t action, uint32_t value, uint8_t map) noexcept {
+-        auto& self = *static_cast<ObjectWriteHost*>(context);
+-        if (self.exception) return {1, 0};
+-        try { return {0, self.action(action, value, map != 0)}; }
+-        catch (...) { self.exception = std::current_exception(); return {1, 0}; }
+-    }
+-};
++#include "ObjectWriteHost.h"
+ template<class Action> static BOOLEAN RunObjectWrite(Action& action, uint8_t kind, bool map) {
+     ObjectWriteHost<Action> host{action, {}};
+     const auto result = ja2_save_object_write({&host, ObjectWriteHost<Action>::Event}, kind, map);
+@@ -1301,6 +1291,18 @@
+ 
+ BOOLEAN DEALER_SPECIAL_ITEM::Save(HWFILE hFile)
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(SIZEOF_DEALER_SPECIAL_ITEM_POD == 17);
++    auto action = [&](uint8_t op, uint32_t length, bool map) -> uint32_t {
++        UINT32 written;
++        switch (op) {
++        case 0: return FileWrite(hFile, this, length, &written);
++        case 1: return object.Save(hFile, map);
++        }
++        return 0;
++    };
++    return RunDealerWrite(action, ja2_save_dealer_item_write);
++#else
+ 	UINT32 uiNumBytesWritten;
+ 	if ( !FileWrite( hFile, this, SIZEOF_DEALER_SPECIAL_ITEM_POD, &uiNumBytesWritten ) )
+ 	{
+@@ -1311,6 +1313,7 @@
+ 		return FALSE;
+ 	}
+ 	return TRUE;
++#endif
+ }
+ 
+ BOOLEAN DEALER_SPECIAL_ITEM::Load(HWFILE hFile)
+diff --git a/Tactical/Arms Dealer Init.cpp b/Tactical/Arms Dealer Init.cpp
+--- a/Tactical/Arms Dealer Init.cpp
++++ b/Tactical/Arms Dealer Init.cpp
+@@ -22,6 +22,9 @@
+ #endif
+ 
+ #include <list>
++#ifdef P710_RUST_SAVE
++#include "ObjectWriteHost.h"
++#endif
+ 
+ #define	MIN_REPAIR_TIME_IN_MINUTES				15		// minutes
+ #define MIN_REPAIR_COST										10		// dollars
+@@ -234,6 +237,34 @@
+ 
+ BOOLEAN SaveArmsDealerInventoryToSaveGameFile( HWFILE hFile )
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(NUM_ARMS_DEALERS == 80 && sizeof(int) == 4);
++    static_assert(sizeof(gArmsDealerStatus) == 3841600);
++    DealerItemList::iterator iter;
++    UINT32 written;
++    auto action = [&](uint8_t op, uint32_t value, bool) -> uint32_t {
++        switch (op) {
++        case 0: {
++            int dealers = static_cast<int>(value);
++            return FileWrite(hFile, &dealers, sizeof(dealers), &written);
++        }
++        case 1: return FileWrite(hFile, gArmsDealerStatus, sizeof(gArmsDealerStatus), &written);
++        case 2: {
++            int size = gArmsDealersInventory.empty() ? 0 : gArmsDealersInventory[value].size();
++            return FileWrite(hFile, &size, sizeof(size), &written);
++        }
++        case 3:
++            if (gArmsDealersInventory.empty()) return 0;
++            iter = gArmsDealersInventory[value].begin();
++            return 1;
++        case 4: return iter != gArmsDealersInventory[value].end();
++        case 5: return iter->Save(hFile);
++        case 6: ++iter; return 1;
++        }
++        return 0;
++    };
++    return RunDealerWrite(action, ja2_save_dealer_write);
++#else
+ 	UINT32	uiNumBytesWritten;
+ 	UINT8		ubArmsDealer;
+ 
+@@ -273,6 +304,7 @@
+ 	}
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ void DEALER_SPECIAL_ITEM::ConvertFrom101(OLD_DEALER_ITEM_HEADER_101& header, OLD_DEALER_SPECIAL_ITEM_101& special, int ubArmsDealer, int usItemIndex)
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -413,11 +413,13 @@
+   add_dependencies(p710_engine_TileEngine p710_rust_save_header)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/Tactical/Squads.cpp" "${P710_ENGINE_ROOT}/Tactical/Vehicles.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Keys.cpp"
++                      "${P710_ENGINE_ROOT}/Tactical/Arms Dealer Init.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Interface Items.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Tactical Save.cpp" APPEND PROPERTY COMPILE_DEFINITIONS
+     "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,p710_engine_Tactical>:P710_RUST_SAVE>")
+   set_property(SOURCE "${P710_ENGINE_ROOT}/Tactical/Squads.cpp" "${P710_ENGINE_ROOT}/Tactical/Vehicles.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Keys.cpp"
++                      "${P710_ENGINE_ROOT}/Tactical/Arms Dealer Init.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Interface Items.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Tactical Save.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_save_include}")
+   add_dependencies(p710_engine_Tactical p710_rust_save_header)
+@@ -1017,6 +1019,16 @@
+   add_test(NAME save.general_span_dispatch COMMAND p710_native_general_save_tests --general-span-dispatch)
+   add_test(NAME save.general_dispatch COMMAND p710_native_general_save_tests --general-dispatch)
+ endif()
++
++add_executable(p710_native_dealer_write_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_dealer_write_tests.cpp")
++target_link_libraries(p710_native_dealer_write_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++target_link_options(p710_native_dealer_write_tests PRIVATE "LINKER:--wrap=_Z9FileWritejPKvjPj")
++if(P710_RUST_SAVE)
++  target_compile_definitions(p710_native_dealer_write_tests PRIVATE P710_RUST_SAVE)
++endif()
++add_test(NAME save.dealer_write_matrix COMMAND p710_native_dealer_write_tests)
+ 
+ add_executable(p710_native_dealer_layout_save_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_dealer_layout_save_tests.cpp")
+diff --git a/tests/native-core/native_dealer_write_tests.cpp b/tests/native-core/native_dealer_write_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_dealer_write_tests.cpp
+@@ -0,0 +1,115 @@
++#include "Arms Dealer Init.h"
++#include "SaveLoadGame.h"
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <vector>
++
++namespace {
++struct Piece { const void* ptr; unsigned length; int number; };
++std::vector<Piece> expected;
++unsigned step, fault, mode, change, cases;
++struct Failure { unsigned at; };
++void check(bool ok) {
++    if (!ok) {
++        std::fprintf(stderr, "dealer write case %u step %u/%zu mode %u fault %u\n",
++                     cases, step, expected.size(), mode, fault);
++        std::abort();
++    }
++}
++void object(OBJECTTYPE& item) {
++    expected.push_back({&item, SIZEOF_OBJECTTYPE_POD, 0});
++    expected.push_back({nullptr, 4, int(item.objectStack.size())});
++    for (auto& stack : item.objectStack) {
++        expected.push_back({&stack.data, sizeof(ObjectData), 0});
++        expected.push_back({nullptr, 4, int(stack.attachments.size())});
++        for (auto& child : stack.attachments) object(child);
++    }
++}
++void add(unsigned index) {
++    auto& list = gArmsDealersInventory[index];
++    list.emplace_back();
++    auto& item = list.back();
++    item.bItemCondition = 61 + index % 20;
++    item.object.usItem = 1;
++    item.object.ubNumberOfObjects = 1;
++    expected.push_back({&item, 17, 0});
++    object(item.object);
++}
++void prepare(unsigned scenario) {
++    auto& lists = gArmsDealersInventory;
++    lists.clear();
++    if (scenario != 0 && scenario != 3) lists.resize(scenario == 2 ? 19 : 80);
++    expected = {{nullptr, 4, 80}, {gArmsDealerStatus, sizeof(gArmsDealerStatus), 0}};
++    if (scenario == 6) {
++        lists[0].emplace_back();
++        auto& root = lists[0].front().object;
++        root.objectStack.resize(2);
++        auto& children = root.objectStack.back().attachments;
++        children.emplace_back();
++        children.back().usItem = 1;
++        children.back().ubNumberOfObjects = 1;
++    }
++    for (unsigned i = 0; i < (scenario == 2 ? 19u : 80u); ++i) {
++        int count = scenario == 6 ? (i == 0 ? 2 : i == 79 ? 1 : 0) : scenario == 5 && !i;
++        expected.push_back({nullptr, 4, count});
++        if (scenario == 6 && i == 0) {
++            expected.push_back({&lists[0].front(), 17, 0});
++            object(lists[0].front().object);
++        }
++        if (count) add(i);
++    }
++    change = scenario;
++}
++void run(unsigned scenario, unsigned at, unsigned how) {
++    prepare(scenario);
++    ++cases;
++    step = 0; fault = at; mode = how;
++    try {
++        bool ok = SaveArmsDealerInventoryToSaveGameFile(29);
++        check(mode != 2 && ok == (mode != 1));
++    } catch (Failure e) {
++        check(mode == 2 && e.at == fault);
++    }
++    check(step == (mode == 1 || mode == 2 ? fault : expected.size()));
++}
++}
++
++extern "C" BOOLEAN __wrap__Z9FileWritejPKvjPj(HWFILE file, const void* ptr, UINT32 n, UINT32* put) {
++    check(file == 29 && ptr && put && step < expected.size());
++    auto piece = expected[step++];
++    check(n == piece.length);
++    if (piece.ptr) check(ptr == piece.ptr);
++    else {
++        int number;
++        std::memcpy(&number, ptr, 4);
++        check(number == piece.number);
++    }
++    if (step == 3 && change == 4) gArmsDealersInventory.clear();
++    if ((step == 3 && change == 3) || (step == 4 && change == 5)) {
++        if (change == 3) gArmsDealersInventory.resize(80);
++        auto rest = expected;
++        expected.resize(change == 3 ? 3 : 8);
++        add(0);
++        expected.insert(expected.end(), rest.end() - 79, rest.end());
++    }
++    *put = n;
++    if (step != fault) return TRUE;
++    if (mode == 1) return FALSE;
++    if (mode == 2) throw Failure{step};
++    *put = mode == 3 ? 0 : mode == 4 ? n - 1 : n + 1;
++    return mode == 3 ? 2 : 255;
++}
++
++int main() {
++    static_assert(NUM_ARMS_DEALERS == 80 && sizeof(gArmsDealerStatus) == 3841600);
++    static_assert(SIZEOF_DEALER_SPECIAL_ITEM_POD == 17 && sizeof(int) == 4);
++    for (unsigned scenario = 0; scenario <= 6; ++scenario)
++        run(scenario, scenario == 2 ? 21 : 0, scenario == 2 ? 1 : 0);
++    for (unsigned i = 1; i <= expected.size(); ++i)
++        for (unsigned m = 1; m <= 5; ++m) {
++            run(6, i, m);
++            run(6, 0, 0);
++        }
++    std::puts("PASS: live dealer lists, nested objects and first failure");
++}

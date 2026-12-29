@@ -1,0 +1,529 @@
+diff --git a/Tactical/Air Raid.cpp b/Tactical/Air Raid.cpp
+--- a/Tactical/Air Raid.cpp
++++ b/Tactical/Air Raid.cpp
+@@ -1369,8 +1369,69 @@
+ }
+ 
+ 
++#ifdef P710_RUST_SAVE
++#include "SaveBlockRead.h"
++#endif
+ BOOLEAN LoadAirRaidInfoFromSaveGame(CHAR8** ppBuffer)
+-{
++{
++#ifdef P710_RUST_SAVE
++    static_assert(TOTAL_SOLDIERS == 1284);
++    AIR_RAID_SAVE_STRUCT sAirRaidSaveStruct;
++    SOLDIERTYPE* raidSoldier = nullptr;
++    auto action = [&](uint8_t op, uint32_t) -> uint32_t {
++        switch (op) {
++        case 0: return LoadDataFromBuffer(&sAirRaidSaveStruct, *ppBuffer, sizeof(sAirRaidSaveStruct), "AIR_RAID_SAVE_STRUCT");
++        case 1: raidSoldier = sAirRaidSaveStruct.sRaidSoldierID; return raidSoldier != nullptr;
++        case 2: return sAirRaidSaveStruct.sRaidSoldierID.i;
++        case 3: gfBufferLoadFailed = TRUE; break;
++        case 4:
++            gfInAirRaid = sAirRaidSaveStruct.fInAirRaid;
++            gfAirRaidScheduled = sAirRaidSaveStruct.fAirRaidScheduled;
++            gubAirRaidMode = sAirRaidSaveStruct.ubAirRaidMode;
++            guiSoundSample = sAirRaidSaveStruct.uiSoundSample;
++            guiRaidLastUpdate = sAirRaidSaveStruct.uiRaidLastUpdate;
++            gfFadingRaidIn = sAirRaidSaveStruct.fFadingRaidIn;
++            gfQuoteSaid = sAirRaidSaveStruct.fQuoteSaid;
++            gbNumDives = sAirRaidSaveStruct.bNumDives;
++            gbMaxDives = sAirRaidSaveStruct.bMaxDives;
++            gfFadingRaidOut = sAirRaidSaveStruct.fFadingRaidOut;
++            gsDiveX = sAirRaidSaveStruct.sDiveX;
++            gsDiveY = sAirRaidSaveStruct.sDiveY;
++            gsDiveTargetLocation = sAirRaidSaveStruct.sDiveTargetLocation;
++            gubDiveDirection = sAirRaidSaveStruct.ubDiveDirection;
++            gsNumGridNosMoved = sAirRaidSaveStruct.sNumGridNosMoved;
++            giNumTurnsSinceLastDive = sAirRaidSaveStruct.iNumTurnsSinceLastDive;
++            giNumTurnsSinceDiveStarted = sAirRaidSaveStruct.iNumTurnsSinceDiveStarted;
++            giNumGridNosMovedThisTurn = sAirRaidSaveStruct.iNumGridNosMovedThisTurn;
++            gfAirRaidHasHadTurn = sAirRaidSaveStruct.fAirRaidHasHadTurn;
++            gubBeginTeamTurn = sAirRaidSaveStruct.ubBeginTeamTurn;
++            gfHaveTBBatton = sAirRaidSaveStruct.fHaveTBBatton;
++
++            gsNotLocatedYet = sAirRaidSaveStruct.sNotLocatedYet;
++            giNumFrames = sAirRaidSaveStruct.iNumFrames;
++
++
++            gpRaidSoldier = raidSoldier;
++            break;
++        case 5:
++            gpRaidSoldier->pathing.bLevel = sAirRaidSaveStruct.bLevel;
++            gpRaidSoldier->bTeam = sAirRaidSaveStruct.bTeam;
++            gpRaidSoldier->bSide = sAirRaidSaveStruct.bSide;
++            gpRaidSoldier->ubAttackerID = sAirRaidSaveStruct.ubAttackerID;
++            gpRaidSoldier->usAttackingWeapon = sAirRaidSaveStruct.usAttackingWeapon;
++            gpRaidSoldier->dXPos = sAirRaidSaveStruct.dXPos;
++            gpRaidSoldier->dYPos = sAirRaidSaveStruct.dYPos;
++            gpRaidSoldier->sX = sAirRaidSaveStruct.sX;
++            gpRaidSoldier->sY = sAirRaidSaveStruct.sY;
++            gpRaidSoldier->sGridNo = sAirRaidSaveStruct.sGridNo;
++            break;
++        case 6: memcpy(&gAirRaidDef, &sAirRaidSaveStruct.AirRaidDef, sizeof(AIR_RAID_DEFINITION)); break;
++        default: return 0;
++        }
++        return 1;
++    };
++    return save_block::Run(action, ja2_save_air_raid_read);
++#else
+ 	AIR_RAID_SAVE_STRUCT sAirRaidSaveStruct;
+ 
+ 	//Load the number of REAL_OBJECTs in the array
+@@ -1433,6 +1494,7 @@
+ 	memcpy(&gAirRaidDef, &sAirRaidSaveStruct.AirRaidDef, sizeof(AIR_RAID_DEFINITION));
+ 
+ 	return(TRUE);
++#endif
+ }
+ 
+ 
+diff --git a/Tactical/TeamTurns.cpp b/Tactical/TeamTurns.cpp
+--- a/Tactical/TeamTurns.cpp
++++ b/Tactical/TeamTurns.cpp
+@@ -2708,8 +2708,62 @@
+ #endif
+ }
+ 
++#ifdef P710_RUST_SAVE
++#include "SaveBlockRead.h"
++#endif
+ BOOLEAN	LoadTeamTurnsFromTheSavedGame(CHAR8** ppBuffer)
+-{
++{
++#ifdef P710_RUST_SAVE
++    static_assert(MAXMERCS == 1284 && TOTAL_SOLDIERS == 1284);
++    DebugMsg(TOPIC_JA2INTERRUPT, DBG_LEVEL_3, "LoadTeamTurnsFromTheSavedGameFile");
++    UINT16 loadedOutOfTurnOrder[MAXMERCS] = {};
++    TEAM_TURN_SAVE_STRUCT loadedTeamTurnStruct = {};
++    auto& turn = loadedTeamTurnStruct;
++    SoldierID* fields[] = {&turn.InterruptOnlyGuynum, &turn.sWhoThrewRock, &turn.ubLastInterruptedGuy};
++    auto action = [&](uint8_t op, uint32_t i) -> uint32_t {
++        switch (op) {
++        case 0: return ppBuffer != nullptr;
++        case 1: gfBufferLoadFailed = TRUE; break;
++        case 2: return LoadDataFromBuffer(loadedOutOfTurnOrder, *ppBuffer, sizeof(loadedOutOfTurnOrder), "gubOutOfTurnOrder");
++        case 3: return LoadDataFromBuffer(&turn, *ppBuffer, sizeof(turn), "TEAM_TURN_SAVE_STRUCT");
++        case 4: return turn.ubOutOfTurnPersons;
++        case 5:
++            gfBufferLoadFailed = TRUE;
++            DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Save file corrupted: invalid team-turn interrupt count %u", i));
++            break;
++        case 6: return loadedOutOfTurnOrder[i];
++        case 7: return MercPtrs[i] != nullptr;
++        case 8: return MercPtrs[i]->bActive;
++        case 9: return MercPtrs[i]->ubID.i;
++        case 10:
++            gfBufferLoadFailed = TRUE;
++            DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("Save file corrupted: invalid team-turn soldier ID %u", i));
++            break;
++        case 11: loadedOutOfTurnOrder[i >> 16] = static_cast<UINT16>(i); break;
++        case 12: return fields[i]->i;
++        case 13: *fields[i] = NOBODY; break;
++        case 14: turn.ubOutOfTurnPersons = static_cast<UINT16>(i); break;
++        case 15: turn.fHiddenInterrupt = FALSE; break;
++        case 16:
++            gfBufferLoadFailed = TRUE;
++            DebugMsg(TOPIC_JA2, DBG_LEVEL_3, "Save file corrupted: invalid team-turn metadata soldier ID");
++            break;
++        case 17:
++            loadedOutOfTurnOrder[0] = END_OF_INTERRUPTS;
++            memcpy(gubOutOfTurnOrder, loadedOutOfTurnOrder, sizeof(gubOutOfTurnOrder));
++            gubOutOfTurnPersons = loadedTeamTurnStruct.ubOutOfTurnPersons;
++            InterruptOnlyGuynum = loadedTeamTurnStruct.InterruptOnlyGuynum;
++            gsWhoThrewRock = loadedTeamTurnStruct.sWhoThrewRock;
++            InterruptsAllowed = loadedTeamTurnStruct.InterruptsAllowed;
++            gfHiddenInterrupt = loadedTeamTurnStruct.fHiddenInterrupt;
++            gubLastInterruptedGuy = loadedTeamTurnStruct.ubLastInterruptedGuy;
++            break;
++        default: return 0;
++        }
++        return 1;
++    };
++    return save_block::Run(action, ja2_save_team_turns_read);
++#else
+ 	DebugMsg(TOPIC_JA2INTERRUPT, DBG_LEVEL_3, "LoadTeamTurnsFromTheSavedGameFile");
+ 	if (ppBuffer == NULL)
+ 	{
+@@ -2795,6 +2849,7 @@
+ 	gubLastInterruptedGuy = loadedTeamTurnStruct.ubLastInterruptedGuy;
+ 
+ 	return(TRUE);
++#endif
+ }
+ 
+ BOOLEAN NPCFirstDraw( SOLDIERTYPE * pSoldier, SOLDIERTYPE * pTargetSoldier )
+diff --git a/Tactical/bullets.cpp b/Tactical/bullets.cpp
+--- a/Tactical/bullets.cpp
++++ b/Tactical/bullets.cpp
+@@ -615,8 +615,50 @@
+ }
+ 
+ 
++#ifdef P710_RUST_SAVE
++#include "SaveBlockRead.h"
++#endif
+ BOOLEAN LoadBulletStructureFromSavedGame(CHAR8** ppBuffer)
+-{
++{
++#ifdef P710_RUST_SAVE
++    static_assert(NUM_BULLET_SLOTS == 1000 && TOTAL_SOLDIERS == 1284 && MAXITEMS == 16001);
++    UINT32 count = 0;
++    std::vector<BULLET> pending;
++    auto action = [&](uint8_t op, uint32_t i) -> uint32_t {
++        switch (op) {
++        case 0: return LoadDataFromBuffer(&count, *ppBuffer, sizeof(count), "BULLET amount");
++        case 1: return count;
++        case 2: pending.resize(i); break;
++        case 3: return LoadDataFromBuffer(&pending[i], *ppBuffer, sizeof(BULLET), "BULLET");
++        case 4: return pending[i].ubFirerID.i;
++        case 5: return pending[i].ubTargetID.i;
++        case 6: return pending[i].usAmmoType;
++        case 7: {
++            BULLET& decoded = pending[i];
++            decoded.uiLastUpdate = 0;
++            decoded.pFirer = decoded.ubFirerID != NOBODY
++                ? MercPtrs[decoded.ubFirerID.i]
++                : NULL;
++            decoded.pAniTile = NULL;
++            decoded.pShadowAniTile = NULL;
++            decoded.iBullet = static_cast<INT32>(i);
++            for (UINT32 uiNode = 0; uiNode < BULLET_TRACER_MAX_LENGTH; ++uiNode)
++                decoded.pNodes[uiNode] = NULL;
++            break;
++        }
++        case 8:
++            memset(gBullets, 0, sizeof(gBullets));
++            for (UINT32 j = 0; j < count; ++j) gBullets[j] = pending[j];
++            guiNumBullets = count;
++            break;
++        case 9: return guiNumBullets;
++        case 10: HandleBulletSpecialFlags(gBullets[i].iBullet); break;
++        default: return 0;
++        }
++        return 1;
++    };
++    return save_block::Run(action, ja2_save_bullets_read);
++#else
+ 	UINT32 uiSavedBulletCount = 0;
+ 
+ 	if (!LoadDataFromBuffer(&uiSavedBulletCount, *ppBuffer, sizeof(UINT32), "BULLET amount"))
+@@ -658,6 +700,7 @@
+ 		HandleBulletSpecialFlags(gBullets[uiIndex].iBullet);
+ 
+ 	return TRUE;
++#endif
+ }
+ 
+ void StopBullet( INT32 iBullet )
+diff --git a/TileEngine/Explosion Control.cpp b/TileEngine/Explosion Control.cpp
+--- a/TileEngine/Explosion Control.cpp
++++ b/TileEngine/Explosion Control.cpp
+@@ -5137,8 +5137,45 @@
+ 
+ 
+ 
++#ifdef P710_RUST_SAVE
++#include "SaveBlockRead.h"
++#endif
+ BOOLEAN LoadExplosionTableFromSavedGame(CHAR8** ppBuffer)
+-{
++{
++#ifdef P710_RUST_SAVE
++    static_assert(MAX_BOMB_QUEUE == 40 && NUM_EXPLOSION_SLOTS == 100 && NUM_EXP_TYPES == 50);
++    ExplosionQueueElement loadedQueue[MAX_BOMB_QUEUE] = {};
++    EXPLOSIONTYPE loadedExplosions[NUM_EXPLOSION_SLOTS] = {};
++    UINT32 loadedExplosionCount = 0, uiQueueCount = 0;
++    auto action = [&](uint8_t op, uint32_t i) -> uint32_t {
++        switch (op) {
++        case 0: return LoadDataFromBuffer(&uiQueueCount, *ppBuffer, sizeof(UINT32), "Explosion queue size");
++        case 1: return uiQueueCount;
++        case 2: return LoadDataFromBuffer(&loadedQueue[i], *ppBuffer, sizeof(ExplosionQueueElement), "ExplosionQueueElement");
++        case 3: return LoadDataFromBuffer(&loadedExplosionCount, *ppBuffer, sizeof(UINT32), "EXPLOSIONTYPE amount");
++        case 4: return loadedExplosionCount;
++        case 5: return LoadBufferContainsElements(*ppBuffer, i, sizeof(EXPLOSIONTYPE), 0, "EXPLOSIONTYPE records");
++        case 6: return LoadDataFromBuffer(&loadedExplosions[i], *ppBuffer, sizeof(EXPLOSIONTYPE), "EXPLOSIONTYPE");
++        case 7: return static_cast<UINT8>(loadedExplosions[i].Params.ubTypeID);
++        case 8: return gpWorldLevelData != nullptr;
++        case 9: return WORLD_COLS;
++        case 10: return WORLD_ROWS;
++        case 11: return loadedExplosions[i].Params.sGridNo;
++        case 12: loadedExplosions[i].iID = i; loadedExplosions[i].iLightID = -1; break;
++        case 13:
++            memcpy(gExplosionQueue, loadedQueue, sizeof(gExplosionQueue));
++            memcpy(gExplosionData, loadedExplosions, sizeof(gExplosionData));
++            gubElementsOnExplosionQueue = static_cast<UINT8>(uiQueueCount);
++            guiNumExplosions = loadedExplosionCount;
++            break;
++        case 14: return guiNumExplosions;
++        case 15: GenerateExplosionFromExplosionPointer(&gExplosionData[i]); break;
++        default: return 0;
++        }
++        return 1;
++    };
++    return save_block::Run(action, ja2_save_explosions_read);
++#else
+ #if defined(P710_NATIVE_HOST)
+ 	static_assert(MAX_BOMB_QUEUE == 40);
+ #endif
+@@ -5217,6 +5254,7 @@
+ 	}
+ 
+ 	return(TRUE);
++#endif
+ }
+ 
+ 
+diff --git a/TileEngine/physics.cpp b/TileEngine/physics.cpp
+--- a/TileEngine/physics.cpp
++++ b/TileEngine/physics.cpp
+@@ -2903,9 +2903,46 @@
+ 	PublishLoadedItem(slot.Obj, item);
+ }
+ 
++#ifdef P710_RUST_SAVE
++#include "SaveBlockRead.h"
++#include <optional>
++#endif
+ BOOLEAN LoadPhysicsTableFromSavedGame(CHAR8** ppBuffer)
+ try
+-{
++{
++#ifdef P710_RUST_SAVE
++    UINT32 count = 0;
++    // Construct each owning array only at the original point. Reverse destruction
++    // drops both arrays before rollback, also on a rethrown host exception.
++    struct Pending { REAL_OBJECT slots[NUM_OBJECT_SLOTS]; Pending() {} };
++    struct Items { OBJECTTYPE slots[NUM_OBJECT_SLOTS]; Items() {} };
++    std::optional<MapLBERollback> rollback;
++    std::optional<Pending> pending;
++    std::optional<Items> items;
++    auto action = [&](uint8_t op, uint32_t i) -> uint32_t {
++        switch (op) {
++        case 0: return ppBuffer && *ppBuffer && !gfBufferLoadFailed;
++        case 1: return LoadDataFromBuffer(&count, *ppBuffer, sizeof(count), "PhysicsTable object amount");
++        case 2: return count;
++        case 3: rollback.emplace(); pending.emplace(); break;
++        case 4: return PhysicsStep(count, i);
++        case 5: return pending->slots[i].Load(ppBuffer);
++        case 6: return gfBufferLoadFailed;
++        case 7:
++            pending->slots[i].pNode = nullptr;
++            pending->slots[i].pShadow = nullptr;
++            pending->slots[i].iID = i;
++            break;
++        case 8: items.emplace(); break;
++        case 9: items->slots[i] = pending->slots[i].Obj; break;
++        case 10: PublishPhysicsSlot(ObjectSlots[i], pending->slots[i], items->slots[i]); break;
++        case 11: guiNumObjectSlots = count; rollback->committed = true; break;
++        default: return 0;
++        }
++        return 1;
++    };
++    return save_block::Run(action, ja2_save_physics_read);
++#else
+ 	UINT32 count = 0;
+ 	if (!ppBuffer || !*ppBuffer || gfBufferLoadFailed ||
+ 		!LoadDataFromBuffer(&count, *ppBuffer, sizeof(count), "PhysicsTable object amount"))
+@@ -2933,6 +2970,7 @@
+ 	guiNumObjectSlots = count;
+ 	rollback.committed = true;
+ 	return TRUE;
++#endif
+ }
+ catch (const std::bad_alloc&)
+ {
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -427,6 +427,7 @@
+   add_dependencies(p710_engine_TileEngine p710_rust_save_header)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/Tactical/Squads.cpp" "${P710_ENGINE_ROOT}/Tactical/Vehicles.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Soldier Profile.cpp"
++                      "${P710_ENGINE_ROOT}/Tactical/Air Raid.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/DynamicDialogue.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Keys.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/bullets.cpp"
+@@ -438,6 +439,7 @@
+     "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,p710_engine_Tactical>:P710_RUST_SAVE>")
+   set_property(SOURCE "${P710_ENGINE_ROOT}/Tactical/Squads.cpp" "${P710_ENGINE_ROOT}/Tactical/Vehicles.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Soldier Profile.cpp"
++                      "${P710_ENGINE_ROOT}/Tactical/Air Raid.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/DynamicDialogue.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Keys.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/bullets.cpp"
+@@ -1772,6 +1774,7 @@
+ add_test(NAME save.input_clock_entry COMMAND p710_native_save_input_tests --clock-entry)
+ add_test(NAME save.merc_writers COMMAND p710_native_save_input_tests --merc-writers)
+ target_link_options(p710_native_save_input_tests PRIVATE "LINKER:--wrap=_Z14InitVIPSectorsv")
++add_test(NAME save.load_combat COMMAND p710_native_save_input_tests --load-combat)
+ add_test(NAME save.load_campaign COMMAND p710_native_save_input_tests --load-campaign)
+ add_test(NAME save.load_blocks COMMAND p710_native_save_input_tests --load-blocks)
+ add_test(NAME save.input_slot COMMAND p710_native_save_input_tests --invalid-slot)
+diff --git a/tests/native-core/native_save_input_tests.cpp b/tests/native-core/native_save_input_tests.cpp
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -34,6 +34,145 @@
+ #include <cstring>
+ 
+ #include "screenids.h"
++#include "BufferMan.h"
++#include "Bullets.h"
++#include "physics.h"
++#include "Air Raid.h"
++#include "TeamTurns.h"
++#include "Explosion Control.h"
++#include <vector>
++extern UINT32 guiNumExplosions;
++extern SOLDIERTYPE* gpRaidSoldier;
++extern SoldierID InterruptOnlyGuynum, gsWhoThrewRock, gubLastInterruptedGuy;
++extern "C" BOOLEAN __real__Z18LoadDataFromBufferPvRPciPKc(void*, char*&, int, const char*);
++namespace combat_test {
++static bool active;
++static int step, limit, fault, cases;
++static void check(bool ok) {
++    if (!ok) {
++        std::fprintf(stderr, "combat case=%d step=%d limit=%d fault=%d\n", cases, step, limit, fault);
++        std::abort();
++    }
++}
++static BOOLEAN transfer(void* dst, char*& cursor, int size, const char* label) {
++    if (++step == limit) {
++        if (fault == 1) return FALSE;
++        if (fault == 2) throw std::bad_alloc();
++        if (fault == 3) throw 455;
++    }
++    return __real__Z18LoadDataFromBufferPvRPciPKc(dst, cursor, size, label);
++}
++using Bytes = std::vector<char>;
++using Reader = BOOLEAN (*)(char**);
++static void put(Bytes& bytes, int pos, UINT16 value) {
++    std::memcpy(bytes.data() + pos, &value, sizeof(value));
++}
++static void run(Reader read, Bytes& data, int consumed, int result, bool flag, int stop = 0, int mode = 0) {
++    ++cases;
++    limit = stop; fault = mode; step = 0;
++    gpLoadBufferStart = data.data(); giLoadBufferSize = int(data.size()); gfBufferLoadFailed = FALSE;
++    auto* p = gpLoadBufferStart;
++    active = true;
++    int rc;
++    try { rc = read(&p); }
++    catch (const std::bad_alloc&) { rc = 2; }
++    catch (int value) { check(value == 455); rc = 3; }
++    active = false;
++    check(rc == result && p == data.data() + consumed && bool(gfBufferLoadFailed) == flag);
++    gpLoadBufferStart = nullptr; giLoadBufferSize = 0;
++}
++static int test() {
++    const Reader shots = LoadBulletStructureFromSavedGame, physics = LoadPhysicsTableFromSavedGame,
++        raid = LoadAirRaidInfoFromSaveGame, turns = LoadTeamTurnsFromTheSavedGame,
++        blast = LoadExplosionTableFromSavedGame;
++    Bytes empty(4), air(132), order(2594), queue(488);
++    put(air, 68, 1284);
++    auto faults = [&](Reader read, Bytes& data, int transfers) {
++        for (int i = 1; i <= transfers; ++i) {
++            const int pos = i == 1 ? 0 : read == turns ? 2568 : 4 + (i - 2) * 12;
++            for (int mode : {1, 2, 3}) {
++                const int result = mode == 1 || (mode == 2 && read == physics) ? 0 : mode;
++                run(read, data, pos, result, false, i, mode);
++                run(read, data, int(data.size()), 1, false);
++            }
++        }
++    };
++    faults(shots, empty, 1);
++    faults(physics, empty, 1);
++    faults(raid, air, 1);
++    faults(turns, order, 2);
++    faults(blast, queue, 42);
++    for (auto read : {shots, physics, blast}) {
++        Bytes bad(4, char(255));
++        run(read, bad, 4, 0, false);
++        if (read == blast) run(read, queue, 488, 1, false);
++        else run(read, empty, 4, 1, false);
++    }
++    for (auto read : {shots, physics, raid, turns, blast}) {
++        Bytes shortCount(3);
++        run(read, shortCount, 0, 0, true);
++        auto& next = read == raid ? air : read == turns ? order : read == blast ? queue : empty;
++        run(read, next, int(next.size()), 1, false);
++    }
++    check(!turns(nullptr) && gfBufferLoadFailed);
++    run(turns, order, 2594, 1, false);
++    check(!physics(nullptr) && !gfBufferLoadFailed);
++    run(physics, empty, 4, 1, false);
++    static SOLDIERTYPE target;
++    target.initialize();
++    auto* old = MercPtrs[1283];
++    MercPtrs[1283] = nullptr;
++    put(air, 68, 1283);
++    gfInAirRaid = TRUE;
++    run(raid, air, 132, 0, true);
++    check(gfInAirRaid && !gpRaidSoldier);
++    MercPtrs[1283] = &target;
++    run(raid, air, 132, 1, false);
++    check(!gfInAirRaid && gpRaidSoldier == &target);
++    put(air, 68, 1284);
++    run(raid, air, 132, 1, false);
++    put(order, 2, 1283); put(order, 2568, 1);
++    for (int pos : {2570, 2572, 2576}) put(order, pos, 1283);
++    order[2575] = 1;
++    target.bActive = TRUE; target.ubID = 1;
++    run(turns, order, 2594, 0, true);
++    check(!gubOutOfTurnPersons);
++    target.ubID = 1283;
++    run(turns, order, 2594, 1, false);
++    check(gubOutOfTurnPersons == 1 && gubOutOfTurnOrder[1] == 1283 && gfHiddenInterrupt);
++    target.bActive = FALSE;
++    run(turns, order, 2594, 1, false);
++    check(!gubOutOfTurnPersons && !gfHiddenInterrupt && gubOutOfTurnOrder[1] == NOBODY.i &&
++          InterruptOnlyGuynum == NOBODY && gsWhoThrewRock == NOBODY && gubLastInterruptedGuy == NOBODY);
++    for (int pos : {2568, 2, 2570, 2572, 2576}) {
++        auto bad = order;
++        put(bad, pos, 65535);
++        run(turns, bad, 2594, 0, true);
++        run(turns, order, 2594, 1, false);
++    }
++    MercPtrs[1283] = old;
++    BULLET record{};
++    record.ubFirerID = NOBODY; record.ubTargetID = NOBODY;
++    record.usAmmoType = 16000; record.uiLastUpdate = 123;
++    Bytes bullet(4 + sizeof(record)); put(bullet, 0, 1);
++    std::memcpy(bullet.data() + 4, &record, sizeof(record));
++    faults(shots, bullet, 2);
++    check(guiNumBullets == 1 && !GetBulletPtr(0)->uiLastUpdate && !GetBulletPtr(0)->pFirer);
++    record.usAmmoType = 16001;
++    std::memcpy(bullet.data() + 4, &record, sizeof(record));
++    run(shots, bullet, int(bullet.size()), 0, false);
++    check(guiNumBullets == 1 && GetBulletPtr(0)->usAmmoType == 16000);
++    run(shots, empty, 4, 1, false);
++    put(queue, 484, 101);
++    run(blast, queue, 488, 0, false);
++    put(queue, 484, 0); put(queue, 0, 40);
++    run(blast, queue, 488, 1, false);
++    check(gubElementsOnExplosionQueue == 40 && !guiNumExplosions);
++    std::printf("PASS: %d combat reads, exceptions and retries\n", cases);
++    return 0;
++}
++}
++
+ #include "BufferMan.h"
+ #include "mercs.h"
+ #include "Soldier Profile.h"
+@@ -2987,6 +3126,7 @@
+ 
+ extern "C" BOOLEAN __wrap__Z18LoadDataFromBufferPvRPciPKc(
+     void* destination, char*& cursor, int length, const char* label) {
++    if (combat_test::active) return combat_test::transfer(destination, cursor, length, label);
+     if (campaign_test::active) return campaign_test::transfer(destination, cursor, length, label);
+     if (block_test::active) return block_test::transfer(destination,cursor,length,label);
+     if (!p.active)
+@@ -4624,6 +4764,7 @@
+ void chainCallerStart(unsigned fault, bool current);
+ unsigned chainCallerCount();
+ int main(int argc, char** argv) {
++    if (argc == 2 && !std::strcmp(argv[1], "--load-combat")) return combat_test::test();
+     if (argc == 2 && !std::strcmp(argv[1], "--load-campaign")) return campaign_test::test();
+     if (argc == 2 && !std::strcmp(argv[1], "--load-blocks")) return block_test::test();
+     if (argc == 2 && !std::strcmp(argv[1], "--merc-writers")) return merc_test::matrix();

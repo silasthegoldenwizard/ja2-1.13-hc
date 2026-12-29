@@ -1,0 +1,354 @@
+diff --git a/Ja2/SaveGroupMaps.inc b/Ja2/SaveGroupMaps.inc
+new file mode 100644
+--- /dev/null
++++ b/Ja2/SaveGroupMaps.inc
+@@ -0,0 +1,87 @@
++    {
++        // Successful actions report their index. Events 26..29 select
++        // preconfirmed failure edges; Maps already owns failure cleanup.
++        unsigned edge = 0;
++        while (const unsigned action = groupMapsPlan.next[edge]) {
++            edge = action;
++            switch (action) {
++            case 1:
++#ifdef JA2UB
++                MakeBadSectorListFromMapsOnHardDrive(TRUE);
++#endif
++                break;
++            case 2:
++#ifdef JA2UB
++                LetLuaMakeBadSectorListFromMapsOnHardDrive(0);
++#endif
++                break;
++            case 3:
++#if LOADSAVEGAME_LOGTIME
++                TimingLog("LoadStrategicInfoFromSavedFile", 6);
++#endif
++                break;
++            case 4: ReportLoadProgress(L"UnderGround Information...", 1); break;
++            case 5:
++                if (!LoadUnderGroundSectorInfoFromSavedGame(&fileBuffer)) edge = 26;
++                break;
++            case 6:
++                if (gfBufferLoadFailed) edge = 26;
++                break;
++            case 7:
++#ifdef JA2BETAVERSION
++                LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "UnderGround Information");
++#endif
++                break;
++            case 8: UpdateFortificationPossibleAmount(); break;
++            case 9: ReportLoadProgress(L"Squad Info...", 1); break;
++            case 10:
++                if (!LoadSquadInfoFromSavedGameFile(&fileBuffer)) edge = 27;
++                break;
++            case 11:
++                if (gfBufferLoadFailed) edge = 27;
++                break;
++            case 12:
++#ifdef JA2BETAVERSION
++                LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Squad Info");
++#endif
++                break;
++            case 13: ReportLoadProgress(L"Strategic Movement Groups...", 1); break;
++            case 14:
++                if (!LoadStrategicMovementGroupsFromSavedGameFile(&fileBuffer)) edge = 28;
++                break;
++            case 15:
++                if (gfBufferLoadFailed) edge = 28;
++                break;
++            case 16:
++#ifdef JA2BETAVERSION
++                LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Strategic Movement Groups");
++#endif
++                break;
++            case 17: ValidateStrategicGroups(); break;
++            case 18:
++#if LOADSAVEGAME_LOGTIME
++                TimingLog("LoadStrategicMovementGroupsFromSavedGameFile", 2);
++#endif
++                break;
++            case 19:
++                if (!ReadFileTransfers(SavedFile::Maps, fileBuffer, saveInput, fileFallbacks)) edge = 29;
++                break;
++            case 20:
++#if LOADSAVEGAME_LOGTIME
++                TimingLog("LoadMapTempFilesFromSavedGameFile", 5);
++#endif
++                break;
++            case 21:
++                DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadUnderGroundSectorInfoFromSavedGame failed"));
++                break;
++            case 22:
++                DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadSquadInfoFromSavedGameFile failed"));
++                break;
++            case 23:
++                DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadStrategicMovementGroupsFromSavedGameFile failed"));
++                break;
++            case 24: saveInput.FreeBuffer(); break;
++            case 25: return FALSE;
++            }
++        }
++    }
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -8959,6 +8959,18 @@
+             return FALSE;
+         }
+     }
++    Ja2GroupMapsPlan groupMapsPlan{};
++    {
++        bool confirmed = false;
++        for (unsigned attempt = 0; attempt < 2 && !confirmed; ++attempt) {
++            groupMapsPlan = ja2_save_group_maps_plan();
++            confirmed = ja2_save_group_maps_plan_confirm(groupMapsPlan) == 1;
++        }
++        if (!confirmed) {
++            saveInput.FreeBuffer();
++            return FALSE;
++        }
++    }
+ #include "SaveWorldTeardown.inc"
+ #else
+ 	gLastLoadAttempt.fPreservedCurrentState = FALSE;
+@@ -9282,6 +9294,9 @@
+ 	LoadGameFilePosition( FileGetPos( hFile ), "Strategic Supply" );
+ #endif*/
+ 
++#ifdef P710_RUST_SAVE
++#include "SaveGroupMaps.inc"
++#else
+ #ifdef JA2UB			
+ 			//JA25 UB
+ 			// ATE: Validate any new maps...
+@@ -9354,6 +9369,7 @@
+ 
+ #if LOADSAVEGAME_LOGTIME
+ 	TimingLog("LoadMapTempFilesFromSavedGameFile", 5);
++#endif
+ #endif
+ 
+ 	ReportLoadProgress( L"Quest Info...", 1 );
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1340,6 +1340,11 @@
+ target_link_options(p710_native_save_input_tests PRIVATE
+   "LINKER:--wrap=_Z21TacticalRemoveSoldier9SoldierID" "LINKER:--wrap=_Z17RenderProgressBarhj"
+   "LINKER:--wrap=_Z10FileExistsPKc" "LINKER:--wrap=_Z30LoadStrategicInfoFromSavedFilePPc")
++target_link_options(p710_native_save_input_tests PRIVATE
++  "LINKER:--wrap=_Z38LoadUnderGroundSectorInfoFromSavedGamePPc" "LINKER:--wrap=_Z33UpdateFortificationPossibleAmountv"
++  "LINKER:--wrap=_Z30LoadSquadInfoFromSavedGameFilePPc" "LINKER:--wrap=_Z44LoadStrategicMovementGroupsFromSavedGameFilePPc"
++  "LINKER:--wrap=_Z33LoadMapTempFilesFromSavedGameFilePPc")
++add_test(NAME save.group_maps COMMAND p710_native_save_input_tests --group-maps)
+ add_test(NAME save.soldier_mail COMMAND p710_native_save_input_tests --soldier-mail)
+ add_test(NAME save.event_prefix COMMAND p710_native_save_input_tests --event-prefix)
+ add_test(NAME save.tactical_clock COMMAND p710_native_save_input_tests --tactical-clock)
+@@ -1371,6 +1376,7 @@
+   add_test(NAME save.chain_dispatch COMMAND p710_native_save_input_tests --chain-dispatch)
+   add_test(NAME save.gate_effects COMMAND p710_native_save_input_tests --gate-effects)
+   add_test(NAME save.prefix_effects COMMAND p710_native_save_input_tests --prefix-effects)
++  add_test(NAME save.group_maps_effects COMMAND p710_native_save_input_tests --group-maps-effects)
+   add_test(NAME save.soldier_mail_effects COMMAND p710_native_save_input_tests --soldier-mail-effects)
+   add_test(NAME save.event_prefix_effects COMMAND p710_native_save_input_tests --event-prefix-effects)
+   add_test(NAME save.tactical_clock_effects COMMAND p710_native_save_input_tests --tactical-clock-effects)
+@@ -1384,6 +1390,7 @@
+     "LINKER:--wrap=ja2_save_header_flow" "LINKER:--wrap=ja2_save_header_flow_confirm"
+     "LINKER:--wrap=ja2_save_gate_step" "LINKER:--wrap=ja2_save_gate_step_confirm"
+     "LINKER:--wrap=ja2_save_prefix_step" "LINKER:--wrap=ja2_save_prefix_step_confirm"
++    "LINKER:--wrap=ja2_save_group_maps_plan" "LINKER:--wrap=ja2_save_group_maps_plan_confirm"
+     "LINKER:--wrap=ja2_save_soldier_mail_plan" "LINKER:--wrap=ja2_save_soldier_mail_plan_confirm"
+     "LINKER:--wrap=ja2_save_event_prefix_plan" "LINKER:--wrap=ja2_save_event_prefix_plan_confirm"
+     "LINKER:--wrap=ja2_save_tactical_clock_plan" "LINKER:--wrap=ja2_save_tactical_clock_plan_confirm"
+diff --git a/tests/native-core/native_save_input_tests.cpp b/tests/native-core/native_save_input_tests.cpp
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -398,6 +398,11 @@
+ EventCase eventCaseNow;
+ bool eventPrefixMatrix, eventPrefixEffects;
+ bool soldierMail, soldierEffects;
++bool groupMaps, groupEffects;
++enum class GroupCase { Underground, UndergroundFlag, FortificationThrow, Squad, SquadFlag,
++                       Group, GroupFlag, Maps, MapsFlag, MapsThrow, Normal };
++GroupCase groupCase;
++unsigned groupStage;
+ enum class MailCase { Soldier, SoldierBuffer, Finances, History, Files, Mail, MailBuffer,
+                       StrategyBuffer, Throw, Normal };
+ MailCase mailCase;
+@@ -1353,6 +1358,24 @@
+ }
+ 
+ #ifdef P710_RUST_SAVE
++static unsigned groupFault, groupPlans, groupChecks;
++extern "C" decltype(ja2_save_group_maps_plan) __real_ja2_save_group_maps_plan;
++extern "C" decltype(ja2_save_group_maps_plan_confirm) __real_ja2_save_group_maps_plan_confirm;
++extern "C" Ja2GroupMapsPlan __wrap_ja2_save_group_maps_plan() {
++    check(p.active && !p.world && poolSteps && LastLoadAttemptPreservedCurrentState());
++    check(groupPlans == groupChecks);
++    ++groupPlans;
++    auto plan = __real_ja2_save_group_maps_plan();
++    if (groupFault == 2) plan.next[29] ^= 1;
++    if (groupFault == 1 && groupPlans == 1) plan.next[0] ^= 1;
++    return plan;
++}
++extern "C" uint8_t __wrap_ja2_save_group_maps_plan_confirm(Ja2GroupMapsPlan candidate) {
++    check(p.active && !p.world && LastLoadAttemptPreservedCurrentState());
++    check(groupPlans == ++groupChecks);
++    const auto status = __real_ja2_save_group_maps_plan_confirm(candidate);
++    return groupFault == 4 || (groupFault == 3 && groupChecks == 1) ? 2 : status;
++}
+ static unsigned mailFault, mailPlans, mailChecks;
+ extern "C" decltype(ja2_save_soldier_mail_plan) __real_ja2_save_soldier_mail_plan;
+ extern "C" decltype(ja2_save_soldier_mail_plan_confirm) __real_ja2_save_soldier_mail_plan_confirm;
+@@ -1723,15 +1746,59 @@
+     if (mailCase == MailCase::StrategyBuffer) gfBufferLoadFailed = TRUE;
+     return FALSE;
+ }
++static BOOLEAN groupReader(CHAR8** cursor, unsigned stage, GroupCase rejected, GroupCase flagged) {
++    check(p.active && p.world == 12 && !LastLoadAttemptPreservedCurrentState() &&
++          *cursor == gpLoadBufferStart + giLoadBufferSize && !gfBufferLoadFailed &&
++          reports == (stage == 1 ? 10 : stage + 8) && groupStage + 1 == stage);
++    groupStage = stage;
++    if (groupCase == flagged) gfBufferLoadFailed = TRUE;
++    if (stage == 5 && groupCase == GroupCase::MapsThrow) throw AtEventReader;
++    return groupCase == rejected ? FALSE : TRUE;
++}
++extern "C" BOOLEAN __real__Z38LoadUnderGroundSectorInfoFromSavedGamePPc(CHAR8**);
++extern "C" BOOLEAN __wrap__Z38LoadUnderGroundSectorInfoFromSavedGamePPc(CHAR8** cursor) {
++    if (!groupMaps) return __real__Z38LoadUnderGroundSectorInfoFromSavedGamePPc(cursor);
++    return groupReader(cursor, 1, GroupCase::Underground, GroupCase::UndergroundFlag);
++}
++extern "C" void __real__Z33UpdateFortificationPossibleAmountv();
++extern "C" void __wrap__Z33UpdateFortificationPossibleAmountv() {
++    if (!groupMaps) return __real__Z33UpdateFortificationPossibleAmountv();
++    check(groupStage == 1 && reports == 10 && !gfBufferLoadFailed);
++    groupStage = 2;
++    if (groupCase == GroupCase::FortificationThrow) throw AtEventReader;
++}
++extern "C" BOOLEAN __real__Z30LoadSquadInfoFromSavedGameFilePPc(CHAR8**);
++extern "C" BOOLEAN __wrap__Z30LoadSquadInfoFromSavedGameFilePPc(CHAR8** cursor) {
++    if (!groupMaps) return __real__Z30LoadSquadInfoFromSavedGameFilePPc(cursor);
++    return groupReader(cursor, 3, GroupCase::Squad, GroupCase::SquadFlag);
++}
++extern "C" BOOLEAN __real__Z44LoadStrategicMovementGroupsFromSavedGameFilePPc(CHAR8**);
++extern "C" BOOLEAN __wrap__Z44LoadStrategicMovementGroupsFromSavedGameFilePPc(CHAR8** cursor) {
++    if (!groupMaps) return __real__Z44LoadStrategicMovementGroupsFromSavedGameFilePPc(cursor);
++    return groupReader(cursor, 4, GroupCase::Group, GroupCase::GroupFlag);
++}
++extern "C" BOOLEAN __real__Z33LoadMapTempFilesFromSavedGameFilePPc(CHAR8**);
++extern "C" BOOLEAN __wrap__Z33LoadMapTempFilesFromSavedGameFilePPc(CHAR8** cursor) {
++    if (!groupMaps) return __real__Z33LoadMapTempFilesFromSavedGameFilePPc(cursor);
++    return groupReader(cursor, 5, GroupCase::Maps, GroupCase::MapsFlag);
++}
+ extern "C" void __real__Z32SetRelativeStartAndEndPercentagehttPw(UINT8, UINT16, UINT16, STR16);
+ extern "C" void __wrap__Z32SetRelativeStartAndEndPercentagehttPw(UINT8 id, UINT16 start, UINT16 end, STR16 label) {
+     if (!eventPrefixMatrix) return __real__Z32SetRelativeStartAndEndPercentagehttPw(id, start, end, label);
++    if (groupMaps && reports >= 10) {
++        const wchar_t* labels[] = {L"Squad Info...", L"Strategic Movement Groups...",
++                                   L"All the Map Temp files...", L"Quest Info..."};
++        check(!id && reports < 14 && groupStage == reports - 8 && !std::wcscmp(label, labels[reports - 10]) &&
++              start == (reports == 13 ? 69 : reports + 27) && end == start + (reports == 12 ? 30 : 1));
++        if (++reports == 14) throw AtSoldiers;
++        return;
++    }
+     if (soldierMail && reports >= 4) {
+         const wchar_t* next[] = {L"Finances Data File...", L"History File...", L"The Laptop FILES file...",
+                                  L"Email...", L"Strategic Information...", L"UnderGround Information..."};
+         check(!id && reports < 10 && !std::wcscmp(label, next[reports - 4]) &&
+               start == reports + 27 && end == start + 1);
+-        if (++reports == 10) throw AtSoldiers;
++        if (++reports == 10 && !groupMaps) throw AtSoldiers;
+         return;
+     }
+     const wchar_t* labels[] = {L"Strategic Events...", L"Laptop Info", L"Merc Profiles...", L"Soldier Structure..."};
+@@ -2500,8 +2567,10 @@
+ #ifdef P710_RUST_SAVE
+     eventPrefixEffects = argc == 2 && !std::strcmp(argv[1], "--event-prefix-effects");
+     soldierEffects = argc == 2 && !std::strcmp(argv[1], "--soldier-mail-effects");
+-#endif
+-    soldierMail = soldierEffects || (argc == 2 && !std::strcmp(argv[1], "--soldier-mail"));
++    groupEffects = argc == 2 && !std::strcmp(argv[1], "--group-maps-effects");
++#endif
++    groupMaps = groupEffects || (argc == 2 && !std::strcmp(argv[1], "--group-maps"));
++    soldierMail = groupMaps || soldierEffects || (argc == 2 && !std::strcmp(argv[1], "--soldier-mail"));
+     eventPrefixMatrix = soldierMail || eventPrefixEffects || (argc == 2 && !std::strcmp(argv[1], "--event-prefix"));
+     eventCases = eventPrefixMatrix || clockMatrix || eventEffects || laptopCases || (argc == 2 && !std::strcmp(argv[1], "--event-preflight"));
+     const bool commit = chain || fixedEffect || eventCases || (argc == 2 && !std::strcmp(argv[1], "--commit"));
+@@ -2607,7 +2676,7 @@
+         ClockCase::ThrowEntry, ClockCase::Normal};
+     constexpr EventCase eventRuns[] = {EventCase::Reject, EventCase::Buffer, EventCase::LaptopBuffer,
+         EventCase::LaptopFalse, EventCase::ProfileReject, EventCase::Throw, EventCase::Normal};
+-    const unsigned runs = soldierEffects ? 5u : soldierMail ? 18u :
++    const unsigned runs = groupEffects ? 5u : groupMaps ? 20u : soldierEffects ? 5u : soldierMail ? 18u :
+         eventPrefixEffects ? 5u : eventPrefixMatrix ? 7u : clockEffects ? 6u : clockMatrix ? 4u : chain ? (handoffEffects ? 14u : teardownEffects || poolRouteEffects || chainFaults || prefixEffects || gateEffects ? 6u : 2u) : teamEffects ? sizeof teamCases / sizeof *teamCases : sourceEffect ? prefixRuns : semanticEffects ? 4 * prefixRuns :
+         inputMatrix ? 2 * (sizeof cases / sizeof *cases) : inputDispatch ? 24u :
+         headerDispatch ? 30u : headerMatrix ? 6u : inventoryMatrix ? 12u : optionCommit ? 5u : fixedEffect ? 2 * prefixRuns : semantic
+@@ -2735,12 +2804,16 @@
+             reports = eventCalls = laptopCalls = 0;
+             eventCaseNow = soldierMail || eventPrefixEffects ? EventCase::Normal : eventRuns[iCase];
+             removed = slots = opens = closes = emails = strategies = 0;
+-            if (soldierMail) mailCase = soldierEffects || iCase % 2 ? MailCase::Normal : MailCase(iCase / 2);
++            if (soldierMail) mailCase = groupMaps || soldierEffects || iCase % 2 ? MailCase::Normal : MailCase(iCase / 2);
++            groupStage = 0;
++            if (groupMaps) groupCase = groupEffects || iCase % 2 ? GroupCase::Normal : GroupCase(iCase / 2);
+ #ifdef P710_RUST_SAVE
+             constexpr unsigned damage[] = {2, 1, 4, 3, 0};
+             eventPlans = eventPlanChecks = 0;
+             mailPlans = mailChecks = 0;
+             mailFault = soldierEffects ? damage[iCase] : 0;
++            groupPlans = groupChecks = 0;
++            groupFault = groupEffects ? damage[iCase] : 0;
+             eventPlanFault = eventPrefixEffects ? damage[iCase] : 0;
+ #endif
+         }
+@@ -2896,7 +2969,10 @@
+         if (eventPrefixMatrix) {
+             check(eventPlans == eventPlanChecks && eventPlans == (eventPlanFault ? 2u : 1u));
+             if (soldierMail) check(mailPlans == mailChecks && mailPlans == (mailFault ? 2u : 1u));
+-            if (eventPlanFault == 2 || eventPlanFault == 4 || mailFault == 2 || mailFault == 4) {
++            if (groupMaps) check(groupPlans == groupChecks && groupPlans == (groupFault ? 2u : 1u));
++            if (eventPlanFault == 2 || eventPlanFault == 4 || mailFault == 2 || mailFault == 4 ||
++                groupFault == 2 || groupFault == 4) {
++                if (groupMaps) check(!groupStage);
+                 check(!outcome && !result && !p.world && !reports && !eventCalls && !laptopCalls && !entryPhase &&
+                       !p.buffer && p.frees == 1 && !p.backendOwned && !gpLoadBufferStart && !giLoadBufferSize &&
+                       gameStatePreserved() && LastLoadAttemptPreservedCurrentState());
+@@ -2926,6 +3002,26 @@
+             }
+         }
+ #endif
++        if (groupMaps) {
++            constexpr unsigned stages[] = {1,1,2,3,3,4,4,5,5,5,5};
++            constexpr unsigned progress[] = {10,10,10,11,11,12,12,13,13,13,14};
++            const bool failed = groupCase == GroupCase::UndergroundFlag || groupCase == GroupCase::SquadFlag ||
++                                groupCase == GroupCase::GroupFlag || groupCase == GroupCase::MapsFlag;
++            const bool threw = groupCase == GroupCase::FortificationThrow || groupCase == GroupCase::MapsThrow;
++            check(!result && p.world == 12 && !LastLoadAttemptPreservedCurrentState() && entryPhase == 2 &&
++                  !p.buffer && p.frees == 1 && !p.backendOwned && !gpLoadBufferStart && !giLoadBufferSize &&
++                  eventCalls == 1 && laptopCalls == 1 && removed == TOTAL_SOLDIERS && slots == TOTAL_SOLDIERS &&
++                  opens == 3 && closes == 3 && emails == 1 && strategies == 1 &&
++                  groupStage == stages[unsigned(groupCase)] && reports == progress[unsigned(groupCase)] &&
++                  outcome == (groupCase == GroupCase::Normal ? unsigned(AtSoldiers) : threw ? unsigned(AtEventReader) : 0u) &&
++                  bool(gfBufferLoadFailed) == failed);
++            if (!p.ok) {
++                std::fprintf(stderr, "group/maps %u: outcome %u reports %u stage %u frees %u flag %u\n",
++                             iCase, outcome, reports, groupStage, unsigned(p.frees), unsigned(gfBufferLoadFailed));
++                return 1;
++            }
++            continue;
++        }
+         if (soldierMail) {
+             constexpr unsigned expected[] = {4,4,5,6,7,8,8,9,9,10};
+             const auto stage = expected[unsigned(mailCase)];
+@@ -3122,6 +3218,10 @@
+         std::puts("input: zero rejects before teardown; shifted laptop span falls back with both attachments");
+     else if (laptopCases)
+         std::puts("input: absent laptop and four short blocks rejected before teardown; four exact prefixes accepted");
++    else if (groupEffects)
++        std::puts("PASS: group maps plan retries before teardown and clean followup");
++    else if (groupMaps)
++        std::puts("PASS: underground, fortifications, squads, groups and maps through quest progress");
+     else if (soldierEffects)
+         std::puts("PASS: soldier mail plan retries before teardown and clean followup");
+     else if (soldierMail)

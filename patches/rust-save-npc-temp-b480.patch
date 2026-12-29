@@ -1,0 +1,449 @@
+diff --git a/Tactical/Tactical Save.cpp b/Tactical/Tactical Save.cpp
+--- a/Tactical/Tactical Save.cpp
++++ b/Tactical/Tactical Save.cpp
+@@ -2475,8 +2475,116 @@
+ }
+ 
+ 
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++namespace {
++enum NpcTempAction : UINT8 {
++    NpcLoading = 0,
++    NpcSlots = 1,
++    NpcSoldier = 2,
++    NpcHasProfile = 3,
++    NpcCivilian = 4,
++    NpcSaveQuote = 5,
++    NpcProfile = 6,
++    NpcQuoteId = 7,
++    NpcRecord = 8,
++    NpcSkip = 9,
++    NpcPermanent = 10,
++    NpcUseInsertion = 11,
++    NpcGridCode = 12,
++    NpcGrid = 13,
++    NpcId = 14,
++    NpcPresent = 15,
++    NpcAllocate = 16,
++    NpcOpenWrite = 17,
++    NpcOpenRead = 18,
++    NpcClear = 19,
++    NpcPackFlags = 20,
++    NpcPackItem = 21,
++    NpcPackGrid = 22,
++    NpcSeek = 23,
++    NpcWrite = 24,
++    NpcRead = 25,
++    NpcUnpackFlags = 26,
++    NpcUnpackItem = 27,
++    NpcUnpackGrid = 28,
++    NpcMark = 29,
++    NpcClose = 30,
++    NpcLeft = 31,
++    NpcX = 32,
++    NpcY = 33,
++    NpcZ = 34,
++    NpcDisable = 35,
++};
++static_assert(NUM_PROFILES == 255 && FIRST_RPC == 57 && NUM_NPC_QUOTE_RECORDS == 50);
++static_assert(sizeof(TempNPCQuoteInfoSave) == 12);
++
++struct NpcQuoteHost {
++    explicit NpcQuoteHost(UINT8 npc) : id(npc) {}
++    UINT16 id;
++    HWFILE file = 0;
++    TempNPCQuoteInfoSave temp[NUM_NPC_QUOTE_RECORDS];
++    UINT32 count;
++
++    UINT32 operator()(UINT8 action, UINT32 i, bool) {
++        switch (action) {
++            case NpcId: return id;
++            case NpcPresent:
++                id = static_cast<UINT16>(i);
++                return gpNPCQuoteInfoArray[id] != nullptr;
++            case NpcAllocate:
++                gpNPCQuoteInfoArray[id] = static_cast<NPCQuoteInfo*>(MemAlloc(sizeof(NPCQuoteInfo) * NUM_NPC_QUOTE_RECORDS));
++                return gpNPCQuoteInfoArray[id] != nullptr;
++            case NpcOpenWrite:
++                file = FileOpen(NPC_TEMP_QUOTE_FILE, FILE_ACCESS_WRITE | FILE_OPEN_ALWAYS, FALSE);
++                return file;
++            case NpcOpenRead:
++                file = FileOpen(NPC_TEMP_QUOTE_FILE, FILE_ACCESS_READ | FILE_OPEN_ALWAYS, FALSE);
++                return file;
++            case NpcClear: memset(temp, 0, sizeof(temp)); break;
++            case NpcPackFlags: temp[i].usFlags = gpNPCQuoteInfoArray[id][i].fFlags; break;
++            case NpcPackItem: temp[i].sRequiredItem = gpNPCQuoteInfoArray[id][i].sRequiredItem; break;
++            case NpcPackGrid: temp[i].usGoToGridNo = gpNPCQuoteInfoArray[id][i].usGoToGridNo; break;
++            case NpcSeek: FileSeek(file, i, FILE_SEEK_FROM_START); break;
++            case NpcWrite: FileWrite(file, temp, sizeof(temp), &count); return count;
++            case NpcRead: FileRead(file, temp, sizeof(temp), &count); return count;
++            case NpcUnpackFlags: gpNPCQuoteInfoArray[id][i].fFlags = temp[i].usFlags; break;
++            case NpcUnpackItem: gpNPCQuoteInfoArray[id][i].sRequiredItem = temp[i].sRequiredItem; break;
++            case NpcUnpackGrid: gpNPCQuoteInfoArray[id][i].usGoToGridNo = temp[i].usGoToGridNo; break;
++            case NpcMark: gMercProfiles[id].ubMiscFlags |= PROFILE_MISC_FLAG_TEMP_NPC_QUOTE_DATA_EXISTS; break;
++            case NpcClose: FileClose(file); break;
++        }
++        return 0;
++    }
++};
++}
++#endif
++
+ void SaveNPCInformationToProfileStruct( )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++    SOLDIERTYPE* soldier = nullptr;
++    MERCPROFILESTRUCT* profile = nullptr;
++    auto action = [&](UINT8 op, UINT32 i, bool) -> UINT32 {
++        switch (op) {
++            case NpcLoading: return gTacticalStatus.uiFlags & LOADING_SAVED_GAME;
++            case NpcSlots: return guiNumMercSlots;
++            case NpcSoldier: soldier = MercSlots[i]; return soldier != nullptr;
++            case NpcHasProfile: return soldier->ubProfile != NO_PROFILE;
++            case NpcCivilian: return soldier->bTeam == CIV_TEAM;
++            case NpcSaveQuote: return SaveTempNpcQuoteInfoForNPCToTempFile(soldier->ubProfile);
++            case NpcProfile: profile = &gMercProfiles[soldier->ubProfile]; break;
++            case NpcQuoteId: profile->ubQuoteActionID = soldier->ubQuoteActionID; break;
++            case NpcRecord: profile->ubQuoteRecord = soldier->ubQuoteRecord; break;
++            case NpcSkip: return profile->ubMiscFlags2 & PROFILE_MISC_FLAG2_DONT_ADD_TO_SECTOR;
++            case NpcPermanent: return profile->ubMiscFlags3 & PROFILE_MISC_FLAG3_PERMANENT_INSERTION_CODE;
++            case NpcUseInsertion: profile->fUseProfileInsertionInfo = TRUE; break;
++            case NpcGridCode: profile->ubStrategicInsertionCode = INSERTION_CODE_GRIDNO; break;
++            case NpcGrid: profile->usStrategicInsertionData = soldier->sGridNo; break;
++        }
++        return 0;
++    };
++    RunHostedWrite(action, ja2_save_npc_temp_profiles);
++#else
+ 	UINT32								cnt;
+ 	SOLDIERTYPE *					pSoldier;
+ 	MERCPROFILESTRUCT *		pProfile;
+@@ -2539,6 +2647,7 @@
+ 
+ 		}
+ 	}
++#endif
+ }
+ 
+ extern void EVENT_SetSoldierPositionAndMaybeFinalDestAndMaybeNotDestination( SOLDIERTYPE *pSoldier, FLOAT dNewXPos, FLOAT dNewYPos, BOOLEAN fUpdateDest,  BOOLEAN fUpdateFinalDest );
+@@ -2733,6 +2842,10 @@
+ //Initializes the NPC temp array
+ BOOLEAN InitTempNpcQuoteInfoForNPCFromTempFile()
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++    NpcQuoteHost host(0);
++    return RunHostedWrite(host, ja2_save_npc_temp_init);
++#else
+ 	UINT32	uiNumBytesWritten;
+ 	UINT8	ubCnt;
+ 	TempNPCQuoteInfoSave TempNpcQuote[ NUM_NPC_QUOTE_RECORDS ];
+@@ -2780,12 +2893,17 @@
+ 
+ 	FileClose( hFile );
+ 	return( TRUE );
++#endif
+ }
+ 
+ 
+ 
+ BOOLEAN SaveTempNpcQuoteInfoForNPCToTempFile( UINT8 ubNpcId )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++    NpcQuoteHost host(ubNpcId);
++    return RunHostedWrite(host, ja2_save_npc_temp_save);
++#else
+ 	UINT32	uiNumBytesWritten;
+ 	UINT8	ubCnt;
+ 	TempNPCQuoteInfoSave TempNpcQuote[ NUM_NPC_QUOTE_RECORDS ];
+@@ -2833,6 +2951,7 @@
+ 
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ 
+@@ -2840,6 +2959,10 @@
+ 
+ BOOLEAN LoadTempNpcQuoteInfoForNPCFromTempFile( UINT8 ubNpcId )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++    NpcQuoteHost host(ubNpcId);
++    return RunHostedWrite(host, ja2_save_npc_temp_load);
++#else
+ 	UINT32	uiNumBytesRead;
+ 	UINT8		ubCnt;
+ 	TempNPCQuoteInfoSave TempNpcQuote[ NUM_NPC_QUOTE_RECORDS ];
+@@ -2892,6 +3015,7 @@
+ 	FileClose( hFile );
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ 
+@@ -2902,6 +3026,20 @@
+ 
+ void ChangeNpcToDifferentSector( UINT8 ubNpcId, INT16 sSectorX, INT16 sSectorY, INT8 bSectorZ )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB)
++    auto action = [&](UINT8 op, UINT32 zero, bool) -> UINT32 {
++        auto& profile = gMercProfiles[ubNpcId];
++        switch (op) {
++            case NpcLeft: return profile.ubMiscFlags2 & PROFILE_MISC_FLAG2_LEFT_COUNTRY;
++            case NpcX: profile.sSectorX = zero ? 0 : sSectorX; break;
++            case NpcY: profile.sSectorY = zero ? 0 : sSectorY; break;
++            case NpcZ: profile.bSectorZ = zero ? 0 : bSectorZ; break;
++            case NpcDisable: profile.fUseProfileInsertionInfo = FALSE; break;
++        }
++        return 0;
++    };
++    RunHostedWrite(action, ja2_save_npc_temp_change);
++#else
+ 	if (gMercProfiles[ ubNpcId ].ubMiscFlags2 & PROFILE_MISC_FLAG2_LEFT_COUNTRY)
+ 	{
+ 		// override location, this person is OUTTA here
+@@ -2923,6 +3061,7 @@
+ 		gMercProfiles[ ubNpcId ].fUseProfileInsertionInfo = PROFILE_DONT_USE_GRIDNO;
+ 	}
+ 	*/
++#endif
+ }
+ 
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1591,6 +1591,21 @@
+   target_link_options(p710_native_map_revealed_tests PRIVATE "LINKER:--wrap=${symbol}")
+ endforeach()
+ add_test(NAME save.map_revealed_matrix COMMAND p710_native_map_revealed_tests)
++add_executable(p710_native_npc_temp_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_npc_temp_tests.cpp")
++target_link_libraries(p710_native_npc_temp_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++foreach(symbol IN ITEMS
++    malloc
++    _Z8FileOpenPcjhS_
++    _Z8FileSeekjjh
++    _Z9FileWritejPKvjPj
++    _Z8FileReadjPvjPj
++    _Z9FileClosej)
++  target_link_options(p710_native_npc_temp_tests PRIVATE "LINKER:--wrap=${symbol}")
++endforeach()
++add_test(NAME save.npc_temp_matrix COMMAND p710_native_npc_temp_tests)
++
+ add_executable(p710_native_sector_transfer_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_sector_transfer_tests.cpp")
+ target_link_libraries(p710_native_sector_transfer_tests PRIVATE
+diff --git a/tests/native-core/native_npc_temp_tests.cpp b/tests/native-core/native_npc_temp_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_npc_temp_tests.cpp
+@@ -0,0 +1,206 @@
++#include "GameSettings.h"
++#include "Items.h"
++#include "Handle Items.h"
++#include "strategicmap.h"
++#include "strategic.h"
++#include "Tactical Save.h"
++#include "Campaign Types.h"
++#include "Overhead.h"
++#include "Soldier Profile.h"
++#include "NPC.h"
++#include "FileMan.h"
++#include <array>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <string>
++
++extern NPCQuoteInfo* gpNPCQuoteInfoArray[NUM_PROFILES];
++void SaveNPCInformationToProfileStruct();
++BOOLEAN InitTempNpcQuoteInfoForNPCFromTempFile();
++BOOLEAN SaveTempNpcQuoteInfoForNPCToTempFile(UINT8);
++BOOLEAN LoadTempNpcQuoteInfoForNPCFromTempFile(UINT8);
++
++namespace {
++unsigned cases, throws, writes, limit, failAt, offset;
++std::string trace;
++bool noFile, deny, watching, status;
++char stop;
++NPCQuoteInfo records[50]{};
++using Block = std::array<UINT8,600>;
++Block expected, empty;
++constexpr auto init = InitTempNpcQuoteInfoForNPCFromTempFile;
++constexpr auto save = SaveTempNpcQuoteInfoForNPCToTempFile;
++constexpr auto load = LoadTempNpcQuoteInfoForNPCFromTempFile;
++#define CHECK(x) do { if (!(x)) { std::fprintf(stderr,"npc temp %u line %d %s\n",cases,__LINE__,trace.c_str()); std::abort(); } } while(0)
++void hit(char c) {
++    trace += c;
++    if (stop == c) throw c;
++}
++void reset() {
++    trace.clear();
++    writes = failAt = offset = stop = 0;
++    limit = 600;
++    noFile = deny = watching = status = false;
++}
++void seed() {
++    for (int i=0;i<50;++i) {
++        auto& q=records[i];
++        q.fFlags=0xff00+i;
++        q.sRequiredItem=-32768+i;
++        q.sRequiredGridNo=777;
++        q.usGoToGridNo=100000+i;
++        q.ubTriggerNPC=88;
++        auto* p=expected.data()+12*i;
++        std::memcpy(p,&q.fFlags,2);
++        std::memcpy(p+2,&q.sRequiredItem,2);
++        std::memcpy(p+8,&q.usGoToGridNo,4);
++    }
++}
++}
++
++extern "C" {
++void* __real_malloc(size_t);
++void* __wrap_malloc(size_t n) {
++    if (watching && n==sizeof(records)) {
++        watching=false;
++        hit('A');
++        if (deny) return nullptr;
++    }
++    return __real_malloc(n);
++}
++HWFILE __wrap__Z8FileOpenPcjhS_(STR path,UINT32 mode,BOOLEAN del,STR profile) {
++    CHECK(!std::strcmp(path,"Temp\\NpcQuote.tmp") && !del && !profile);
++    CHECK(mode==129 || mode==130);
++    hit(mode==129?'R':'W');
++    return noFile?0:77;
++}
++BOOLEAN __wrap__Z8FileSeekjjh(HWFILE f,UINT32 at,UINT8 how) {
++    CHECK(f==77 && how==FILE_SEEK_FROM_START);
++    offset=at;
++    hit('S');
++    return FALSE;
++}
++BOOLEAN __wrap__Z9FileWritejPKvjPj(HWFILE f,const void* data,UINT32 size,UINT32* n) {
++    CHECK(f==77 && size==600 && n);
++    const auto& want=trace.find('S')!=std::string::npos || gpNPCQuoteInfoArray[writes] ? expected : empty;
++    CHECK(!std::memcmp(data,want.data(),size));
++    hit('w');
++    *n=++writes==failAt?limit:600;
++    return status;
++}
++BOOLEAN __wrap__Z8FileReadjPvjPj(HWFILE f,PTR data,UINT32 size,UINT32* n) {
++    CHECK(f==77 && size==600 && n && !std::memcmp(data,empty.data(),600));
++    hit('r');
++    std::memcpy(data,expected.data(),limit);
++    *n=limit;
++    return status;
++}
++void __wrap__Z9FileClosej(HWFILE f) { CHECK(f==77); hit('C'); }
++}
++
++int main() {
++    static_assert(NUM_PROFILES==255 && FIRST_RPC==57 && NUM_NPC_QUOTE_RECORDS==50);
++    seed();
++    auto& ptr=gpNPCQuoteInfoArray[57];
++    auto& p=gMercProfiles[57];
++    reset();
++    CHECK(!ptr && save(57) && trace.empty());
++    watching=deny=true;
++    CHECK(!load(57) && !ptr && trace=="A");
++    reset();
++    watching=noFile=true;
++    CHECK(!load(57) && ptr && trace=="AR");
++    auto* allocated=ptr;
++    reset();
++    limit=599; status=true;
++    CHECK(!load(57) && ptr==allocated && trace=="RSrC");
++    reset();
++    CHECK(load(57) && ptr==allocated && ptr[49].usGoToGridNo==100049 && trace=="RSrC");
++    std::free(ptr);
++    ptr=records;
++    reset();
++    noFile=true;
++    CHECK(!init() && !save(57) && trace=="WW");
++    gpNPCQuoteInfoArray[0]=gpNPCQuoteInfoArray[254]=records;
++    for (unsigned fail : {1u,58u,255u,0u}) {
++        reset(); failAt=fail; limit=599; status=fail!=0;
++        CHECK(init()==!fail && writes==(fail?fail:255));
++        CHECK(trace=="W"+std::string(writes,'w')+"C");
++    }
++    gpNPCQuoteInfoArray[0]=gpNPCQuoteInfoArray[254]=nullptr;
++    for (unsigned id=0;id<255;++id) {
++        gpNPCQuoteInfoArray[id]=records;
++        auto& profile=gMercProfiles[id];
++        profile.ubMiscFlags=0;
++        reset();
++        CHECK(save(id) && trace=="WSwC" && offset==(id-57u)*600u);
++        CHECK(profile.ubMiscFlags==PROFILE_MISC_FLAG_TEMP_NPC_QUOTE_DATA_EXISTS);
++        ++cases;
++        for (auto& q:records) { q.fFlags=0; q.sRequiredItem=0; q.usGoToGridNo=-1; }
++        reset();
++        CHECK(load(id) && trace=="RSrC" && offset==(id-57u)*600u);
++        for (int i=0;i<50;++i) {
++            const auto& q=records[i];
++            CHECK(q.fFlags==0xff00+i && q.sRequiredItem==-32768+i && q.usGoToGridNo==100000+i);
++            CHECK(q.sRequiredGridNo==777 && q.ubTriggerNPC==88);
++        }
++        ++cases;
++        for (bool left:{false,true}) {
++            profile.ubMiscFlags2=left?PROFILE_MISC_FLAG2_LEFT_COUNTRY:0;
++            profile.fUseProfileInsertionInfo=TRUE;
++            ChangeNpcToDifferentSector(id,123,-45,-3);
++            CHECK(profile.sSectorX==(left?0:123) && profile.sSectorY==(left?0:static_cast<UINT16>(-45)));
++            CHECK(profile.bSectorZ==(left?0:-3) && !profile.fUseProfileInsertionInfo);
++        }
++        gpNPCQuoteInfoArray[id]=nullptr;
++    }
++    ptr=records;
++    for (unsigned shortCount:{0u,1u,599u}) {
++        reset(); limit=shortCount; status=true; failAt=1;
++        p.ubMiscFlags=0;
++        CHECK(!save(57) && !p.ubMiscFlags && trace=="WSwC");
++        reset(); limit=shortCount; status=true; records[0].fFlags=7;
++        CHECK(!load(57) && records[0].fFlags==7 && trace=="RSrC");
++        reset(); CHECK(load(57) && records[0].fFlags==0xff00);
++    }
++    auto& s=Menptr[0];
++    MercSlots[0]=nullptr; MercSlots[1]=&s; guiNumMercSlots=2;
++    s.ubProfile=57; s.ubQuoteActionID=18; s.ubQuoteRecord=19; s.sGridNo=1234;
++    s.pathing.sFinalDestination=3421;
++    for (unsigned mask=0;mask<16;++mask) {
++        reset(); noFile=true;
++        gTacticalStatus.uiFlags=mask&1?LOADING_SAVED_GAME:0;
++        s.bTeam=mask&2?CIV_TEAM:OUR_TEAM;
++        p.ubMiscFlags2=mask&4?PROFILE_MISC_FLAG2_DONT_ADD_TO_SECTOR:0;
++        p.ubMiscFlags3=mask&8?PROFILE_MISC_FLAG3_PERMANENT_INSERTION_CODE:0;
++        p.ubQuoteActionID=p.ubQuoteRecord=p.fUseProfileInsertionInfo=0;
++        p.usStrategicInsertionData=76; p.ubStrategicInsertionCode=77;
++        SaveNPCInformationToProfileStruct();
++        bool copy=(mask&3)==3;
++        CHECK(trace==(copy?"W":"") && p.ubQuoteActionID==(copy?18:0) && p.ubQuoteRecord==(copy?19:0));
++        CHECK(p.fUseProfileInsertionInfo==(mask==3) && p.usStrategicInsertionData==(mask==3?1234:76));
++        CHECK(p.ubStrategicInsertionCode==(mask==3?INSERTION_CODE_GRIDNO:77));
++        ++cases;
++    }
++    reset(); s.ubProfile=NO_PROFILE;
++    SaveNPCInformationToProfileStruct(); CHECK(trace.empty());
++    s.ubProfile=57;
++    for (char c:std::string("WSwrC")) {
++        reset(); stop=c; p.ubMiscFlags=0; p.ubQuoteActionID=0;
++        try {
++            if (c=='r') load(57); else SaveNPCInformationToProfileStruct();
++            CHECK(false);
++        } catch (char caught) {
++            CHECK(caught==c && trace.back()==c && !p.ubQuoteActionID);
++            CHECK(p.ubMiscFlags==(c=='C'?PROFILE_MISC_FLAG_TEMP_NPC_QUOTE_DATA_EXISTS:0));
++            ++throws;
++        }
++        reset();
++        SaveNPCInformationToProfileStruct();
++        CHECK(p.ubQuoteActionID==18 && trace=="WSwC");
++        reset(); CHECK(load(57) && trace=="RSrC");
++    }
++    ptr=nullptr;
++    std::printf("PASS: npc temp sequences: %u, throws: %u\n",cases,throws);
++}

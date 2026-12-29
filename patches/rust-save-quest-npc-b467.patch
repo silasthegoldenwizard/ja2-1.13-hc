@@ -1,0 +1,388 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -8971,6 +8971,18 @@
+             return FALSE;
+         }
+     }
++    Ja2QuestNpcPlan questNpcPlan{};
++    {
++        bool confirmed = false;
++        for (unsigned attempt = 0; attempt < 2 && !confirmed; ++attempt) {
++            questNpcPlan = ja2_save_quest_npc_plan();
++            confirmed = ja2_save_quest_npc_plan_confirm(questNpcPlan) == 1;
++        }
++        if (!confirmed) {
++            saveInput.FreeBuffer();
++            return FALSE;
++        }
++    }
+ #include "SaveWorldTeardown.inc"
+ #else
+ 	gLastLoadAttempt.fPreservedCurrentState = FALSE;
+@@ -9372,6 +9384,9 @@
+ #endif
+ #endif
+ 
++#ifdef P710_RUST_SAVE
++#include "SaveQuestNpc.inc"
++#else
+ 	ReportLoadProgress( L"Quest Info...", 1 );
+ 
+ 	if (!save_knowledge::LoadQuests(&fileBuffer, guiCurrentSaveGameVersion) || gfBufferLoadFailed)
+@@ -9447,6 +9462,7 @@
+ #ifdef JA2BETAVERSION
+ 		LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "NPC Info");
+ 	#endif
++#endif
+ 
+ 
+ 
+diff --git a/Ja2/SaveQuestNpc.inc b/Ja2/SaveQuestNpc.inc
+new file mode 100644
+--- /dev/null
++++ b/Ja2/SaveQuestNpc.inc
+@@ -0,0 +1,86 @@
++    {
++        // Events 29..33 report failure. Event 34 skips only the Lua position.
++        unsigned edge = 0;
++        while (const unsigned action = questNpcPlan.next[edge]) {
++            edge = action;
++            switch (action) {
++            case 1: ReportLoadProgress(L"Quest Info...", 1); break;
++            case 2:
++                if (!save_knowledge::LoadQuests(&fileBuffer, guiCurrentSaveGameVersion)) edge = 29;
++                break;
++            case 3:
++                if (gfBufferLoadFailed) edge = 29;
++                break;
++            case 4:
++#ifdef JA2BETAVERSION
++                LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "Quest Info");
++#endif
++                break;
++            case 5: ReportLoadProgress(L"LUA Modder Data...", 1); break;
++            case 6: {
++                const auto lua = save_knowledge::LoadLua(&fileBuffer, guiCurrentSaveGameVersion);
++                if (lua == save_knowledge::LuaResult::Failed) edge = 30;
++                else if (lua != save_knowledge::LuaResult::Loaded) edge = 34;
++                break;
++            }
++            case 7:
++            case 28:
++                if (gfBufferLoadFailed) edge = 30;
++                break;
++            case 8:
++#ifdef JA2BETAVERSION
++                LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "LUA Modder Data");
++#endif
++                break;
++            case 9: ReportLoadProgress(L"OppList Info...", 1); break;
++            case 10:
++                if (!LoadOppListInfoFromSavedGame(&fileBuffer)) edge = 31;
++                break;
++            case 11:
++                if (gfBufferLoadFailed) edge = 31;
++                break;
++            case 12:
++#ifdef JA2BETAVERSION
++                LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "OppList Info");
++#endif
++                break;
++            case 13: ReportLoadProgress(L"MapScreen Messages...", 1); break;
++            case 14: LoadMapScreenMessagesFromSaveGameFile(&fileBuffer); break;
++            case 15:
++                if (gfBufferLoadFailed) edge = 32;
++                break;
++            case 16:
++#ifdef JA2BETAVERSION
++                LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "MapScreen Messages");
++#endif
++                break;
++            case 17: ReportLoadProgress(L"NPC Info...", 1); break;
++            case 18: LoadNPCInfoFromSavedGameFile(&fileBuffer, guiCurrentSaveGameVersion); break;
++            case 19:
++                if (gfBufferLoadFailed) edge = 33;
++                break;
++            case 20:
++#ifdef JA2BETAVERSION
++                LoadGameFilePosition(GetBufferPosition(fileBuffer, gpLoadBufferStart), "NPC Info");
++#endif
++                break;
++            case 21:
++                DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadQuestInfoFromSavedGameFile failed"));
++                break;
++            case 22:
++                DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadLUAModderDataFromSavedGameFile failed"));
++                break;
++            case 23:
++                DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadOppListInfoFromSavedGame failed"));
++                break;
++            case 24:
++                DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadMapScreenMessagesFromSaveGameFile failed"));
++                break;
++            case 25:
++                DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("LoadNPCInfoFromSavedGameFile failed"));
++                break;
++            case 26: saveInput.FreeBuffer(); break;
++            case 27: return FALSE;
++            }
++        }
++    }
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1341,9 +1341,12 @@
+   "LINKER:--wrap=_Z21TacticalRemoveSoldier9SoldierID" "LINKER:--wrap=_Z17RenderProgressBarhj"
+   "LINKER:--wrap=_Z10FileExistsPKc" "LINKER:--wrap=_Z30LoadStrategicInfoFromSavedFilePPc")
+ target_link_options(p710_native_save_input_tests PRIVATE
++  "LINKER:--wrap=_ZN14save_knowledge10LoadQuestsEPPcj" "LINKER:--wrap=_ZN14save_knowledge7LoadLuaEPPcj"
++  "LINKER:--wrap=_Z37LoadMapScreenMessagesFromSaveGameFilePPc" "LINKER:--wrap=_Z28LoadNPCInfoFromSavedGameFilePPcj"
+   "LINKER:--wrap=_Z38LoadUnderGroundSectorInfoFromSavedGamePPc" "LINKER:--wrap=_Z33UpdateFortificationPossibleAmountv"
+   "LINKER:--wrap=_Z30LoadSquadInfoFromSavedGameFilePPc" "LINKER:--wrap=_Z44LoadStrategicMovementGroupsFromSavedGameFilePPc"
+   "LINKER:--wrap=_Z33LoadMapTempFilesFromSavedGameFilePPc")
++add_test(NAME save.quest_npc COMMAND p710_native_save_input_tests --quest-npc)
+ add_test(NAME save.group_maps COMMAND p710_native_save_input_tests --group-maps)
+ add_test(NAME save.soldier_mail COMMAND p710_native_save_input_tests --soldier-mail)
+ add_test(NAME save.event_prefix COMMAND p710_native_save_input_tests --event-prefix)
+@@ -1376,6 +1379,7 @@
+   add_test(NAME save.chain_dispatch COMMAND p710_native_save_input_tests --chain-dispatch)
+   add_test(NAME save.gate_effects COMMAND p710_native_save_input_tests --gate-effects)
+   add_test(NAME save.prefix_effects COMMAND p710_native_save_input_tests --prefix-effects)
++  add_test(NAME save.quest_npc_effects COMMAND p710_native_save_input_tests --quest-npc-effects)
+   add_test(NAME save.group_maps_effects COMMAND p710_native_save_input_tests --group-maps-effects)
+   add_test(NAME save.soldier_mail_effects COMMAND p710_native_save_input_tests --soldier-mail-effects)
+   add_test(NAME save.event_prefix_effects COMMAND p710_native_save_input_tests --event-prefix-effects)
+@@ -1390,6 +1394,7 @@
+     "LINKER:--wrap=ja2_save_header_flow" "LINKER:--wrap=ja2_save_header_flow_confirm"
+     "LINKER:--wrap=ja2_save_gate_step" "LINKER:--wrap=ja2_save_gate_step_confirm"
+     "LINKER:--wrap=ja2_save_prefix_step" "LINKER:--wrap=ja2_save_prefix_step_confirm"
++    "LINKER:--wrap=ja2_save_quest_npc_plan" "LINKER:--wrap=ja2_save_quest_npc_plan_confirm"
+     "LINKER:--wrap=ja2_save_group_maps_plan" "LINKER:--wrap=ja2_save_group_maps_plan_confirm"
+     "LINKER:--wrap=ja2_save_soldier_mail_plan" "LINKER:--wrap=ja2_save_soldier_mail_plan_confirm"
+     "LINKER:--wrap=ja2_save_event_prefix_plan" "LINKER:--wrap=ja2_save_event_prefix_plan_confirm"
+diff --git a/tests/native-core/native_save_input_tests.cpp b/tests/native-core/native_save_input_tests.cpp
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -7,6 +7,7 @@
+ #include "SaveLoadScreen.h"
+ #include "Loading Screen.h"
+ #include "SaveLoadGame.h"
++#include "SaveKnowledge.h"
+ #include "Game Clock.h"
+ #include "Game Events.h"
+ #include "LaptopSave.h"
+@@ -399,6 +400,11 @@
+ bool eventPrefixMatrix, eventPrefixEffects;
+ bool soldierMail, soldierEffects;
+ bool groupMaps, groupEffects;
++bool questNpc, questEffects;
++enum class QuestCase { Quest, QuestFlag, Lua, LuaFlag, InitFlag, LuaThrow, Opp, OppFlag,
++                       MessageFlag, NpcFlag, NpcThrow, Initialized, Normal };
++QuestCase questCase;
++unsigned questStage, opponentBlocks;
+ enum class GroupCase { Underground, UndergroundFlag, FortificationThrow, Squad, SquadFlag,
+                        Group, GroupFlag, Maps, MapsFlag, MapsThrow, Normal };
+ GroupCase groupCase;
+@@ -1358,6 +1364,24 @@
+ }
+ 
+ #ifdef P710_RUST_SAVE
++static unsigned questFault, questPlans, questChecks;
++extern "C" decltype(ja2_save_quest_npc_plan) __real_ja2_save_quest_npc_plan;
++extern "C" decltype(ja2_save_quest_npc_plan_confirm) __real_ja2_save_quest_npc_plan_confirm;
++extern "C" Ja2QuestNpcPlan __wrap_ja2_save_quest_npc_plan() {
++    check(p.active && !p.world && poolSteps && LastLoadAttemptPreservedCurrentState());
++    check(questPlans == questChecks);
++    ++questPlans;
++    auto plan = __real_ja2_save_quest_npc_plan();
++    if (questFault == 2) plan.next[34] ^= 1;
++    if (questFault == 1 && questPlans == 1) plan.next[0] ^= 1;
++    return plan;
++}
++extern "C" uint8_t __wrap_ja2_save_quest_npc_plan_confirm(Ja2QuestNpcPlan candidate) {
++    check(p.active && !p.world && LastLoadAttemptPreservedCurrentState());
++    check(questPlans == ++questChecks);
++    const auto status = __real_ja2_save_quest_npc_plan_confirm(candidate);
++    return questFault == 4 || (questFault == 3 && questChecks == 1) ? 2 : status;
++}
+ static unsigned groupFault, groupPlans, groupChecks;
+ extern "C" decltype(ja2_save_group_maps_plan) __real_ja2_save_group_maps_plan;
+ extern "C" decltype(ja2_save_group_maps_plan_confirm) __real_ja2_save_group_maps_plan_confirm;
+@@ -1782,15 +1806,63 @@
+     if (!groupMaps) return __real__Z33LoadMapTempFilesFromSavedGameFilePPc(cursor);
+     return groupReader(cursor, 5, GroupCase::Maps, GroupCase::MapsFlag);
+ }
++static void questReader(CHAR8* cursor, unsigned stage, QuestCase flagged) {
++    check(p.active && p.world == 12 && !LastLoadAttemptPreservedCurrentState() &&
++          cursor == gpLoadBufferStart + giLoadBufferSize && !gfBufferLoadFailed &&
++          reports == stage + 13 && questStage + 1 == stage && groupStage == 5);
++    questStage = stage;
++    if (questCase == flagged) gfBufferLoadFailed = TRUE;
++}
++extern "C" decltype(save_knowledge::LoadQuests) __real__ZN14save_knowledge10LoadQuestsEPPcj;
++extern "C" BOOLEAN __wrap__ZN14save_knowledge10LoadQuestsEPPcj(CHAR8** cursor, UINT32 version) {
++    if (!questNpc) return __real__ZN14save_knowledge10LoadQuestsEPPcj(cursor, version);
++    check(version == fixtureVersion());
++    questReader(*cursor, 1, QuestCase::QuestFlag);
++    return questCase != QuestCase::Quest;
++}
++extern "C" decltype(save_knowledge::LoadLua) __real__ZN14save_knowledge7LoadLuaEPPcj;
++extern "C" save_knowledge::LuaResult __wrap__ZN14save_knowledge7LoadLuaEPPcj(CHAR8** cursor, UINT32 version) {
++    if (!questNpc) return __real__ZN14save_knowledge7LoadLuaEPPcj(cursor, version);
++    check(version == fixtureVersion());
++    questReader(*cursor, 2, QuestCase::LuaFlag);
++    using save_knowledge::LuaResult;
++    if (questCase == QuestCase::LuaThrow) throw AtEventReader;
++    if (questCase == QuestCase::Lua) return LuaResult::Failed;
++    if (questCase == QuestCase::InitFlag) gfBufferLoadFailed = TRUE;
++    return questCase == QuestCase::Initialized || questCase == QuestCase::InitFlag
++        ? LuaResult::Initialized : LuaResult::Loaded;
++}
++extern "C" BOOLEAN __real__Z37LoadMapScreenMessagesFromSaveGameFilePPc(CHAR8**);
++extern "C" BOOLEAN __wrap__Z37LoadMapScreenMessagesFromSaveGameFilePPc(CHAR8** cursor) {
++    if (!questNpc) return __real__Z37LoadMapScreenMessagesFromSaveGameFilePPc(cursor);
++    questReader(*cursor, 4, QuestCase::MessageFlag);
++    return FALSE; // The caller must consult only the buffer flag.
++}
++extern "C" BOOLEAN __real__Z28LoadNPCInfoFromSavedGameFilePPcj(CHAR8**, UINT32);
++extern "C" BOOLEAN __wrap__Z28LoadNPCInfoFromSavedGameFilePPcj(CHAR8** cursor, UINT32 version) {
++    if (!questNpc) return __real__Z28LoadNPCInfoFromSavedGameFilePPcj(cursor, version);
++    check(version == fixtureVersion());
++    questReader(*cursor, 5, QuestCase::NpcFlag);
++    if (questCase == QuestCase::NpcThrow) throw AtEventReader;
++    return FALSE;
++}
+ extern "C" void __real__Z32SetRelativeStartAndEndPercentagehttPw(UINT8, UINT16, UINT16, STR16);
+ extern "C" void __wrap__Z32SetRelativeStartAndEndPercentagehttPw(UINT8 id, UINT16 start, UINT16 end, STR16 label) {
+     if (!eventPrefixMatrix) return __real__Z32SetRelativeStartAndEndPercentagehttPw(id, start, end, label);
++    if (questNpc && reports >= 14) {
++        const wchar_t* labels[] = {L"LUA Modder Data...", L"OppList Info...", L"MapScreen Messages...",
++                                   L"NPC Info...", L"KeyTable..."};
++        check(!id && reports < 19 && questStage == reports - 13 && !std::wcscmp(label, labels[reports - 14]) &&
++              start == reports + 56 && end == start + 1);
++        if (++reports == 19) throw AtSoldiers;
++        return;
++    }
+     if (groupMaps && reports >= 10) {
+         const wchar_t* labels[] = {L"Squad Info...", L"Strategic Movement Groups...",
+                                    L"All the Map Temp files...", L"Quest Info..."};
+         check(!id && reports < 14 && groupStage == reports - 8 && !std::wcscmp(label, labels[reports - 10]) &&
+               start == (reports == 13 ? 69 : reports + 27) && end == start + (reports == 12 ? 30 : 1));
+-        if (++reports == 14) throw AtSoldiers;
++        if (++reports == 14 && !questNpc) throw AtSoldiers;
+         return;
+     }
+     if (soldierMail && reports >= 4) {
+@@ -1897,6 +1969,17 @@
+         mark(EventReader);
+         if (eventPrefixMatrix && eventCaseNow != EventCase::Throw) return result;
+         throw AtEventReader;
++    }
++    if (questNpc && reports == 16) {
++        // Exercise the real opponent reader, supplying its eight blocks at the input boundary.
++        const char* labels[] = {"Public Opplist", "Seen Opponents", "Last Known Opp Locations",
++                                "Last Known Opp Level", "Public Last Known Opp Locations",
++                                "Public Last Known Opp Level", "Public Noise Volume", "Public Noise GridNo"};
++        check(cursor == gpLoadBufferStart + giLoadBufferSize && length > 0 && destination &&
++              opponentBlocks < 8 && !std::strcmp(label, labels[opponentBlocks]));
++        if (!opponentBlocks) questReader(cursor, 3, QuestCase::OppFlag);
++        ++opponentBlocks;
++        return questCase != QuestCase::Opp || opponentBlocks != 3;
+     }
+     if (soldierMail && reports >= 4) {
+         // The profile fixture ends here. Supply inactive slots, empty files and an empty inbox.
+@@ -2568,8 +2651,10 @@
+     eventPrefixEffects = argc == 2 && !std::strcmp(argv[1], "--event-prefix-effects");
+     soldierEffects = argc == 2 && !std::strcmp(argv[1], "--soldier-mail-effects");
+     groupEffects = argc == 2 && !std::strcmp(argv[1], "--group-maps-effects");
+-#endif
+-    groupMaps = groupEffects || (argc == 2 && !std::strcmp(argv[1], "--group-maps"));
++    questEffects = argc == 2 && !std::strcmp(argv[1], "--quest-npc-effects");
++#endif
++    questNpc = questEffects || (argc == 2 && !std::strcmp(argv[1], "--quest-npc"));
++    groupMaps = questNpc || groupEffects || (argc == 2 && !std::strcmp(argv[1], "--group-maps"));
+     soldierMail = groupMaps || soldierEffects || (argc == 2 && !std::strcmp(argv[1], "--soldier-mail"));
+     eventPrefixMatrix = soldierMail || eventPrefixEffects || (argc == 2 && !std::strcmp(argv[1], "--event-prefix"));
+     eventCases = eventPrefixMatrix || clockMatrix || eventEffects || laptopCases || (argc == 2 && !std::strcmp(argv[1], "--event-preflight"));
+@@ -2676,7 +2761,8 @@
+         ClockCase::ThrowEntry, ClockCase::Normal};
+     constexpr EventCase eventRuns[] = {EventCase::Reject, EventCase::Buffer, EventCase::LaptopBuffer,
+         EventCase::LaptopFalse, EventCase::ProfileReject, EventCase::Throw, EventCase::Normal};
+-    const unsigned runs = groupEffects ? 5u : groupMaps ? 20u : soldierEffects ? 5u : soldierMail ? 18u :
++    const unsigned runs = questEffects ? 5u : questNpc ? 24u :
++                          groupEffects ? 5u : groupMaps ? 20u : soldierEffects ? 5u : soldierMail ? 18u :
+         eventPrefixEffects ? 5u : eventPrefixMatrix ? 7u : clockEffects ? 6u : clockMatrix ? 4u : chain ? (handoffEffects ? 14u : teardownEffects || poolRouteEffects || chainFaults || prefixEffects || gateEffects ? 6u : 2u) : teamEffects ? sizeof teamCases / sizeof *teamCases : sourceEffect ? prefixRuns : semanticEffects ? 4 * prefixRuns :
+         inputMatrix ? 2 * (sizeof cases / sizeof *cases) : inputDispatch ? 24u :
+         headerDispatch ? 30u : headerMatrix ? 6u : inventoryMatrix ? 12u : optionCommit ? 5u : fixedEffect ? 2 * prefixRuns : semantic
+@@ -2806,7 +2892,9 @@
+             removed = slots = opens = closes = emails = strategies = 0;
+             if (soldierMail) mailCase = groupMaps || soldierEffects || iCase % 2 ? MailCase::Normal : MailCase(iCase / 2);
+             groupStage = 0;
+-            if (groupMaps) groupCase = groupEffects || iCase % 2 ? GroupCase::Normal : GroupCase(iCase / 2);
++            if (groupMaps) groupCase = questNpc || groupEffects || iCase % 2 ? GroupCase::Normal : GroupCase(iCase / 2);
++            questStage = opponentBlocks = 0;
++            if (questNpc) questCase = questEffects || iCase % 2 ? QuestCase::Normal : QuestCase(iCase / 2);
+ #ifdef P710_RUST_SAVE
+             constexpr unsigned damage[] = {2, 1, 4, 3, 0};
+             eventPlans = eventPlanChecks = 0;
+@@ -2814,6 +2902,8 @@
+             mailFault = soldierEffects ? damage[iCase] : 0;
+             groupPlans = groupChecks = 0;
+             groupFault = groupEffects ? damage[iCase] : 0;
++            questPlans = questChecks = 0;
++            questFault = questEffects ? damage[iCase] : 0;
+             eventPlanFault = eventPrefixEffects ? damage[iCase] : 0;
+ #endif
+         }
+@@ -2970,8 +3060,10 @@
+             check(eventPlans == eventPlanChecks && eventPlans == (eventPlanFault ? 2u : 1u));
+             if (soldierMail) check(mailPlans == mailChecks && mailPlans == (mailFault ? 2u : 1u));
+             if (groupMaps) check(groupPlans == groupChecks && groupPlans == (groupFault ? 2u : 1u));
++            if (questNpc) check(questPlans == questChecks && questPlans == (questFault ? 2u : 1u));
+             if (eventPlanFault == 2 || eventPlanFault == 4 || mailFault == 2 || mailFault == 4 ||
+-                groupFault == 2 || groupFault == 4) {
++                groupFault == 2 || groupFault == 4 || questFault == 2 || questFault == 4) {
++                if (questNpc) check(!questStage && !opponentBlocks);
+                 if (groupMaps) check(!groupStage);
+                 check(!outcome && !result && !p.world && !reports && !eventCalls && !laptopCalls && !entryPhase &&
+                       !p.buffer && p.frees == 1 && !p.backendOwned && !gpLoadBufferStart && !giLoadBufferSize &&
+@@ -3002,6 +3094,27 @@
+             }
+         }
+ #endif
++        if (questNpc) {
++            constexpr unsigned stages[] = {1,1,2,2,2,2,3,3,4,5,5,5,5};
++            const auto stage = stages[unsigned(questCase)];
++            const bool success = questCase == QuestCase::Normal || questCase == QuestCase::Initialized;
++            const bool threw = questCase == QuestCase::LuaThrow || questCase == QuestCase::NpcThrow;
++            const bool flagged = questCase == QuestCase::QuestFlag || questCase == QuestCase::LuaFlag ||
++                                 questCase == QuestCase::InitFlag || questCase == QuestCase::OppFlag ||
++                                 questCase == QuestCase::MessageFlag || questCase == QuestCase::NpcFlag;
++            check(!result && p.world == 12 && !LastLoadAttemptPreservedCurrentState() && entryPhase == 2 &&
++                  !p.buffer && p.frees == 1 && !p.backendOwned && !gpLoadBufferStart && !giLoadBufferSize &&
++                  groupStage == 5 && questStage == stage && reports == (success ? 19 : stage + 13) &&
++                  opponentBlocks == (stage < 3 ? 0u : questCase == QuestCase::Opp ? 3u : 8u) &&
++                  outcome == (success ? unsigned(AtSoldiers) : threw ? unsigned(AtEventReader) : 0u) &&
++                  bool(gfBufferLoadFailed) == flagged);
++            if (!p.ok) {
++                std::fprintf(stderr, "quest/NPC %u: outcome %u reports %u stage %u blocks %u frees %u flag %u\n",
++                             iCase, outcome, reports, questStage, opponentBlocks, unsigned(p.frees), unsigned(gfBufferLoadFailed));
++                return 1;
++            }
++            continue;
++        }
+         if (groupMaps) {
+             constexpr unsigned stages[] = {1,1,2,3,3,4,4,5,5,5,5};
+             constexpr unsigned progress[] = {10,10,10,11,11,12,12,13,13,13,14};
+@@ -3218,6 +3331,10 @@
+         std::puts("input: zero rejects before teardown; shifted laptop span falls back with both attachments");
+     else if (laptopCases)
+         std::puts("input: absent laptop and four short blocks rejected before teardown; four exact prefixes accepted");
++    else if (questEffects)
++        std::puts("PASS: quest NPC plan retries before teardown and clean followup");
++    else if (questNpc)
++        std::puts("PASS: quests, Lua, opponents, messages and NPCs through key table progress");
+     else if (groupEffects)
+         std::puts("PASS: group maps plan retries before teardown and clean followup");
+     else if (groupMaps)

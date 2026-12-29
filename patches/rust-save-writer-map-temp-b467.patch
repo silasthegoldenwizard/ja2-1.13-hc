@@ -1,0 +1,180 @@
+diff --git a/Tactical/Tactical Save.cpp b/Tactical/Tactical Save.cpp
+--- a/Tactical/Tactical Save.cpp
++++ b/Tactical/Tactical Save.cpp
+@@ -1,6 +1,7 @@
+ 	#include "types.h"
+ #ifdef P710_RUST_SAVE
+ #include "ja2_save.h"
++#include "ObjectWriteHost.h"
+ #include <type_traits>
+ #endif
+ 	#include "MemMan.h"
+@@ -212,6 +213,39 @@
+ BOOLEAN SaveMapTempFilesToSavedGameFile(HWFILE hFile)
+ {
+ 	auto* node = gpUndergroundSectorInfoHead;
++#ifdef P710_RUST_SAVE
++	auto action = [&](UINT8 op, UINT32 value, bool visit) -> UINT32 {
++		if (visit != (op == 1 || op == 3) || (op != 1 && value)) return UINT32_MAX;
++		switch (op)
++		{
++		case 0:
++			SaveWorldItemsToTempFiles();
++			return 1;
++		case 1:
++		{
++			const auto x = value & 0xff;
++			const auto y = value >> 8;
++			if (!x || x > 16 || !y || y > 16) return UINT32_MAX;
++			return VisitMapFiles([&] { return SectorInfo[SECTOR(x,y)].uiFlags; },
++			    [&](UINT32 type) { return AddTempFileToSavedGame(hFile, type, x, y, 0); });
++		}
++		case 2:
++			return node != nullptr;
++		case 3:
++			if (!node) return UINT32_MAX;
++			return VisitMapFiles([&] { return node->uiFlags; }, [&](UINT32 type) {
++				return AddTempFileToSavedGame(hFile, type, node->ubSectorX, node->ubSectorY, node->ubSectorZ);
++			});
++		case 4:
++			if (!node) return UINT32_MAX;
++			node = node->next;
++			return 1;
++		default:
++			return UINT32_MAX;
++		}
++	};
++	return RunHostedWrite(action, ja2_save_map_temp_write);
++#else
+ 	SaveWorldItemsToTempFiles();
+ 	for (INT16 y = 1; y <= 16; ++y)
+ 	{
+@@ -229,6 +263,7 @@
+ 		})) return FALSE;
+ 	}
+ 	return TRUE;
++#endif
+ }
+ 
+ extern int gEnemyPreservedTempFileVersion[256];
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1393,11 +1393,12 @@
+   target_link_options(p710_native_map_file_save_tests PRIVATE "LINKER:--wrap=${symbol}")
+ endforeach()
+ add_test(NAME save.map_knowledge_matrix COMMAND p710_native_map_file_save_tests --map-knowledge)
++add_test(NAME save.map_temp_write_matrix COMMAND p710_native_map_file_save_tests --map-temp-write)
+ add_test(NAME save.mapfiles_matrix COMMAND p710_native_map_file_save_tests --mapfiles)
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_map_file_save_tests p710_rust_save_header)
+   target_compile_definitions(p710_native_map_file_save_tests PRIVATE P710_RUST_SAVE)
+-  target_link_options(p710_native_map_file_save_tests PRIVATE "LINKER:--wrap=ja2_save_sector_file" "LINKER:--wrap=ja2_save_sector_file_confirm")
++  target_link_options(p710_native_map_file_save_tests PRIVATE "LINKER:--wrap=ja2_save_map_temp_write" "LINKER:--wrap=ja2_save_sector_file" "LINKER:--wrap=ja2_save_sector_file_confirm")
+   target_link_options(p710_native_map_file_save_tests PRIVATE "LINKER:--wrap=ja2_save_map_knowledge_span_187" "LINKER:--wrap=ja2_save_map_knowledge_prefix_checked_187")
+   add_test(NAME save.map_knowledge_dispatch COMMAND p710_native_map_file_save_tests --map-knowledge-dispatch)
+   add_test(NAME save.mapfiles_dispatch COMMAND p710_native_map_file_save_tests --mapfiles-dispatch)
+diff --git a/tests/native-core/native_map_file_save_tests.cpp b/tests/native-core/native_map_file_save_tests.cpp
+--- a/tests/native-core/native_map_file_save_tests.cpp
++++ b/tests/native-core/native_map_file_save_tests.cpp
+@@ -226,9 +226,76 @@
+     return TRUE;
+ }
+ }
++namespace {
++bool liveMap, throwMap;
++#ifdef P710_RUST_SAVE
++unsigned mapEntries;
++extern "C" decltype(ja2_save_map_temp_write) __real_ja2_save_map_temp_write;
++extern "C" uint32_t __wrap_ja2_save_map_temp_write(Ja2ObjectWriteHost host) {
++    if (liveMap) {
++        ++mapEntries;
++        // The native cursor must already be independent of the global head.
++        gpUndergroundSectorInfoHead = nullptr;
++        for (auto v : {0u, 0x100u, 0x1011u, 0x1101u, UINT32_MAX}) {
++            auto r = host.event(host.context, 1, v, 1);
++            expect(!r.status && r.value == UINT32_MAX, "invalid surface coordinate");
++        }
++    }
++    return __real_ja2_save_map_temp_write(host);
++}
++#endif
++void mapSequence(unsigned cut, bool throwing) {
++    ++cases;
++    liveMap = true;
++    throwMap = throwing;
++    calls = 0;
++    stop = cut;
++    files.clear();
++    for (auto& s : SectorInfo) s.uiFlags = noise;
++    for (unsigned y = 1; y <= 16; ++y) for (unsigned x = 1; x <= 16; ++x) {
++        SectorInfo[(y-1)*16+x-1].uiFlags |= types[9];
++        CHAR8 path[128]{};
++        GetMapTempFileName(types[9], path, x, y, 0);
++        files.push_back({0, 9, path});
++    }
++    gpUndergroundSectorInfoHead = underground.data();
++    auto& first = underground[0];
++    first.next = nullptr;
++    first.ubSectorX = 13; first.ubSectorY = 9; first.ubSectorZ = 2;
++    first.uiFlags = types[0] | types[9];
++    underground[1].uiFlags = types[9];
++    for (auto entry : {0u, 1u, 2u}) {
++        CHAR8 path[128]{};
++        GetMapTempFileName(types[entry ? 9 : 0], path, entry == 2 ? 4 : entry ? 5 : 13,
++                           entry == 2 ? 2 : entry ? 7 : 9, entry == 2 ? 1 : entry ? 3 : 2);
++        files.push_back({entry == 2 ? 3u : 2u, entry ? 9u : 0u, path});
++    }
++#ifdef P710_RUST_SAVE
++    resetDecisions();
++    mapEntries = 0;
++#endif
++    try {
++        const auto ok = SaveMapTempFilesToSavedGameFile(stream);
++        expect(!throwing && ok == !cut, "map writer result");
++    } catch (unsigned at) {
++        expect(throwing && at == cut, "map transfer exception");
++    }
++    expect(calls == (cut ? cut : 259), "map writer prefix");
++#ifdef P710_RUST_SAVE
++    expect(mapEntries == 1 && decisions == confirmations && decisions == calls, "one writer, paired decisions");
++#endif
++}
++}
+ extern "C" BOOLEAN __wrap__Z20SaveFilesToSavedGamePcj(STR path, HWFILE file) {
+     expect(!loading && file==stream, "write target");
+-    return transfer(path);
++    const auto ok = transfer(path);
++    if (liveMap && calls == 257) {
++        auto& first = underground[0];
++        first.ubSectorX = 5; first.ubSectorY = 7; first.ubSectorZ = 3;
++        first.next = &underground[1];
++    }
++    if (throwMap && !ok) throw calls;
++    return ok;
+ }
+ extern "C" BOOLEAN __wrap__Z22LoadFilesFromSavedGamePcPS_(STR path, CHAR8** cursor) {
+     expect(loading && *cursor==input+calls, "read cursor");
+@@ -403,12 +470,21 @@
+ #ifdef P710_RUST_SAVE
+     dispatch=argc==2 && !std::strcmp(argv[1],"--mapfiles-dispatch");
+ #endif
+-    if (!dispatch && !recording && (argc!=2 || std::strcmp(argv[1],"--mapfiles"))) return 2;
++    const bool mapWrite = argc == 2 && !std::strcmp(argv[1], "--map-temp-write");
++    if (!mapWrite && !dispatch && !recording && (argc!=2 || std::strcmp(argv[1],"--mapfiles"))) return 2;
+     gMercProfiles[GABBY].bMercStatus=MERC_IS_DEAD;
+     underground[0].ubSectorX=13; underground[0].ubSectorY=9; underground[0].ubSectorZ=2;
+     underground[1].ubSectorX=4; underground[1].ubSectorY=2; underground[1].ubSectorZ=1;
+     underground[0].next=&underground[1]; gpUndergroundSectorInfoHead=underground.data();
+     flags={&SectorInfo[0].uiFlags,&SectorInfo[255].uiFlags,&underground[0].uiFlags,&underground[1].uiFlags};
++    if (mapWrite) {
++        for (unsigned cut = 1; cut <= 259; ++cut) for (bool throwing : {false, true}) {
++            mapSequence(cut, throwing);
++            mapSequence(0, false);
++        }
++        std::puts("PASS: 259 map transfers, failures, throws and clean follow-ups");
++        return 0;
++    }
+ #ifdef P710_RUST_SAVE
+     if (dispatch) {
+         revealNext=true;

@@ -1,0 +1,408 @@
+diff --git a/Tactical/Tactical Save.cpp b/Tactical/Tactical Save.cpp
+--- a/Tactical/Tactical Save.cpp
++++ b/Tactical/Tactical Save.cpp
+@@ -2,6 +2,7 @@
+ #ifdef P710_RUST_SAVE
+ #include "ja2_save.h"
+ #include "ObjectWriteHost.h"
++#include <optional>
+ #include <type_traits>
+ #endif
+ 	#include "MemMan.h"
+@@ -494,8 +495,58 @@
+ }
+ */
+ 
++#ifdef P710_RUST_SAVE
++namespace {
++struct ItemFile {
++	INT16 x, y;
++	INT8 z;
++	UINT32 count;
++	CHAR8 name[128]{};
++	HWFILE file{};
++	UINT32 read{}, written{};
++
++	UINT32 io(UINT8 op, bool writing)
++	{
++		switch (op) {
++		case 0: GetMapTempFileName(SF_ITEM_TEMP_FILE_EXISTS, name, x, y, z); return 1;
++		case 1: return writing ? FileExistsNoDB(name) : FileExists(name);
++		case 2:
++			file = FileOpen(name, writing ? FILE_ACCESS_WRITE | FILE_OPEN_ALWAYS
++			                              : FILE_ACCESS_READ | FILE_OPEN_EXISTING, FALSE);
++			return file != 0;
++		case 3:
++			if (writing) {
++				FileWrite(file, &count, sizeof(count), &written);
++				return written;
++			}
++			FileRead(file, &count, sizeof(count), &read);
++			return read;
++		case 4: return count;
++		case 6: FileClose(file); return 1;
++		default: return 0;
++		}
++	}
++};
++
++// Default-initialize the array exactly as in the original block.
++struct InitialItems {
++	WORLDITEM items[10];
++	InitialItems() {}
++};
++}
++#endif
++
+ BOOLEAN SaveWorldItemsToTempItemFile( INT16 sMapX, INT16 sMapY, INT8 bMapZ, UINT32 uiNumberOfItems, std::vector<WORLDITEM>& pData)
+ {
++#ifdef P710_RUST_SAVE
++	ItemFile state{sMapX, sMapY, bMapZ, uiNumberOfItems};
++	auto action = [&](UINT8 op, UINT32 index, bool writing) -> UINT32 {
++		if (op == 5) return pData[index].Save(state.file, FALSE);
++		if (op == 7) return SetSectorFlag(sMapX, sMapY, bMapZ, SF_ITEM_TEMP_FILE_EXISTS);
++		return state.io(op, writing);
++	};
++	return RunHostedWrite(action, ja2_save_map_items_save);
++#else
+ 	HWFILE	hFile;
+ 	UINT32	uiNumBytesWritten=0;
+ 	CHAR8		zMapName[ 128 ];
+@@ -537,12 +588,21 @@
+ 	SetSectorFlag( sMapX, sMapY, bMapZ, SF_ITEM_TEMP_FILE_EXISTS );
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ 
+ 
+ BOOLEAN LoadWorldItemsFromTempItemFile( INT16 sMapX, INT16 sMapY, INT8 bMapZ, std::vector<WORLDITEM>& pData )//dnl ch75 271013
+ {
++#ifdef P710_RUST_SAVE
++	ItemFile state{sMapX, sMapY, bMapZ, 0};
++	auto action = [&](UINT8 op, UINT32 index, bool writing) -> UINT32 {
++		if (op == 5) return pData[index].Load(state.file);
++		return state.io(op, writing);
++	};
++	return RunHostedWrite(action, ja2_save_map_items_load);
++#else
+ 	UINT32	uiNumBytesRead=0;
+ 	HWFILE	hFile;
+ 	CHAR8		zMapName[ 128 ];
+@@ -590,11 +650,27 @@
+ 	FileClose( hFile );
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ 
+ BOOLEAN GetNumberOfWorldItemsFromTempItemFile( INT16 sMapX, INT16 sMapY, INT8 bMapZ, UINT32 *pSizeOfData, BOOLEAN fIfEmptyCreate )
+ {
++#ifdef P710_RUST_SAVE
++	ItemFile state{sMapX, sMapY, bMapZ, 0};
++	std::optional<InitialItems> initial;
++	auto action = [&](UINT8 op, UINT32 value, bool writing) -> UINT32 {
++		switch (op) {
++		case 5: return initial->items[value].Save(state.file, FALSE);
++		case 8: return fIfEmptyCreate;
++		case 9: initial.emplace(); state.count = value; return 1;
++		case 10: initial.reset(); return 1;
++		case 11: *pSizeOfData = value; return 1;
++		default: return state.io(op, writing);
++		}
++	};
++	return RunHostedWrite(action, ja2_save_map_items_count);
++#else
+ 	UINT32	uiNumBytesRead=0;
+ 	HWFILE	hFile;
+ 	CHAR8		zMapName[ 128 ];
+@@ -677,6 +753,7 @@
+ 	FileClose( hFile );
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ UINT32 GetNumberOfMovableItems( INT16 sMapX, INT16 sMapY, INT8 bMapZ )
+@@ -3282,6 +3359,35 @@
+ // LoadWorldItemsFromTempFiles & SaveWorldItemsToTempFiles are used to read and write world items to and from temp files into the global world items struct gAllWorldItems that is used during gameplay
+ void LoadWorldItemsFromTempFiles(INT16 sMapX, INT16 sMapY, INT8 bMapZ)
+ {
++#ifdef P710_RUST_SAVE
++	UINT32 nItems = 0;
++	std::vector<WORLDITEM> Items;
++	BOOLEAN fReturn = FALSE;
++#if defined(FORCE_ASSERTS_ON) && defined(SGP_NATIVE_ASSERT)
++	const char* const caller = __func__;
++#endif
++	auto action = [&](UINT8 op, UINT32 value, bool) -> UINT32 {
++		switch (op) {
++		case 0:
++			fReturn = GetNumberOfWorldItemsFromTempItemFile(sMapX, sMapY, bMapZ, &nItems, FALSE);
++			return fReturn;
++		case 1:
++			DebugMsg(TOPIC_JA2, DBG_LEVEL_3, String("GetNumberOfWorldItemsFromTempItemFile failed"));
++#if defined(FORCE_ASSERTS_ON) && defined(SGP_NATIVE_ASSERT)
++			if (!fReturn) _FailMessage("fReturn", __LINE__, caller, __FILE__);
++#else
++			Assert(fReturn);
++#endif
++			return 1;
++		case 2: return nItems;
++		case 3: Items.resize(value); return 1;
++		case 4: return LoadWorldItemsFromTempItemFile(sMapX, sMapY, bMapZ, Items);
++		case 5: UpdateWorldItems(sMapX, sMapY, bMapZ, value, Items); return 1;
++		default: return 0;
++		}
++	};
++	RunHostedWrite(action, ja2_save_map_items_restore);
++#else
+ 	UINT32 nItems = 0;
+ 	std::vector<WORLDITEM> Items;
+ 
+@@ -3298,10 +3404,22 @@
+ 		LoadWorldItemsFromTempItemFile(sMapX, sMapY, bMapZ, Items);
+ 		UpdateWorldItems(sMapX, sMapY, bMapZ, nItems, Items);
+ 	}
++#endif
+ }
+ 
+ void SaveWorldItemsToTempFiles()
+ {
++#ifdef P710_RUST_SAVE
++	size_t i = 0;
++	auto action = [&](UINT8 op, UINT32, bool) -> UINT32 {
++		if (op == 0) return i < gAllWorldItems.sectors.size();
++		if (op == 2) { ++i; return 1; }
++		const auto sector = gAllWorldItems.sectors[i];
++		return SaveWorldItemsToTempItemFile(sector.x, sector.y, (INT8)sector.z,
++			gAllWorldItems.NumItems[i], gAllWorldItems.Items[i]);
++	};
++	RunHostedWrite(action, ja2_save_map_items_flush);
++#else
+ 	for (size_t i = 0; i < gAllWorldItems.sectors.size(); i++)
+ 	{
+ 		const auto x = gAllWorldItems.sectors[i].x;
+@@ -3312,4 +3430,5 @@
+ 
+ 		SaveWorldItemsToTempItemFile(x, y, (INT8)z, nItems, Items);
+ 	}
+-}
++#endif
++}
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1434,10 +1434,11 @@
+   "${P710_ENGINE_ROOT}/tests/native-core/native_world_item_save_tests.cpp")
+ target_link_libraries(p710_native_world_item_save_tests PRIVATE
+   ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
+-foreach(symbol IN ITEMS _Z8FileOpenPcjhS_ _Z9FileClosej _Z10FileExistsPKc _Z14FileExistsNoDBPKc
++foreach(symbol IN ITEMS _ZN9WORLDITEM4SaveEjb _ZN9WORLDITEM4LoadEj _Z8FileOpenPcjhS_ _Z9FileClosej _Z10FileExistsPKc _Z14FileExistsNoDBPKc
+     _Z8FileReadjPvjPj _Z9FileWritejPKvjPj _Z8FileSeekjjh _Z10FileGetPosj _Z11FileGetSizej)
+   target_link_options(p710_native_world_item_save_tests PRIVATE "LINKER:--wrap=${symbol}")
+ endforeach()
++add_test(NAME save.map_items_matrix COMMAND p710_native_world_item_save_tests --items)
+ add_test(NAME save.world_item_matrix COMMAND p710_native_world_item_save_tests)
+ if(P710_RUST_SAVE)
+   add_dependencies(p710_native_world_item_save_tests p710_rust_save_header)
+diff --git a/tests/native-core/native_world_item_save_tests.cpp b/tests/native-core/native_world_item_save_tests.cpp
+--- a/tests/native-core/native_world_item_save_tests.cpp
++++ b/tests/native-core/native_world_item_save_tests.cpp
+@@ -97,13 +97,152 @@
+ BOOLEAN karte_seek(HWFILE,UINT32,UINT8);
+ void karte_handle(HWFILE);
+ }
++#include "Campaign Types.h"
++#include "Tactical Save.h"
++extern WorldItems gAllWorldItems;
++void SaveWorldItemsToTempFiles();
++void LoadWorldItemsFromTempFiles(INT16, INT16, INT8);
++BOOLEAN SaveWorldItemsToTempItemFile(INT16, INT16, INT8, UINT32, std::vector<WORLDITEM>&);
++
++namespace sector_test {
++bool active, record;
++std::string trace;
++unsigned fail, throwing, bytes, number, loaded, output;
++bool missing, grow;
++bool step(char op) {
++    trace += op;
++    if (throwing == trace.size()) throw Interrupted{};
++    return fail != trace.size();
++}
++HWFILE open(STR name, UINT32 opts, BOOLEAN del, STR profile) {
++    check(name && *name && !del && !profile, "sector open");
++    const bool write = opts == (FILE_ACCESS_WRITE | FILE_OPEN_ALWAYS);
++    check(write || opts == (FILE_ACCESS_READ | FILE_OPEN_EXISTING), "sector mode");
++    if (grow) {
++        grow = false;
++        gAllWorldItems.sectors.push_back({10, 1, 0});
++    }
++    return step(write ? 'W' : 'R') ? handle : 0;
++}
++BOOLEAN header(HWFILE h, const void* src, void* dst, UINT32 n, UINT32* done) {
++    check(h == handle && n == 4 && done && !*done, "sector header");
++    if (src) check(*static_cast<const UINT32*>(src) == number, "sector count");
++    if (dst) *static_cast<UINT32*>(dst) = number;
++    *done = bytes;
++    return step(src ? 'w' : 'r');
++}
++extern "C" BOOLEAN __real__ZN9WORLDITEM4SaveEjb(WORLDITEM*, HWFILE, bool);
++extern "C" BOOLEAN __real__ZN9WORLDITEM4LoadEj(WORLDITEM*, HWFILE);
++extern "C" BOOLEAN __wrap__ZN9WORLDITEM4SaveEjb(WORLDITEM* item, HWFILE h, bool map) {
++    if (!active) return __real__ZN9WORLDITEM4SaveEjb(item, h, map);
++    check(h == handle && !map && !item->fExists, "sector save");
++    return step('s');
++}
++extern "C" BOOLEAN __wrap__ZN9WORLDITEM4LoadEj(WORLDITEM* item, HWFILE h) {
++    if (!active) return __real__ZN9WORLDITEM4LoadEj(item, h);
++    check(h == handle, "sector load");
++    item->sGridNo = 501 + loaded++;
++    return step('l');
++}
++void run(char kind, unsigned count, bool absent, unsigned length, unsigned rejectAt,
++         unsigned throwAt, std::string expected, unsigned result) {
++    label = "sector items";
++    trace.clear();
++    fail = rejectAt; throwing = throwAt; bytes = length; number = count;
++    missing = absent; loaded = 0; output = 123;
++    SectorInfo[8].uiFlags = SectorInfo[9].uiFlags = 0;
++    ClearAllWorldItems();
++    std::vector<WORLDITEM> data(3);
++    active = true;
++    unsigned rc = 1;
++    try {
++        switch (kind) {
++        case 'S': rc = SaveWorldItemsToTempItemFile(9,1,0,count,data); break;
++        case 'L': rc = LoadWorldItemsFromTempItemFile(9,1,0,data); break;
++        case 'C': case 'N':
++            rc = GetNumberOfWorldItemsFromTempItemFile(9,1,0,&output,kind == 'C'); break;
++        case 'A': LoadWorldItemsFromTempFiles(9,1,0); break;
++        case 'F':
++            gAllWorldItems.sectors.push_back({9,1,0});
++            gAllWorldItems.NumItems.assign(2,count);
++            gAllWorldItems.Items.assign(2,data);
++            grow = true;
++            SaveWorldItemsToTempFiles();
++            break;
++        }
++    } catch (Interrupted&) { rc = 2; }
++    active = false;
++    const bool flag = SectorInfo[8].uiFlags & SF_ITEM_TEMP_FILE_EXISTS;
++    const bool second = SectorInfo[9].uiFlags & SF_ITEM_TEMP_FILE_EXISTS;
++    if (record) std::printf("%c %u %u %u %u %u %s %u %u %u %u %u\n",kind,count,absent,length,
++                rejectAt,throwAt,trace.c_str(),rc,output,loaded,flag,second);
++    check(trace == expected && rc == result, "sector sequence/result");
++    if (kind == 'C' || kind == 'N') {
++        const bool published = rc == 1 || (throwAt && trace.size() >= 2 && trace.substr(trace.size()-2) == "rX");
++        check(output == (published ? count : 123) && !flag, "publish before close");
++    }
++    if (kind == 'S') check(flag == (rc == 1), "flag only after close");
++    if (kind == 'F' && !throwAt) check(second && flag == !rejectAt, "live sector count");
++    if (kind == 'A') {
++        const bool adopted = count && !throwAt;
++        check(flag == adopted && gAllWorldItems.sectors.size() == unsigned(adopted), "adoption");
++        if (adopted) {
++            const auto& items = gAllWorldItems.Items[0];
++            check(gAllWorldItems.NumItems[0] == count && items.size() == count, "size");
++            for (unsigned i=0; i<count; ++i)
++                check(items[i].sGridNo == (i < loaded ? INT32(501+i) : data[i].sGridNo), "partial load");
++        }
++    }
++}
++void matrix() {
++    auto sequence = [](char kind, unsigned n, bool absent, std::string expected) {
++        for (unsigned i=1; i<=expected.size(); ++i) {
++            run(kind,n,absent,4,0,i,expected.substr(0,i),2);
++            run(kind,n,absent,4,0,0,expected,1);
++        }
++    };
++    sequence('S',3,false,"WwsssX");
++    sequence('L',3,false,"ERrlllX");
++    sequence('C',10,true,"DWwssssssssssXRrX");
++    sequence('N',UINT32_MAX,false,"DRrX");
++    sequence('A',3,false,"DRrXERrlllX");
++    sequence('F',3,false,"WwsssXWwsssX");
++    for (unsigned n : {0u,1u,2u,3u,5u,UINT32_MAX}) {
++        run('S',3,false,n,0,0,"WwX",0);
++        run('L',3,false,n,0,0,"ERrX",0);
++        run('N',3,false,n,0,0,"DRrX",0);
++        run('C',10,true,n,0,0,"DWwX",0);
++    }
++    run('S',0,false,4,2,0,"WwX",1);
++    run('L',0,false,4,3,0,"ERrX",1);
++    run('L',3,true,4,0,0,"E",1);
++    run('N',0,true,4,0,0,"D",1);
++    run('C',10,true,4,2,0,"DW",0);
++    run('C',10,true,4,15,0,"DWwssssssssssXR",0);
++    run('C',10,true,4,16,0,"DWwssssssssssXRrX",1);
++    for (unsigned i=0; i<10; ++i)
++        run('C',10,true,4,4+i,0,"DWw"+std::string(i+1,'s')+"X",0);
++    run('S',3,false,4,1,0,"W",0);
++    run('L',3,false,4,2,0,"ER",0);
++    run('A',0,false,4,0,0,"DRrX",1);
++    run('A',3,false,4,6,0,"DRrXER",1);
++    run('A',3,false,4,9,0,"DRrXERrllX",1);
++    run('F',3,false,4,4,0,"WwssXWwsssX",1);
++    run('F',3,false,4,0,0,"WwsssXWwsssX",1);
++    ClearAllWorldItems();
++    std::puts("PASS: sector item files and partial adoption");
++}
++}
++
+ extern "C" BOOLEAN __wrap__Z9FileWritejPKvjPj(
+     HWFILE h, const void* p, UINT32 n, UINT32* count) {
++    if (sector_test::active) return sector_test::header(h,p,nullptr,n,count);
+     if (karte_aktiv) return karte_io(h,'W',p,nullptr,n,count);
+     return transfer(h, 'W', p, nullptr, n, count);
+ }
+ extern "C" BOOLEAN __wrap__Z8FileReadjPvjPj(
+     HWFILE h, void* p, UINT32 n, UINT32* count) {
++    if (sector_test::active) return sector_test::header(h,nullptr,p,n,count);
+     if (karte_aktiv) return karte_io(h,'R',nullptr,p,n,count);
+     return transfer(h, 'R', nullptr, p, n, count);
+ }
+@@ -386,6 +525,7 @@
+ BOOLEAN __real__Z14FileExistsNoDBPKc(const char*);
+ 
+ HWFILE __wrap__Z8FileOpenPcjhS_(STR name, UINT32 opts, BOOLEAN del, STR profile) {
++    if (sector_test::active) return sector_test::open(name,opts,del,profile);
+     if (!karte_aktiv) return __real__Z8FileOpenPcjhS_(name, opts, del, profile);
+     check(name && *name && !del && !profile && karte_modus == KDatei::zu,
+           "Speicherdatei: Open-Parameter");
+@@ -406,6 +546,7 @@
+ }
+ 
+ void __wrap__Z9FileClosej(HWFILE h) {
++    if (sector_test::active) { check(h == handle, "close"); sector_test::step('X'); return; }
+     if (!karte_aktiv) {
+         __real__Z9FileClosej(h);
+         return;
+@@ -416,11 +557,13 @@
+ }
+ 
+ BOOLEAN __wrap__Z10FileExistsPKc(const char* name) {
++    if (sector_test::active) return sector_test::step('E') && !sector_test::missing;
+     if (!karte_aktiv) return __real__Z10FileExistsPKc(name);
+     return karte_exists(name) ? TRUE : FALSE;
+ }
+ 
+ BOOLEAN __wrap__Z14FileExistsNoDBPKc(const char* name) {
++    if (sector_test::active) return sector_test::step('D') && !sector_test::missing;
+     if (!karte_aktiv) return __real__Z14FileExistsNoDBPKc(name);
+     return karte_exists(name) ? TRUE : FALSE;
+ }
+@@ -553,6 +696,11 @@
+ }
+ }
+ int main(int argc, char** argv) {
++    if (argc == 2 && (!std::strcmp(argv[1], "--items") || !std::strcmp(argv[1], "--items-record"))) {
++        sector_test::record = !std::strcmp(argv[1], "--items-record");
++        sector_test::matrix();
++        return 0;
++    }
+     check(SIZEOF_WORLDITEM_POD == 18 && SIZEOF_OBJECTTYPE_POD == 5 &&
+           sizeof(ObjectData) == 48 && sizeof(int) == 4 && NONE == 0,
+           "JA2-Layout");

@@ -1,0 +1,554 @@
+diff --git a/Tactical/World Items.cpp b/Tactical/World Items.cpp
+--- a/Tactical/World Items.cpp
++++ b/Tactical/World Items.cpp
+@@ -746,8 +746,128 @@
+ }
+ 
+ 
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++namespace {
++enum WorldMapAction : UINT8 {
++    WMBombCount = 0,
++    WMBombExists = 1,
++    WMSelectBomb = 2,
++    WMFrequency = 3,
++    WMSwitch = 4,
++    WMTriggerGrid = 5,
++    WMStructure = 6,
++    WMOrientation = 7,
++    WMSouth = 8,
++    WMEast = 9,
++    WMPublishGrid = 10,
++    WMTolerance = 11,
++    WMAlarm = 12,
++    WMSetAlarm = 13,
++    WMTriggers = 14,
++    WMBombs = 15,
++    WMCount = 16,
++    WMExists = 17,
++    WMVanillaMajor = 18,
++    WMVanillaMinor = 19,
++    WMItem = 20,
++    WMLimit = 21,
++    WMHeader = 22,
++    WMConvert = 23,
++    WMLegacy = 24,
++    WMCurrent = 25,
++    WMOwnership = 26,
++    WMOwner = 27,
++    WMTerrorist = 28,
++    WMQueenId = 29,
++    WMSameX = 30,
++    WMSameY = 31,
++    WMSameZ = 32,
++    WMGrid = 33,
++    WMLevel = 34,
++    WMRemove = 35,
++    WMRifle = 36,
++    WMHelmet = 37,
++    WMVest = 38,
++    WMLeggings = 39,
++    WMSlot = 40,
++    WMEquipRifle = 41,
++    WMEquipHelmet = 42,
++    WMEquipVest = 43,
++    WMEquipLeggings = 44,
++    WMLength = 45,
++    WMPresent = 46,
++    WMAdd = 47,
++};
++static_assert(PANIC_FREQUENCY == 127 && PANIC_FREQUENCY_2 == 126 && PANIC_FREQUENCY_3 == 125);
++static_assert(NUM_PANIC_TRIGGERS == 3 && NO_SLOT == -1);
++static_assert(INSIDE_TOP_LEFT == 1 && INSIDE_TOP_RIGHT == 2 &&
++              OUTSIDE_TOP_LEFT == 3 && OUTSIDE_TOP_RIGHT == 4);
++
++struct WorldOwnerHost {
++    INT32 grid = 0;
++    UINT8 level = 0;
++    UINT32 operator()(UINT8 op, UINT32 i, bool) {
++        switch (op) {
++            case WMCount: return guiNumWorldItems;
++            case WMExists: return gWorldItems[i].fExists;
++            case WMItem: return gWorldItems[i].object.usItem;
++            case WMOwnership: return OWNERSHIP;
++            case WMOwner: return gWorldItems[i].object[0]->data.owner.ubOwnerProfile;
++            case WMTerrorist: return IsProfileATerrorist(static_cast<UINT8>(i));
++            case WMQueenId: return QUEEN;
++            case WMSameX: return gMercProfiles[i].sSectorX == gWorldSectorX;
++            case WMSameY: return gMercProfiles[i].sSectorY == gWorldSectorY;
++            case WMSameZ: return gMercProfiles[i].bSectorZ == gbWorldSectorZ;
++            case WMGrid: grid = gWorldItems[i].sGridNo; return static_cast<UINT32>(grid);
++            case WMLevel: level = gWorldItems[i].ubLevel; return level;
++            case WMRemove: RemoveItemFromPool(grid, i, level); break;
++            case WMRifle: return AUTO_ROCKET_RIFLE;
++            case WMHelmet: return SPECTRA_HELMET_18;
++            case WMVest: return SPECTRA_VEST_18;
++            case WMLeggings: return SPECTRA_LEGGINGS_18;
++            case WMSlot: return static_cast<UINT32>(static_cast<INT8>(FindObjectInSoldierProfile(QUEEN, ROCKET_RIFLE)));
++            case WMEquipRifle: gMercProfiles[QUEEN].inv[i] = AUTO_ROCKET_RIFLE; break;
++            case WMEquipHelmet: gMercProfiles[QUEEN].inv[HELMETPOS] = SPECTRA_HELMET_18; break;
++            case WMEquipVest: gMercProfiles[QUEEN].inv[VESTPOS] = SPECTRA_VEST_18; break;
++            case WMEquipLeggings: gMercProfiles[QUEEN].inv[LEGPOS] = SPECTRA_LEGGINGS_18; break;
++        }
++        return 0;
++    }
++};
++}
++#endif
++
+ void FindPanicBombsAndTriggers( void )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    OBJECTTYPE* object = nullptr;
++    STRUCTURE* structure = nullptr;
++    INT32 grid = NOWHERE;
++    auto host = [&](UINT8 op, UINT32 i, bool) -> UINT32 {
++        switch (op) {
++            case WMBombCount: return guiNumWorldBombs;
++            case WMBombExists: return gWorldBombs[i].fExists;
++            case WMSelectBomb:
++                object = &gWorldItems[gWorldBombs[i].iItemIndex].object;
++                break;
++            case WMFrequency: return (*object)[0]->data.misc.bFrequency;
++            case WMSwitch: return object->usItem == SWITCH;
++            case WMTriggerGrid: grid = gWorldItems[gWorldBombs[i].iItemIndex].sGridNo; break;
++            case WMStructure: structure = FindStructure(grid, STRUCTURE_SWITCH); return structure != nullptr;
++            case WMOrientation: return structure->ubWallOrientation;
++            case WMSouth: grid += DirectionInc(SOUTH); break;
++            case WMEast: grid += DirectionInc(EAST); break;
++            case WMPublishGrid: gTacticalStatus.sPanicTriggerGridNo[i] = grid; break;
++            case WMTolerance: gTacticalStatus.ubPanicTolerance[i] = (*object)[0]->data.misc.ubTolerance; break;
++            case WMAlarm: return object->fFlags & OBJECT_ALARM_TRIGGER;
++            case WMSetAlarm: gTacticalStatus.bPanicTriggerIsAlarm[i] = TRUE; break;
++            case WMTriggers: gTacticalStatus.fPanicFlags |= PANIC_TRIGGERS_HERE; break;
++            case WMBombs: gTacticalStatus.fPanicFlags |= PANIC_BOMBS_HERE; break;
++        }
++        return 0;
++    };
++    RunHostedWrite(host, ja2_save_world_map_panic);
++#else
+ 	// This function searches the bomb table to find panic-trigger-tuned bombs and triggers
+ 
+ 	UINT32			uiBombIndex;
+@@ -822,6 +942,7 @@
+ 			}
+ 		}
+ 	}
++#endif
+ }
+ 
+ #if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
+@@ -1151,6 +1272,26 @@
+ //dnl ch33 150909 //dnl ch74 191013
+ void SaveWorldItemsToMap(HWFILE fp, float dMajorMapVersion, UINT8 ubMinorMapVersion)
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    OLD_WORLDITEM_101 oldWorldItem;
++    UINT32 written;
++    auto host = [&](UINT8 op, UINT32 i, bool) -> UINT32 {
++        switch (op) {
++            case WMCount: return guiNumWorldItems;
++            case WMExists: return gWorldItems[i].fExists;
++            case WMVanillaMajor: return dMajorMapVersion == VANILLA_MAJOR_MAP_VERSION;
++            case WMVanillaMinor: return ubMinorMapVersion == VANILLA_MINOR_MAP_VERSION;
++            case WMItem: return gWorldItems[i].object.usItem;
++            case WMLimit: return OLD_MAXITEMS;
++            case WMHeader: FileWrite(fp, &i, sizeof(i), &written); break;
++            case WMConvert: oldWorldItem = gWorldItems[i]; break;
++            case WMLegacy: FileWrite(fp, &oldWorldItem, sizeof(oldWorldItem), &written); break;
++            case WMCurrent: gWorldItems[i].Save(fp, TRUE); break;
++        }
++        return 0;
++    };
++    RunHostedWrite(host, ja2_save_world_map_save);
++#else
+ 	UINT32 i, uiBytesWritten, uiActualNumWorldItems=0;
+ 	OLD_WORLDITEM_101 oldWorldItem;
+ 
+@@ -1179,6 +1320,7 @@
+ 				gWorldItems[i].Save(fp, TRUE);
+ 		}
+ 	}
++#endif
+ }
+ 
+ // WANNE - BMP: DONE!
+@@ -1322,6 +1464,10 @@
+ 
+ void DeleteWorldItemsBelongingToTerroristsWhoAreNotThere( void )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    WorldOwnerHost host;
++    RunHostedWrite(host, ja2_save_world_map_terrorists);
++#else
+ 	UINT32	uiLoop;
+ 	UINT32	uiLoop2;
+ 	INT32 sGridNo;
+@@ -1360,10 +1506,15 @@
+ 		}
+ 	}
+ 	// else the terrorists haven't been placed yet!
++#endif
+ }
+ 
+ void DeleteWorldItemsBelongingToQueenIfThere( void )
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    WorldOwnerHost host;
++    RunHostedWrite(host, ja2_save_world_map_queen);
++#else
+ 	UINT32	uiLoop;
+ 	UINT32	uiLoop2;
+ 	INT32 sGridNo;
+@@ -1421,12 +1572,29 @@
+ 			}
+ 		}
+ 	}
++#endif
+ }
+ 
+ 
+ // Refresh item pools
+ void RefreshWorldItemsIntoItemPools( std::vector<WORLDITEM>& pItemList, INT32 iNumberOfItems )//dnl ch75 271013
+ {
++#if defined(P710_RUST_SAVE) && !defined(JA2UB) && !defined(INVFIX_Moa) && !defined(JA2EDITOR)
++    auto host = [&](UINT8 op, UINT32 i, bool) -> UINT32 {
++        switch (op) {
++            case WMLength: return static_cast<UINT32>(iNumberOfItems);
++            case WMPresent: return pItemList[i].fExists;
++            case WMAdd: {
++                WORLDITEM& item = pItemList[i];
++                AddItemToPool(item.sGridNo, &item.object, item.bVisible, item.ubLevel,
++                              item.usFlags, item.bRenderZHeightAboveLevel, item.soldierID);
++                break;
++            }
++        }
++        return 0;
++    };
++    RunHostedWrite(host, ja2_save_world_map_refresh);
++#else
+ 	INT32			i;
+ 
+ 	for ( i = 0; i < iNumberOfItems; i++ )
+@@ -1439,6 +1607,7 @@
+ 		}
+ 	}
+ 
++#endif
+ }
+ 
+ 
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1591,6 +1591,23 @@
+   target_link_options(p710_native_map_revealed_tests PRIVATE "LINKER:--wrap=${symbol}")
+ endforeach()
+ add_test(NAME save.map_revealed_matrix COMMAND p710_native_map_revealed_tests)
++add_executable(p710_native_world_map_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_world_map_tests.cpp")
++target_link_libraries(p710_native_world_map_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++foreach(symbol IN ITEMS
++    _Z13FindStructureij
++    _Z12DirectionInch
++    _Z9FileWritejPKvjPj
++    _ZN9WORLDITEM4SaveEjb
++    _Z19IsProfileATerroristh
++    _Z26FindObjectInSoldierProfileht
++    _Z18RemoveItemFromPooliih
++    _Z13AddItemToPooliP10OBJECTTYPEahtas)
++  target_link_options(p710_native_world_map_tests PRIVATE "LINKER:--wrap=${symbol}")
++endforeach()
++add_test(NAME save.world_map_matrix COMMAND p710_native_world_map_tests)
++
+ add_executable(p710_native_npc_temp_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_npc_temp_tests.cpp")
+ target_link_libraries(p710_native_npc_temp_tests PRIVATE
+diff --git a/tests/native-core/native_world_map_tests.cpp b/tests/native-core/native_world_map_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_world_map_tests.cpp
+@@ -0,0 +1,282 @@
++#include "Items.h"
++#include "Handle Items.h"
++#include "Overhead.h"
++#include "tiledef.h"
++#include "worlddef.h"
++#include "World Items.h"
++#include "Isometric Utils.h"
++#include "strategicmap.h"
++#include "Campaign Types.h"
++#include "Soldier Profile.h"
++#include "FileMan.h"
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <cmath>
++#include <string>
++
++void SaveWorldItemsToMap(HWFILE, float, UINT8);
++void DeleteWorldItemsBelongingToTerroristsWhoAreNotThere();
++void DeleteWorldItemsBelongingToQueenIfThere();
++
++namespace {
++std::string trace;
++unsigned cases, caught;
++char stop;
++bool mutate;
++int wall, slot;
++STRUCTURE structure{};
++WORLDBOMB bombs[5]{};
++UINT32 header;
++#define CHECK(x) do { if (!(x)) { fprintf(stderr,"world map %u line %d %s\n",cases,__LINE__,trace.c_str()); abort(); } } while (0)
++void step(char c) {
++    trace += c;
++    if (stop == c) throw 487;
++}
++template<class F> void failure(char at, F run, const char* expected) {
++    trace.clear();
++    stop = at;
++    try { run(); CHECK(false); }
++    catch (int error) { CHECK(error == 487 && trace == expected); ++caught; }
++    stop = 0;
++    trace.clear();
++}
++void reset() {
++    trace.clear();
++    mutate = false;
++    gWorldItems.clear();
++    gWorldItems.resize(9);
++    guiNumWorldItems = 9;
++    for (auto& item : gWorldItems) {
++        item.fExists = TRUE;
++        item.sGridNo = 400;
++        item.ubLevel = 1;
++        item.object.usItem = 1;
++        item.object.ubNumberOfObjects = 1;
++    }
++}
++void trigger(int i, int freq, bool alarm) {
++    auto& o = gWorldItems[i].object;
++    o.usItem = SWITCH;
++    o.fFlags = alarm ? OBJECT_ALARM_TRIGGER : 0;
++    o[0]->data.misc.bFrequency = freq;
++    o[0]->data.misc.ubTolerance = 201+i;
++    bombs[i].fExists = TRUE;
++    bombs[i].iItemIndex = i;
++}
++void panicCases() {
++    reset();
++    gWorldBombs = bombs;
++    guiNumWorldBombs = 2;
++    auto& t = gTacticalStatus;
++    for (int freq = -128; freq <= 127; ++freq) {
++        for (wall = -1; wall <= 6; ++wall) {
++            trace.clear();
++            trigger(1,freq,wall == 3);
++            t.fPanicFlags = 64;
++            for (int j=0; j<3; ++j) {
++                t.sPanicTriggerGridNo[j] = -1;
++                t.ubPanicTolerance[j] = 0;
++                t.bPanicTriggerIsAlarm[j] = wall == 2;
++            }
++            FindPanicBombsAndTriggers();
++            bool hit = freq >= 125;
++            int inc = wall==1 || wall==3 ? 160 : wall==2 || wall==4 ? 1 : 0;
++            CHECK(trace == (!hit ? "" : inc==160 ? "FS" : inc ? "FE" : "F"));
++            CHECK(t.fPanicFlags == (64 | (hit ? PANIC_TRIGGERS_HERE : 0)));
++            for (int j=0; j<3; ++j) {
++                bool selected = j==127-freq;
++                CHECK(t.sPanicTriggerGridNo[j] == (selected ? 400+inc : -1));
++                CHECK(t.ubPanicTolerance[j] == (selected ? 202 : 0));
++                CHECK(t.bPanicTriggerIsAlarm[j] == (wall==2 || (selected && wall==3)));
++            }
++            ++cases;
++        }
++    }
++    wall = 1;
++    guiNumWorldBombs = 5;
++    trigger(0,127,true); trigger(1,127,false); trigger(2,126,false);
++    trigger(3,125,false); trigger(4,126,false);
++    gWorldItems[2].object.usItem = 1;
++    t.fPanicFlags = 0;
++    failure('F',FindPanicBombsAndTriggers,"F");
++    failure('S',FindPanicBombsAndTriggers,"FS");
++    CHECK(!t.fPanicFlags);
++    FindPanicBombsAndTriggers();
++    CHECK(trace=="FSFSFS" && t.ubPanicTolerance[0]==202 && t.bPanicTriggerIsAlarm[0]);
++    CHECK(t.ubPanicTolerance[2]==204 && t.fPanicFlags==(PANIC_BOMBS_HERE|PANIC_TRIGGERS_HERE));
++    gWorldBombs = nullptr;
++    guiNumWorldBombs = 0;
++}
++void saves() {
++    reset();
++    guiNumWorldItems = 4;
++    gWorldItems[0].object.usItem = OLD_MAXITEMS-1;
++    gWorldItems[1].object.usItem = OLD_MAXITEMS;
++    gWorldItems[2].fExists = FALSE;
++    for (float major : {std::nextafter(5.f,0.f),5.f,std::nextafter(5.f,6.f),8.f}) {
++        for (int minor=0; minor<256; ++minor) {
++            trace.clear();
++            SaveWorldItemsToMap(77,major,minor);
++            bool old = major==5 && minor==25;
++            CHECK(header==(old ? 2u : 3u) && trace==(old ? "HLL" : "H013"));
++            ++cases;
++        }
++    }
++    auto legacy=[] { SaveWorldItemsToMap(77,5,25); };
++    auto current=[] { SaveWorldItemsToMap(77,8,31); };
++    failure('H',legacy,"H");
++    failure('L',legacy,"HL");
++    failure('1',current,"H01");
++    mutate=true;
++    current();
++    CHECK(header==3 && trace=="H0234");
++    trace.clear();
++    legacy();
++    CHECK(header==4 && trace=="HLLLL");
++    guiNumWorldItems=0; mutate=false; trace.clear();
++    current();
++    CHECK(!header && trace=="H");
++}
++void owners() {
++    auto terrorists=DeleteWorldItemsBelongingToTerroristsWhoAreNotThere;
++    auto queen=DeleteWorldItemsBelongingToQueenIfThere;
++    gWorldSectorX=3; gWorldSectorY=16; gbWorldSectorZ=1;
++    auto& q=gMercProfiles[QUEEN];
++    auto& p=gMercProfiles[23];
++    for (int mask=0; mask<8; ++mask) {
++        reset();
++        p.sSectorX=q.sSectorX=3+(mask&1);
++        p.sSectorY=q.sSectorY=16+(mask&2);
++        p.bSectorZ=q.bSectorZ=1+(mask&4);
++        auto& o=gWorldItems[1].object;
++        o.usItem=OWNERSHIP;
++        o[0]->data.owner.ubOwnerProfile=279;
++        gWorldItems[3].ubLevel=0;
++        gWorldItems[4].sGridNo=401;
++        gWorldItems[5].fExists=FALSE;
++        // The classifier changes the owner before the full-width profile lookup.
++        terrorists();
++        CHECK(trace==((mask&3) ? "T012678" : "T"));
++        trace.clear();
++        for (auto& v:gWorldItems) v.fExists=TRUE;
++        o[0]->data.owner.ubOwnerProfile=QUEEN+256;
++        queen(); CHECK(trace.empty());
++        o[0]->data.owner.ubOwnerProfile=QUEEN;
++        queen(); CHECK(trace==(mask ? "" : "0125678"));
++        ++cases;
++    }
++    reset();
++    q.sSectorX=3; q.sSectorY=16; q.bSectorZ=1;
++    q.inv.assign(20,0);
++    auto& owner=gWorldItems[0].object;
++    owner.usItem=OWNERSHIP;
++    owner[0]->data.owner.ubOwnerProfile=QUEEN;
++    gWorldItems[1].object.usItem=AUTO_ROCKET_RIFLE;
++    gWorldItems[2].object.usItem=SPECTRA_HELMET_18;
++    gWorldItems[3].object.usItem=SPECTRA_VEST_18;
++    gWorldItems[4].object.usItem=SPECTRA_LEGGINGS_18;
++    slot=NO_SLOT;
++    failure('0',queen,"0");
++    failure('R',queen,"0R");
++    gWorldItems[0].fExists=TRUE;
++    queen();
++    CHECK(trace=="0R12345678" && !q.inv[9]);
++    CHECK(q.inv[HELMETPOS]==SPECTRA_HELMET_18 && q.inv[VESTPOS]==SPECTRA_VEST_18 && q.inv[LEGPOS]==SPECTRA_LEGGINGS_18);
++    for (auto& v:gWorldItems) v.fExists=TRUE;
++    slot=9; mutate=true; trace.clear();
++    queen();
++    CHECK(trace=="0R134" && q.inv[9]==AUTO_ROCKET_RIFLE);
++    gWorldItems[0].fExists=TRUE;
++    owner[0]->data.owner.ubOwnerProfile=279;
++    failure('T',terrorists,"T");
++    terrorists();
++    CHECK(trace=="T02");
++}
++void pools() {
++    reset();
++    for (int i=0;i<9;++i) {
++        auto& v=gWorldItems[i];
++        v.bVisible=-2; v.usFlags=0x8123; v.bRenderZHeightAboveLevel=-7; v.soldierID=321;
++        v.sGridNo=400+i;
++    }
++    auto run=[] { RefreshWorldItemsIntoItemPools(gWorldItems,6); };
++    RefreshWorldItemsIntoItemPools(gWorldItems,-1);
++    RefreshWorldItemsIntoItemPools(gWorldItems,0);
++    CHECK(trace.empty());
++    failure('1',run,"01");
++    mutate=true;
++    run();
++    CHECK(trace=="01345" && gWorldItems[5].object.usItem==42);
++}
++}
++extern "C" {
++STRUCTURE* __wrap__Z13FindStructureij(INT32 grid,UINT32 kind) {
++    CHECK(grid==400 && kind==STRUCTURE_SWITCH);
++    step('F');
++    if(wall<0) return nullptr;
++    structure.ubWallOrientation=wall;
++    return &structure;
++}
++INT16 __wrap__Z12DirectionInch(UINT8 d) {
++    CHECK(d==SOUTH || d==EAST);
++    step(d==SOUTH?'S':'E');
++    return d==SOUTH?160:1;
++}
++BOOLEAN __wrap__Z9FileWritejPKvjPj(HWFILE f,const void* bytes,UINT32 n,UINT32* out) {
++    CHECK(f==77);
++    if(n==4) {
++        memcpy(&header,bytes,4);
++        step('H');
++        if(mutate) {
++            guiNumWorldItems=5;
++            gWorldItems[1].fExists=FALSE;
++            gWorldItems[2].fExists=TRUE;
++        }
++    } else {
++        CHECK(n==sizeof(OLD_WORLDITEM_101));
++        auto& old=*static_cast<const OLD_WORLDITEM_101*>(bytes);
++        CHECK(old.fExists && old.sGridNo==400 && old.ubLevel==1 && old.oldObject.usItem<OLD_MAXITEMS);
++        step('L');
++    }
++    *out=n-1;
++    return FALSE;
++}
++BOOLEAN __wrap__ZN9WORLDITEM4SaveEjb(WORLDITEM* item,HWFILE f,bool map) {
++    CHECK(f==77 && map);
++    step('0'+(item-gWorldItems.data()));
++    return FALSE;
++}
++BOOLEAN __wrap__Z19IsProfileATerroristh(UINT8 id) {
++    CHECK(id==23);
++    step('T');
++    for(auto& v:gWorldItems) if(v.object.usItem==OWNERSHIP) v.object[0]->data.owner.ubOwnerProfile=23;
++    return TRUE;
++}
++INT8 __wrap__Z26FindObjectInSoldierProfileht(UINT8 id,UINT16 item) {
++    CHECK(id==QUEEN && item==ROCKET_RIFLE);
++    step('R');
++    return slot;
++}
++BOOLEAN __wrap__Z18RemoveItemFromPooliih(INT32 grid,INT32 i,UINT8 level) {
++    CHECK(grid==400 && level==1);
++    step('0'+i);
++    gWorldItems[i].fExists=FALSE;
++    if(mutate && i==0) {
++        guiNumWorldItems=5;
++        gWorldItems[2].fExists=!gWorldItems[2].fExists;
++    }
++    return FALSE;
++}
++OBJECTTYPE* __wrap__Z13AddItemToPooliP10OBJECTTYPEahtas(INT32 grid,OBJECTTYPE* o,INT8 visible,UINT8 level,UINT16 flags,INT8 height,INT16 soldier) {
++    CHECK(o==&gWorldItems[grid-400].object && visible==-2 && level==1 && flags==0x8123 && height==-7 && soldier==321);
++    step('0'+grid-400);
++    if(mutate) { gWorldItems[2].fExists=FALSE; o->usItem=42; }
++    return nullptr;
++}
++}
++int main() {
++    panicCases(); saves(); owners(); pools();
++    CHECK(cases==3080 && caught==9);
++    printf("PASS: world map sequences: %u, throws: %u\n",cases,caught);
++}

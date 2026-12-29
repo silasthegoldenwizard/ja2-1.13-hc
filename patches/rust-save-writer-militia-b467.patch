@@ -1,0 +1,232 @@
+diff --git a/Ja2/SaveEntry.inc b/Ja2/SaveEntry.inc
+--- a/Ja2/SaveEntry.inc
++++ b/Ja2/SaveEntry.inc
+@@ -6,6 +6,7 @@
+     Ja2WriterCampaignPlan writerCampaignPlan{};
+     Ja2WriterPostalPlan writerPostalPlan{};
+     Ja2WriterCombatPlan writerCombatPlan{};
++    Ja2WriterMilitiaPlan writerMilitiaPlan{};
+     {
+         static_assert(INT_MIN == INT32_MIN && INT_MAX == INT32_MAX && UINT8_MAX == 255);
+         static_assert(NUM_SAVE_GAMES == 255 && EARLIST_SPECIAL_SAVE == 247 && SAVE__END_TURN_NUM == 248);
+@@ -73,6 +74,12 @@
+                 for (unsigned attempt = 0; attempt < 2 && !ready; ++attempt) {
+                     writerCombatPlan = ja2_save_writer_combat_plan();
+                     ready = ja2_save_writer_combat_plan_confirm(writerCombatPlan) == 1;
++                }
++                if (!ready) return FALSE;
++                ready = false;
++                for (unsigned attempt = 0; attempt < 2 && !ready; ++attempt) {
++                    writerMilitiaPlan = ja2_save_writer_militia_plan();
++                    ready = ja2_save_writer_militia_plan_confirm(writerMilitiaPlan) == 1;
+                 }
+                 if (!ready) return FALSE;
+                 alreadySaving = true;
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -6324,6 +6324,9 @@
+ 
+ 
+ 
++#ifdef P710_RUST_SAVE
++#include "SaveWriterMilitia.inc"
++#else
+ 	if( !SaveKeyTableToSaveGameFile( hFile ) )
+ 	{
+ 		ScreenMsg( FONT_MCOLOR_WHITE, MSG_ERROR, L"ERROR writing key table");
+@@ -6439,6 +6442,7 @@
+ #endif
+ #if LOADSAVEGAME_LOGTIME
+ 	TimingLog("SaveMilitiaMovementInformationToSaveGameFile", 2);
++#endif
+ #endif
+ 
+ #ifdef P710_RUST_SAVE
+diff --git a/Ja2/SaveWriterMilitia.inc b/Ja2/SaveWriterMilitia.inc
+new file mode 100644
+--- /dev/null
++++ b/Ja2/SaveWriterMilitia.inc
+@@ -0,0 +1,64 @@
++    // All edges were confirmed before alreadySaving. Zero enters the bullet section.
++    for (unsigned action = writerMilitiaPlan.next[0]; action != 0; ) {
++        BOOLEAN ok = TRUE;
++        switch (action) {
++        case 1: ok = SaveKeyTableToSaveGameFile(hFile); break;
++        case 2: ok = SaveTempNpcQuoteArrayToSaveGameFile(hFile); break;
++        case 3: ok = SavePreRandomNumbersToSaveGameFile(hFile); break;
++        case 4: ok = SaveSmokeEffectsToSaveGameFile(hFile); break;
++        case 5: ok = SaveArmsDealerInventoryToSaveGameFile(hFile); break;
++        case 6: ok = SaveGeneralInfo(hFile); break;
++        case 7: ok = SaveMineStatusToSaveGameFile(hFile); break;
++        case 8: ok = SaveStrategicTownLoyaltyToSaveGameFile(hFile); break;
++        case 9: ok = SaveVehicleInformationToSaveGameFile(hFile); break;
++        case 10: ok = SaveMilitiaMovementInformationToSaveGameFile(hFile); break;
++#ifdef JA2BETAVERSION
++        case 11: SaveGameFilePosition(FileGetPos(hFile), "KeyTable"); break;
++        case 12: SaveGameFilePosition(FileGetPos(hFile), "NPC Temp Quote File"); break;
++        case 13: SaveGameFilePosition(FileGetPos(hFile), "PreGenerated Random Files"); break;
++        case 14: SaveGameFilePosition(FileGetPos(hFile), "Smoke Effect Structures"); break;
++        case 15: SaveGameFilePosition(FileGetPos(hFile), "Arms Dealers Inventory"); break;
++        case 16: SaveGameFilePosition(FileGetPos(hFile), "Misc. Info"); break;
++        case 17: SaveGameFilePosition(FileGetPos(hFile), "Mine Status"); break;
++        case 18: SaveGameFilePosition(FileGetPos(hFile), "Town Loyalty"); break;
++        case 19: SaveGameFilePosition(FileGetPos(hFile), "Vehicle Information"); break;
++        case 20: SaveGameFilePosition(FileGetPos(hFile), "Militia Movement"); break;
++#endif
++        case 21:
++#if LOADSAVEGAME_LOGTIME
++            TimingLog("SaveMilitiaMovementInformationToSaveGameFile", 2);
++#endif
++            break;
++        case 22:
++            ScreenMsg(FONT_MCOLOR_WHITE, MSG_ERROR, L"ERROR writing key table");
++            goto FAILED_TO_SAVE;
++        case 23:
++            ScreenMsg(FONT_MCOLOR_WHITE, MSG_ERROR, L"ERROR writing NPC quotes");
++            goto FAILED_TO_SAVE;
++        case 24:
++            ScreenMsg(FONT_MCOLOR_WHITE, MSG_ERROR, L"ERROR writing pre random numbers");
++            goto FAILED_TO_SAVE;
++        case 25:
++            ScreenMsg(FONT_MCOLOR_WHITE, MSG_ERROR, L"ERROR writing smoke effects");
++            goto FAILED_TO_SAVE;
++        case 26:
++            ScreenMsg(FONT_MCOLOR_WHITE, MSG_ERROR, L"ERROR writing arms dealer inventory");
++            goto FAILED_TO_SAVE;
++        case 27:
++            ScreenMsg(FONT_MCOLOR_WHITE, MSG_ERROR, L"ERROR general info");
++            goto FAILED_TO_SAVE;
++        case 28:
++            ScreenMsg(FONT_MCOLOR_WHITE, MSG_ERROR, L"ERROR writing mine status");
++            goto FAILED_TO_SAVE;
++        case 29:
++            ScreenMsg(FONT_MCOLOR_WHITE, MSG_ERROR, L"ERROR writing town loyalty");
++            goto FAILED_TO_SAVE;
++        case 30:
++            ScreenMsg(FONT_MCOLOR_WHITE, MSG_ERROR, L"ERROR writing vehicle info");
++            goto FAILED_TO_SAVE;
++        case 31:
++            ScreenMsg(FONT_MCOLOR_WHITE, MSG_ERROR, L"ERROR writing militia movement");
++            goto FAILED_TO_SAVE;
++        }
++        action = writerMilitiaPlan.next[ok ? action : 21 + action];
++    }
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1471,6 +1471,7 @@
+   add_test(NAME save.writer_campaign_effects COMMAND p710_native_save_input_tests --writer-campaign-effects)
+   add_test(NAME save.writer_postal_effects COMMAND p710_native_save_input_tests --writer-postal-effects)
+   add_test(NAME save.writer_combat_effects COMMAND p710_native_save_input_tests --writer-combat-effects)
++  add_test(NAME save.writer_militia_effects COMMAND p710_native_save_input_tests --writer-militia-effects)
+   add_test(NAME save.save_pause_effects COMMAND p710_native_save_input_tests --save-pause-effects)
+   add_test(NAME save.save_return_effects COMMAND p710_native_save_input_tests --save-return-effects)
+   add_test(NAME save.header_sector_effects COMMAND p710_native_save_input_tests --header-sector-effects)
+@@ -1504,6 +1505,7 @@
+     "LINKER:--wrap=ja2_save_writer_campaign_plan" "LINKER:--wrap=ja2_save_writer_campaign_plan_confirm"
+     "LINKER:--wrap=ja2_save_writer_postal_plan" "LINKER:--wrap=ja2_save_writer_postal_plan_confirm"
+     "LINKER:--wrap=ja2_save_writer_combat_plan" "LINKER:--wrap=ja2_save_writer_combat_plan_confirm"
++    "LINKER:--wrap=ja2_save_writer_militia_plan" "LINKER:--wrap=ja2_save_writer_militia_plan_confirm"
+     "LINKER:--wrap=ja2_save_return_plan" "LINKER:--wrap=ja2_save_return_plan_confirm"
+     "LINKER:--wrap=ja2_save_header_sector_plan" "LINKER:--wrap=ja2_save_header_sector_plan_confirm"
+     "LINKER:--wrap=ja2_save_description_plan" "LINKER:--wrap=ja2_save_description_plan_confirm"
+diff --git a/tests/native-core/native_save_input_tests.cpp b/tests/native-core/native_save_input_tests.cpp
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -3015,6 +3015,9 @@
+     unsigned plans, checks, fault, edge;
+ } combatProbe;
+ struct {
++    unsigned plans, checks, fault, edge;
++} militiaProbe;
++struct {
+     bool active;
+     BOOLEAN paused;
+     UINT32 afterQuery, afterClose;
+@@ -3100,6 +3103,22 @@
+     entryCheck(!alreadySaving && !saving.step && combatProbe.plans == ++combatProbe.checks);
+     const auto status = __real_ja2_save_writer_combat_plan_confirm(candidate);
+     return combatProbe.fault == 4 || (combatProbe.fault == 3 && combatProbe.checks == 1) ? 2 : status;
++}
++extern "C" decltype(ja2_save_writer_militia_plan) __real_ja2_save_writer_militia_plan;
++extern "C" Ja2WriterMilitiaPlan __wrap_ja2_save_writer_militia_plan() {
++    entryCheck(!alreadySaving && !saving.step && combatProbe.plans &&
++               combatProbe.plans == combatProbe.checks && militiaProbe.plans == militiaProbe.checks);
++    auto plan = __real_ja2_save_writer_militia_plan();
++    ++militiaProbe.plans;
++    if (militiaProbe.fault == 2 || (militiaProbe.fault == 1 && militiaProbe.plans == 1))
++        plan.next[militiaProbe.edge] ^= 1;
++    return plan;
++}
++extern "C" decltype(ja2_save_writer_militia_plan_confirm) __real_ja2_save_writer_militia_plan_confirm;
++extern "C" uint8_t __wrap_ja2_save_writer_militia_plan_confirm(Ja2WriterMilitiaPlan candidate) {
++    entryCheck(!alreadySaving && !saving.step && militiaProbe.plans == ++militiaProbe.checks);
++    const auto status = __real_ja2_save_writer_militia_plan_confirm(candidate);
++    return militiaProbe.fault == 4 || (militiaProbe.fault == 3 && militiaProbe.checks == 1) ? 2 : status;
+ }
+ extern "C" decltype(ja2_save_return_plan) __real_ja2_save_return_plan;
+ extern "C" Ja2SaveReturnPlan __wrap_ja2_save_return_plan() {
+@@ -3452,7 +3471,8 @@
+ }
+ static int saveEntryMatrix(bool effects, bool header = false, bool descriptions = false, bool sectors = false,
+                            bool returns = false, bool pauseScreens = false, bool writerTail = false, bool writerCampaign = false,
+-                           bool writerPostal = false, bool writerCombat = false) {
++                           bool writerPostal = false, bool writerCombat = false,
++                           bool writerMilitia = false) {
+     static STR16 messages[MSG_SAVE_END_TURN_SAVE_SAVING_TEXT + 1]{}, texts[SLG_SAVING_GAME_MESSAGE + 1]{};
+     static CHAR16 timed[] = L"Auto", turn[] = L"Turn", normal[] = L"Normal", desc[] = L"Fixture";
+     static CHAR16 ext[] = L"sav", save[] = L"Slot";
+@@ -3483,6 +3503,7 @@
+         campaignProbe.plans = campaignProbe.checks = 0;
+         postalProbe.plans = postalProbe.checks = 0;
+         combatProbe.plans = combatProbe.checks = 0;
++        militiaProbe.plans = militiaProbe.checks = 0;
+         if (returns) {
+             texts[SLG_SAVE_GAME_ERROR] = normal;
+             guiCurrentSaveGameVersion = SAVE_GAME_VERSION;
+@@ -3517,7 +3538,8 @@
+         const bool tailReady = exits && tailProbe.fault != 2 && tailProbe.fault != 4;
+         const bool campaignReady = tailReady && campaignProbe.fault != 2 && campaignProbe.fault != 4;
+         const bool postalReady = campaignReady && postalProbe.fault != 2 && postalProbe.fault != 4;
+-        const bool accept = postalReady && combatProbe.fault != 2 && combatProbe.fault != 4;
++        const bool combatReady = postalReady && combatProbe.fault != 2 && combatProbe.fault != 4;
++        const bool accept = combatReady && militiaProbe.fault != 2 && militiaProbe.fault != 4;
+         const bool complete = accept && stop >= 11;
+         const bool returned = returns && accept && stop == 23;
+         entryCheck(stopped == (accept && !returned) && alreadySaving == stopped &&
+@@ -3538,6 +3560,7 @@
+         entryCheck(campaignProbe.plans == campaignProbe.checks && campaignProbe.plans == (!tailReady ? 0u : campaignProbe.fault ? 2u : 1u));
+         entryCheck(postalProbe.plans == postalProbe.checks && postalProbe.plans == (!campaignReady ? 0u : postalProbe.fault ? 2u : 1u));
+         entryCheck(combatProbe.plans == combatProbe.checks && combatProbe.plans == (!postalReady ? 0u : combatProbe.fault ? 2u : 1u));
++        entryCheck(militiaProbe.plans == militiaProbe.checks && militiaProbe.plans == (!combatReady ? 0u : militiaProbe.fault ? 2u : 1u));
+ #endif
+         if (descriptions) {
+             const auto cap = description.capacity;
+@@ -3552,7 +3575,17 @@
+         }
+     };
+     auto follow = [&] { run(0, normal, GAME_SCREEN, MAP_SCREEN, true, 11, 0); };
+-    if (writerCombat) {
++    if (writerMilitia) {
++        for (unsigned edge = 0; edge < 32; ++edge) {
++            for (unsigned fault : {1,2,3,4}) {
++                militiaProbe = {0, 0, fault, edge};
++                run(8, normal, GAME_SCREEN, MAP_SCREEN, false, 23, 0);
++                militiaProbe = {};
++                run(0, normal, MAP_SCREEN, GAME_SCREEN, true, 23, 0);
++            }
++        }
++        std::puts("PASS: writer militia retries and rejection before effects with clean followup");
++    } else if (writerCombat) {
+         for (unsigned edge = 0; edge < 31; ++edge) {
+             for (unsigned fault : {1,2,3,4}) {
+                 combatProbe = {0, 0, fault, edge};
+@@ -3958,6 +3991,7 @@
+     if (argc == 2 && !std::strcmp(argv[1], "--writer-campaign-effects")) return saveEntryMatrix(true, false, false, false, true, false, false, true);
+     if (argc == 2 && !std::strcmp(argv[1], "--writer-postal-effects")) return saveEntryMatrix(true, false, false, false, true, false, false, false, true);
+     if (argc == 2 && !std::strcmp(argv[1], "--writer-combat-effects")) return saveEntryMatrix(true, false, false, false, true, false, false, false, false, true);
++    if (argc == 2 && !std::strcmp(argv[1], "--writer-militia-effects")) return saveEntryMatrix(true, false, false, false, true, false, false, false, false, false, true);
+     if (argc == 2 && !std::strcmp(argv[1], "--save-pause-effects")) return saveEntryMatrix(true, false, false, false, true, true);
+ #endif
+     if (argc == 2 && !std::strcmp(argv[1], "--save-return")) return saveEntryMatrix(false, false, false, false, true);

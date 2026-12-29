@@ -1,0 +1,338 @@
+diff --git a/Strategic/Scheduling.cpp b/Strategic/Scheduling.cpp
+--- a/Strategic/Scheduling.cpp
++++ b/Strategic/Scheduling.cpp
+@@ -3,6 +3,7 @@
+ 	#include "Scheduling.h"
+ #ifdef P710_RUST_SAVE
+ #include "ObjectWriteHost.h"
++#include "SaveBlockRead.h"
+ #include <type_traits>
+ 
+ static_assert(std::is_same_v<decltype(&ja2_save_schedule_load), UINT32 (*)(UINT8, UINT8)>);
+@@ -412,6 +413,45 @@
+ 		}
+ 	};
+ 
++#ifdef P710_RUST_SAVE
++	UINT8 retry = 0;
++	UINT16 id = UINT16_MAX;
++	SCHEDULENODE* node = nullptr;
++	auto step = [&](UINT8 op, UINT32 value) -> UINT32 {
++		switch (op) {
++		case 0: return ppBuffer && *ppBuffer;
++		case 1: return LoadDataFromBuffer(&ubNum, *ppBuffer, sizeof(UINT8), "Schedule Count");
++		case 2: return retry = gfSchedulesHosed;
++		case 3: return ja2_save_schedule_load(ubNum, retry);
++		case 4: return ja2_save_schedule_load_confirm(ubNum, retry, value) == 1;
++		case 5: return ja2_save_schedule_load_retry(ubNum, retry);
++		case 6: return LoadBufferContainsElements(*ppBuffer, value, sizeof(SCHEDULENODE), 0, "Schedule Nodes");
++		case 7: return LoadDataFromBuffer(&temp, *ppBuffer, sizeof(temp), "Schedule Node");
++		case 8:
++			node = static_cast<SCHEDULENODE*>(MemAlloc(sizeof(SCHEDULENODE)));
++			return node != nullptr;
++		case 9:
++			memcpy(node, &temp, sizeof(temp));
++			node->next = nullptr;
++			if (pLoadedTail) pLoadedTail->next = node;
++			else pLoadedHead = node;
++			pLoadedTail = node;
++			return 1;
++		// High half: requested count; low half: successfully linked nodes.
++		case 10: return id = ja2_save_schedule_publication(value >> 16, value & 65535);
++		case 11: return ja2_save_schedule_publication_confirm(value >> 16, value & 65535, id) == 1;
++		case 12: DestroyAllSchedulesWithoutDestroyingEvents(); return 1;
++		case 13:
++			gpScheduleList = pLoadedHead;
++			gubScheduleID = static_cast<UINT8>(value);
++			return 1;
++		case 14: ReleaseLoadedSchedules(pLoadedHead); return 1;
++		case 255: gfBufferLoadFailed = TRUE; return 0;
++		default: return 0;
++		}
++	};
++	return save_block::Run(step, ja2_save_schedule_list_read);
++#else
+ 	if (!ppBuffer || !*ppBuffer)
+ 	{
+ 		gfBufferLoadFailed = TRUE;
+@@ -424,24 +464,7 @@
+ 	}
+ 
+ 	// The retry flag extends the byte count by one full range.
+-#ifdef P710_RUST_SAVE
+-	const UINT8 retry = gfSchedulesHosed;
+-	UINT32 ubRealNum = ja2_save_schedule_load(ubNum, retry);
+-	const auto confirmed = [&] {
+-		return ja2_save_schedule_load_confirm(ubNum, retry, ubRealNum) == 1 && ubRealNum <= 511;
+-	};
+-	if (!confirmed())
+-	{
+-		ubRealNum = ja2_save_schedule_load_retry(ubNum, retry);
+-		if (!confirmed())
+-		{
+-			gfBufferLoadFailed = TRUE;
+-			return(FALSE);
+-		}
+-	}
+-#else
+ 	const UINT32 ubRealNum = gfSchedulesHosed ? ubNum + 256 : ubNum;
+-#endif
+ 	if (!LoadBufferContainsElements(*ppBuffer, ubRealNum, sizeof(SCHEDULENODE), 0,
+ 		"Schedule Nodes"))
+ 	{
+@@ -466,21 +489,7 @@
+ 	}
+ 
+ 	// Zero is a valid next ID at the wrap boundary, not a failure code.
+-#ifdef P710_RUST_SAVE
+-	UINT16 nextID = UINT16_MAX;
+-	for (unsigned attempt = 0; attempt < 2; ++attempt)
+-	{
+-		const auto id = ja2_save_schedule_publication(ubRealNum, staged);
+-		if (ja2_save_schedule_publication_confirm(ubRealNum, staged, id) == 1 &&
+-		    (id <= UINT8_MAX || id == UINT16_MAX))
+-		{
+-			nextID = id;
+-			break;
+-		}
+-	}
+-#else
+ 	const UINT16 nextID = staged == ubRealNum ? static_cast<UINT8>(staged + 1) : UINT16_MAX;
+-#endif
+ 	if (nextID == UINT16_MAX)
+ 	{
+ 		gfBufferLoadFailed = TRUE;
+@@ -492,6 +501,7 @@
+ 	gubScheduleID = static_cast<UINT8>(nextID);
+ 	//Schedules are posted when the soldier is added...
+ 	return(TRUE);
++#endif
+ }
+ 
+ //used to fix a bug in the editor where the schedules were reversed.	Because only
+diff --git a/TacticalAI/NPC.cpp b/TacticalAI/NPC.cpp
+--- a/TacticalAI/NPC.cpp
++++ b/TacticalAI/NPC.cpp
+@@ -10,6 +10,7 @@
+ #include <utility>
+ #ifdef P710_RUST_SAVE
+ #include "ObjectWriteHost.h"
++#include "SaveBlockRead.h"
+ #include <type_traits>
+ #endif
+ 	#include "Isometric Utils.h"
+@@ -3446,6 +3447,50 @@
+ // A backup retains only the first record, but consumes the entire block.
+ bool ReadQuoteBlock(CHAR8** ppBuffer, NPCQuoteInfo* quotes, bool backup)
+ {
++#ifdef P710_RUST_SAVE
++	static_assert(sizeof(NPCQuoteInfo) == 40 && NUM_NPC_QUOTE_RECORDS == 50);
++	UINT32 consumed = 0;
++	INT8 padding;
++	auto field = [&](auto& target, UINT32 width) {
++		consumed = ReadFieldByFieldFromBuffer(ppBuffer, &target, sizeof(target), width, consumed);
++		return consumed;
++	};
++	auto step = [&](UINT8 op, UINT32 value) -> UINT32 {
++		if (op < 24 && value >= NUM_NPC_QUOTE_RECORDS) return 0;
++		switch (op) {
++		case 0: return field(quotes[value].fFlags, sizeof(UINT16));
++		case 1: return field(quotes[value].sRequiredItem, sizeof(INT16));
++		case 2: return field(quotes[value].usFactMustBeTrue, sizeof(UINT16));
++		case 3: return field(quotes[value].usFactMustBeFalse, sizeof(UINT16));
++		case 4: return field(quotes[value].ubQuest, sizeof(UINT8));
++		case 5: return field(quotes[value].ubFirstDay, sizeof(UINT8));
++		case 6: return field(quotes[value].ubLastDay, sizeof(UINT8));
++		case 7: return field(quotes[value].ubApproachRequired, sizeof(UINT8));
++		case 8: return field(quotes[value].ubOpinionRequired, sizeof(UINT8));
++		case 9: return field(quotes[value].ubQuoteNum, sizeof(UINT8));
++		case 10: return field(quotes[value].ubNumQuotes, sizeof(UINT8));
++		case 11: return field(quotes[value].ubStartQuest, sizeof(UINT8));
++		case 12: return field(quotes[value].ubEndQuest, sizeof(UINT8));
++		case 13: return field(quotes[value].ubTriggerNPC, sizeof(UINT8));
++		case 14: return field(quotes[value].ubTriggerNPCRec, sizeof(UINT8));
++		case 15: return field(quotes[value].ubFiller, sizeof(UINT8));
++		case 16: return field(quotes[value].usSetFactTrue, sizeof(UINT16));
++		case 17: return field(quotes[value].usGiftItem, sizeof(UINT16));
++		case 18: return field(quotes[value].usUnused, sizeof(UINT16));
++		case 19: return field(quotes[value].sActionData, sizeof(INT16));
++		case 20: return field(quotes[value].sRequiredGridNo, sizeof(INT32));
++		case 21: return field(quotes[value].usGoToGridNo, sizeof(INT32));
++		case 22: return field(quotes[value].usSourceDialogueLevel, sizeof(UINT16));
++		case 23: return field(quotes[value].usDestDialogueLevel, sizeof(UINT16));
++		case 26: return field(padding, sizeof(INT8));
++		case 27: return backup;
++		case 28: return guiCurrentSaveGameVersion;
++		case 29: return gfBufferLoadFailed;
++		default: return 0;
++		}
++	};
++	return save_block::Run(step, ja2_save_quote_block_read);
++#else
+ 	UINT32 numBytesRead = 0;
+ 	INT8 padding;
+ 	const UINT32 records = backup ? 1 : NUM_NPC_QUOTE_RECORDS;
+@@ -3513,6 +3558,7 @@
+ 		numBytesRead = next;
+ 	}
+ 	return !gfBufferLoadFailed && numBytesRead == bytes;
++#endif
+ }
+ 
+ // Own the tentative lists until the whole request succeeds. After the
+@@ -3534,6 +3580,26 @@
+ 
+ bool ReadQuoteSlot(CHAR8** buffer, NPCQuoteInfo*& slot, bool backup, bool civilian)
+ {
++#ifdef P710_RUST_SAVE
++	UINT8 present = 0;
++	constexpr auto bytes = sizeof(NPCQuoteInfo) * NUM_NPC_QUOTE_RECORDS;
++	auto step = [&](UINT8 op, UINT32) -> UINT32 {
++		switch (op) {
++		case 0: return LoadDataFromBuffer(&present, *buffer, sizeof(present),
++			civilian ? "NPCInfo old quote" : backup ? "ubLoadQuote" : "NPC quote flag");
++		case 1: return present;
++		case 2:
++			slot = static_cast<NPCQuoteInfo*>(MemAlloc(bytes));
++			return slot != nullptr;
++		case 3: memset(slot, 0, bytes); return 1;
++		case 4: return civilian;
++		case 5: return LoadDataFromBuffer(slot, *buffer, bytes, "NPCInfo old quote entry");
++		case 6: return ReadQuoteBlock(buffer, slot, backup);
++		default: return 0;
++		}
++	};
++	return save_block::Run(step, ja2_save_quote_slot_read);
++#else
+ 	UINT8 present = 0;
+ 	const auto label = civilian ? "NPCInfo old quote" : backup ? "ubLoadQuote" : "NPC quote flag";
+ 	if (!LoadDataFromBuffer(&present, *buffer, sizeof(present), label)) return false;
+@@ -3544,17 +3610,34 @@
+ 	memset(slot, 0, bytes);
+ 	if (civilian) return LoadDataFromBuffer(slot, *buffer, bytes, "NPCInfo old quote entry");
+ 	return ReadQuoteBlock(buffer, slot, backup);
++#endif
+ }
+ 
+ bool ReplaceQuotes(CHAR8** buffer, UINT32 version, bool backup, const QuoteLoadPlan& plan)
+ {
+ #ifdef P710_RUST_SAVE
+-	if (!plan.profiles)
+-	{
+-		gfBufferLoadFailed = TRUE;
+-		return false;
+-	}
+-#endif
++	PendingQuotes pending;
++	UINT8 action = 0;
++	auto step = [&](UINT8 op, UINT32 value) -> UINT32 {
++		// Replacement calls carry the completed profile and sector counts.
++		const UINT32 profiles = value >> 8, sectors = value & 255;
++		switch (op) {
++		case 0: return plan.profiles;
++		case 1: return plan.sectors;
++		case 2: return ReadQuoteSlot(buffer, pending.profiles[value], backup, false);
++		case 3: return ReadQuoteSlot(buffer, pending.civilians[value], false, true);
++		case 4: return action = ja2_save_npc_replacement(version, backup, profiles, sectors);
++		case 5: return ja2_save_npc_replacement_confirm(version, backup, profiles, sectors, action) == 1;
++		case 6: return gfBufferLoadFailed;
++		case 7: std::swap(gpNPCQuoteInfoArray[value], pending.profiles[value]); return 1;
++		case 8: std::swap(gpBackupNPCQuoteInfoArray[value], pending.profiles[value]); return 1;
++		case 9: std::swap(gpCivQuoteInfoArray[value], pending.civilians[value]); return 1;
++		case 255: gfBufferLoadFailed = TRUE; return 0;
++		default: return 0;
++		}
++	};
++	return save_block::Run(step, ja2_save_replace_quotes_read);
++#else
+ 	PendingQuotes pending;
+ 	UINT32 profiles = 0, sectors = 0;
+ 	// Pre-44 main blocks requested more profiles than fit in the roster.
+@@ -3565,24 +3648,10 @@
+ 		       ReadQuoteSlot(buffer, pending.civilians[sectors], false, true)) ++sectors;
+ 
+ 	enum : UINT8 { Keep, Profiles, WithCivilians, Backup };
+-#ifdef P710_RUST_SAVE
+-	UINT8 action = Keep;
+-	for (unsigned attempt = 0; attempt < 2; ++attempt)
+-	{
+-		const auto result = ja2_save_npc_replacement(version, backup, profiles, sectors);
+-		if (ja2_save_npc_replacement_confirm(version, backup, profiles, sectors, result) == 1 &&
+-		    result <= Backup)
+-		{
+-			action = result;
+-			break;
+-		}
+-	}
+-#else
+ 	const UINT8 native = profiles != plan.profiles || sectors != plan.sectors ? Keep :
+ 		backup ? Backup : sectors ? WithCivilians : Profiles;
+ 	(void)version;
+ 	const UINT8 action = native;
+-#endif
+ 	if (action == Keep || gfBufferLoadFailed)
+ 	{
+ 		gfBufferLoadFailed = TRUE;
+@@ -3593,11 +3662,32 @@
+ 	if (action == WithCivilians)
+ 		for (UINT32 i = 0; i < sectors; ++i) std::swap(gpCivQuoteInfoArray[i], pending.civilians[i]);
+ 	return true;
++#endif
+ }
+ }
+ 
+ BOOLEAN LoadNPCInfoFromSavedGameFile(CHAR8** ppBuffer, UINT32 uiSaveGameVersion)
+ {
++#ifdef P710_RUST_SAVE
++	QuoteLoadPlan plan{};
++	const ScriptRecord* records = nullptr;
++	auto step = [&](UINT8 op, UINT32 value) -> UINT32 {
++		switch (op) {
++		case 0:
++			plan = QuotePlan(uiSaveGameVersion, false);
++			return plan.firstRefresh;
++		case 1: return ReplaceQuotes(ppBuffer, uiSaveGameVersion, false, plan);
++		case 2:
++			records = QuoteRefresh[value].records.begin();
++			return QuoteRefresh[value].records.size();
++		case 3:
++			RefreshNPCScriptRecord(records[value].profile, records[value].record);
++			return 1;
++		default: return 0;
++		}
++	};
++	return save_block::Run(step, ja2_save_main_quotes_read);
++#else
+ 	const auto plan = QuotePlan(uiSaveGameVersion, false);
+ 	if (!ReplaceQuotes(ppBuffer, uiSaveGameVersion, false, plan)) return FALSE;
+ 
+@@ -3606,6 +3696,7 @@
+ 			RefreshNPCScriptRecord(entry.profile, entry.record);
+ 
+ 	return(TRUE);
++#endif
+ }
+ 
+ BOOLEAN SaveBackupNPCInfoToSaveGameFile( HWFILE hFile )
+@@ -3656,8 +3747,21 @@
+ 
+ BOOLEAN LoadBackupNPCInfoFromSavedGame(CHAR8** ppBuffer, UINT32 uiSaveGameVersion)
+ {
++#ifdef P710_RUST_SAVE
++	QuoteLoadPlan plan{};
++	auto step = [&](UINT8 op, UINT32 version) -> UINT32 {
++		switch (op) {
++		case 0: return guiCurrentSaveGameVersion;
++		case 1: plan = QuotePlan(version, true); return 1;
++		case 2: return ReplaceQuotes(ppBuffer, version, true, plan);
++		default: return 0;
++		}
++	};
++	return save_block::Run(step, ja2_save_backup_quotes_read);
++#else
+ 	const auto version = guiCurrentSaveGameVersion;
+ 	return ReplaceQuotes(ppBuffer, version, true, QuotePlan(version, true));
++#endif
+ }
+ 
+ void TriggerFriendWithHostileQuote( UINT8 ubNPC )

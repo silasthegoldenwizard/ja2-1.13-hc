@@ -1,0 +1,268 @@
+diff --git a/Tactical/Civ Quotes.cpp b/Tactical/Civ Quotes.cpp
+--- a/Tactical/Civ Quotes.cpp
++++ b/Tactical/Civ Quotes.cpp
+@@ -34,6 +34,9 @@
+ #include "opplist.h"
+ #include "Sound Control.h"	// sevenfm: voice taunts
+ #include "BufferMan.h"
++#ifdef P710_RUST_SAVE
++#include "ObjectWriteHost.h"
++#endif
+ 
+ #define			DIALOGUE_DEFAULT_WIDTH			200
+ #define			EXTREAMLY_LOW_TOWN_LOYALTY	20
+@@ -1058,6 +1061,16 @@
+ 
+ BOOLEAN SaveCivQuotesToSaveGameFile( HWFILE hFile )
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(NUM_CIV_QUOTES == 1040 && sizeof(CIV_QUOTE) == 4);
++    auto action = [&](uint8_t op, uint32_t, bool) -> uint32_t {
++        if (op != 0) return 0;
++        UINT32 written = 0;
++        FileWrite(hFile, &gCivQuotes, sizeof(gCivQuotes), &written);
++        return written;
++    };
++    return RunHostedWrite(action, ja2_save_civ_quotes_write);
++#else
+ 	UINT32	uiNumBytesWritten;
+ 
+ 	FileWrite( hFile, &gCivQuotes, sizeof( gCivQuotes), &uiNumBytesWritten );
+@@ -1067,6 +1080,7 @@
+ 	}
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ BOOLEAN LoadCivQuotesFromSavedGame(CHAR8** ppBuffer)
+diff --git a/TacticalAI/NPC.cpp b/TacticalAI/NPC.cpp
+--- a/TacticalAI/NPC.cpp
++++ b/TacticalAI/NPC.cpp
+@@ -9,7 +9,7 @@
+ #include <initializer_list>
+ #include <utility>
+ #ifdef P710_RUST_SAVE
+-#include "ja2_save.h"
++#include "ObjectWriteHost.h"
+ #include <type_traits>
+ #endif
+ 	#include "Isometric Utils.h"
+@@ -3273,8 +3273,42 @@
+ }
+ 
+ 
++#ifdef P710_RUST_SAVE
++template<class Writer>
++static BOOLEAN WriteQuoteGroups(HWFILE file, NPCQuoteInfo* const* profiles,
++                                NPCQuoteInfo* const* sectors, Writer writer)
++{
++    static_assert(NUM_PROFILES == 255 && NUM_CIVQUOTE_SECTORS == 20);
++    static_assert(NUM_NPC_QUOTE_RECORDS == 50 && sizeof(NPCQuoteInfo) == 40);
++    UINT32 written = 0;
++    auto action = [&](uint8_t op, uint32_t value, bool) -> uint32_t {
++        switch (op) {
++        case 0: return profiles[value] != nullptr;
++        case 1: {
++            UINT8 flag = static_cast<UINT8>(value);
++            FileWrite(file, &flag, sizeof(flag), &written);
++            return written;
++        }
++        case 2:
++            FileWrite(file, profiles[value], sizeof(NPCQuoteInfo) * NUM_NPC_QUOTE_RECORDS, &written);
++            return written;
++        case 3: return sectors && sectors[value] != nullptr;
++        case 4:
++            if (!sectors) return 0;
++            FileWrite(file, sectors[value], sizeof(NPCQuoteInfo) * NUM_NPC_QUOTE_RECORDS, &written);
++            return written;
++        }
++        return 0;
++    };
++    return RunHostedWrite(action, writer);
++}
++#endif
++
+ BOOLEAN SaveNPCInfoToSaveGameFile( HWFILE hFile )
+ {
++#ifdef P710_RUST_SAVE
++    return WriteQuoteGroups(hFile, gpNPCQuoteInfoArray, gpCivQuoteInfoArray, ja2_save_npc_quotes_write);
++#else
+ 	UINT32		uiNumBytesWritten=0;
+ 	UINT32		cnt;
+ 	UINT8			ubOne = 1;
+@@ -3344,6 +3378,7 @@
+ 
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ namespace {
+@@ -3575,6 +3610,9 @@
+ 
+ BOOLEAN SaveBackupNPCInfoToSaveGameFile( HWFILE hFile )
+ {
++#ifdef P710_RUST_SAVE
++    return WriteQuoteGroups(hFile, gpBackupNPCQuoteInfoArray, nullptr, ja2_save_backup_quotes_write);
++#else
+ 	UINT32		uiNumBytesWritten=0;
+ 	UINT32		cnt;
+ 	UINT8			ubOne = 1;
+@@ -3613,6 +3651,7 @@
+ 	}
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ BOOLEAN LoadBackupNPCInfoFromSavedGame(CHAR8** ppBuffer, UINT32 uiSaveGameVersion)
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -420,6 +420,7 @@
+                       "${P710_ENGINE_ROOT}/Tactical/Keys.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/bullets.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/TeamTurns.cpp"
++                      "${P710_ENGINE_ROOT}/Tactical/Civ Quotes.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Arms Dealer Init.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Interface Items.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Tactical Save.cpp" APPEND PROPERTY COMPILE_DEFINITIONS
+@@ -428,6 +429,7 @@
+                       "${P710_ENGINE_ROOT}/Tactical/Keys.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/bullets.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/TeamTurns.cpp"
++                      "${P710_ENGINE_ROOT}/Tactical/Civ Quotes.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Arms Dealer Init.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Interface Items.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Tactical Save.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_p710_save_include}")
+@@ -1028,6 +1030,16 @@
+   add_test(NAME save.general_span_dispatch COMMAND p710_native_general_save_tests --general-span-dispatch)
+   add_test(NAME save.general_dispatch COMMAND p710_native_general_save_tests --general-dispatch)
+ endif()
++
++add_executable(p710_native_quotes_write_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_quotes_write_tests.cpp")
++target_link_libraries(p710_native_quotes_write_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++target_link_options(p710_native_quotes_write_tests PRIVATE "LINKER:--wrap=_Z9FileWritejPKvjPj" "LINKER:--wrap=_Z9FileClosej")
++if(P710_RUST_SAVE)
++  target_compile_definitions(p710_native_quotes_write_tests PRIVATE P710_RUST_SAVE)
++endif()
++add_test(NAME save.quotes_write_matrix COMMAND p710_native_quotes_write_tests)
+ 
+ add_executable(p710_native_shipping_write_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_shipping_write_tests.cpp")
+diff --git a/tests/native-core/native_quotes_write_tests.cpp b/tests/native-core/native_quotes_write_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_quotes_write_tests.cpp
+@@ -0,0 +1,108 @@
++#include "types.h"
++#include "FileMan.h"
++#include "GameSettings.h"
++#include "Overhead.h"
++#include "Soldier Profile.h"
++#include "NPC.h"
++#include "Civ Quotes.h"
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <vector>
++
++extern NPCQuoteInfo* gpNPCQuoteInfoArray[255];
++extern NPCQuoteInfo* gpBackupNPCQuoteInfoArray[255];
++extern NPCQuoteInfo* gpCivQuoteInfoArray[20];
++// Byte view of the native array whose element type is private to Civ Quotes.cpp.
++extern unsigned char civilian[4160] asm("gCivQuotes");
++namespace {
++struct Piece {unsigned slot,bytes,pattern;};
++struct Failure {unsigned at;};
++unsigned cases,step,writer,layout,fault,mode,status;
++NPCQuoteInfo blocks[8][50];
++std::vector<Piece> expected;
++void check(bool ok) {
++    if (!ok) {
++        std::fprintf(stderr,"quotes case %u step %u writer %u layout %u fault %u mode %u\n",cases,step,writer,layout,fault,mode);
++        std::abort();
++    }
++}
++NPCQuoteInfo*& source(unsigned i) {
++    check(i<(writer?255u:275u));
++    if (writer) return gpBackupNPCQuoteInfoArray[i];
++    return i<255?gpNPCQuoteInfoArray[i]:gpCivQuoteInfoArray[i-255];
++}
++void verify(const void* ptr,unsigned n,unsigned k) {
++    const auto* bytes=static_cast<const unsigned char*>(ptr);
++    for (unsigned j=0;j<n;++j) check(bytes[j]==UINT8(k*29+j*7+3));
++}
++void run(unsigned kind,unsigned setting,unsigned at=0,unsigned rc=1,unsigned how=0) {
++    ++cases; step=0; writer=kind; layout=setting; fault=at; status=rc; mode=how;
++    expected.clear();
++    for (auto& p:gpNPCQuoteInfoArray) p=blocks[7];
++    for (auto& p:gpBackupNPCQuoteInfoArray) p=blocks[7];
++    for (auto& p:gpCivQuoteInfoArray) p=blocks[7];
++    if (kind==2) expected.push_back({0,4160,8});
++    else for (unsigned i=0;i<(kind?255u:275u);++i) {
++        bool present=setting==1 || (setting>=2 && (i==0 || i==254 || i==255 || i==274));
++        unsigned k=i%6;
++        source(i)=present?blocks[k]:nullptr;
++        if (setting==3 && i==254) source(i)=nullptr;
++        expected.push_back({i,1,present});
++        if (present) expected.push_back({i,2000,setting==3?6u:k});
++    }
++    try {
++        auto result=kind==0?SaveNPCInfoToSaveGameFile(29):kind==1?SaveBackupNPCInfoToSaveGameFile(29):SaveCivQuotesToSaveGameFile(29);
++        check(mode!=4 && result==(mode==0));
++    } catch (Failure e) {check(mode==4 && e.at==fault);}
++    check(step==(mode?at:expected.size()));
++    for (unsigned i=0;i<8;i++) verify(blocks[i],2000,i);
++    verify(civilian,4160,8);
++}
++}
++extern "C" void __wrap__Z9FileClosej(HWFILE) {check(false);}
++extern "C" BOOLEAN __wrap__Z9FileWritejPKvjPj(HWFILE f,const void* ptr,UINT32 n,UINT32* out) {
++    check(f==29 && ptr && out && ++step<=expected.size());
++    const auto e=expected[step-1];
++    check(n==e.bytes);
++    if (n==1) check(*static_cast<const UINT8*>(ptr)==e.pattern);
++    else {
++        check(n==4160?ptr==civilian:ptr==blocks[e.pattern]);
++        verify(ptr,n,e.pattern);
++    }
++    *out=n;
++    if (step==fault) {
++        if (mode==1) --*out;
++        if (mode==2) ++*out;
++        if (mode==3) *out=0;
++    }
++    const auto rc=step==fault?status:1u;
++    if (layout==3 && n==1) {
++        if (e.pattern) source(e.slot)=blocks[6];
++        if (e.slot==1) {source(1)=blocks[7];source(254)=blocks[2];}
++    }
++    if (step==fault && mode==4) throw Failure{step};
++    return rc;
++}
++int main() {
++    static_assert(NUM_PROFILES==255 && NUM_NPC_QUOTE_RECORDS==50 && sizeof(NPCQuoteInfo)==40);
++    for (unsigned i=0;i<9;i++) {
++        auto* p=i==8?civilian:reinterpret_cast<unsigned char*>(&blocks[i]);
++        for (unsigned j=0;j<(i==8?4160u:2000u);j++) p[j]=UINT8(i*29+j*7+3);
++    }
++    for (unsigned kind=0;kind<3;++kind) {
++        for (unsigned setting=0;setting<(kind==2?1u:4u);++setting) run(kind,setting);
++        const unsigned targets[]={1,2,3,255,256,257,258,259,260,277,278,279};
++        for (unsigned at:targets) {
++            if (at>(kind==0?279u:kind==1?257u:1u)) continue;
++            for (unsigned rc:{0,1,2,255})
++                for (unsigned how=0;how<=4;++how) {
++                    run(kind,kind==2?0:3,at,rc,how);run(kind,kind==2?0:2);
++                }
++        }
++    }
++    for (auto& p:gpNPCQuoteInfoArray) p=nullptr;
++    for (auto& p:gpBackupNPCQuoteInfoArray) p=nullptr;
++    for (auto& p:gpCivQuoteInfoArray) p=nullptr;
++    std::printf("PASS: %u NPC, backup and civilian quote writes, live sources\n",cases);
++}

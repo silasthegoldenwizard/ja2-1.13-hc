@@ -1,0 +1,284 @@
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -1067,12 +1067,16 @@
+ 	static_assert(NIV_SAVEGAME_DATATYPE_CHANGE == 102 && NONPROFILE_MERCHANTS == 167);
+ 	static_assert(NUM_ORIGINAL_ARMS_DEALERS == 19 && NUM_ARMS_DEALERS == 80);
+ #ifdef P710_RUST_SAVE
+-	for (int attempt = 0; attempt < 2; ++attempt)
+-	{
+-		const auto count = ja2_save_dealer_status_count(version);
+-		if (ja2_save_dealer_status_count_confirm(version, count) == 1) return count;
+-	}
+-	return 0;
++    UINT32 count = 0;
++    auto action = [&](uint8_t op, uint32_t candidate) -> uint32_t {
++        switch (op) {
++        case 0: return ja2_save_dealer_status_count(version);
++        case 1: return ja2_save_dealer_status_count_confirm(version, static_cast<UINT8>(candidate));
++        case 2: count = candidate; break;
++        }
++        return 0;
++    };
++    return save_block::Run(action, ja2_save_dealer_count_read) ? count : 0;
+ #else
+ 	const UINT32 expected = version < NIV_SAVEGAME_DATATYPE_CHANGE
+ 		? NUM_ORIGINAL_ARMS_DEALERS - (version < 54) - (version < 55)
+@@ -1086,23 +1090,31 @@
+ static bool RestoreDealerItem(DEALER_SPECIAL_ITEM& item)
+ {
+ 	const auto id = item.object.usItem;
++#ifdef P710_RUST_SAVE
++    static_assert(MAXITEMS == 16001);
++    const auto number = item.object.ubNumberOfObjects;
++    const auto limit = gMAXITEMS_READ;
++    const auto stored = item.bItemCondition;
++    bool ammo = false;
++    UINT16 shots = 0;
++    auto action = [&](uint8_t op, uint32_t value) -> uint32_t {
++        switch (op) {
++        case 0: return id;
++        case 1: return number;
++        case 2: return limit;
++        case 3: return ammo = Item[id].usItemClass == IC_AMMO;
++        case 4: shots = item.object[0]->data.ubShotsLeft; break;
++        case 5: return ja2_save_dealer_item(id, number, limit, stored, ammo, shots);
++        case 6: return ja2_save_dealer_item_confirm(id, number, limit, stored, ammo, shots, static_cast<INT32>(value));
++        case 7: item.bItemCondition = static_cast<INT16>(value); break;
++        }
++        return 0;
++    };
++    return save_block::Run(action, ja2_save_dealer_restore_read);
++#else
+ 	const bool valid = item.object.exists() && id < gMAXITEMS_READ && id < MAXITEMS;
+ 	const bool ammo = valid && Item[id].usItemClass == IC_AMMO;
+ 	const UINT16 shots = ammo ? item.object[0]->data.ubShotsLeft : 0;
+-#ifdef P710_RUST_SAVE
+-	const auto number = item.object.ubNumberOfObjects;
+-	const auto limit = gMAXITEMS_READ;
+-	const auto stored = item.bItemCondition;
+-	for (int attempt = 0; attempt < 2; ++attempt)
+-	{
+-		const auto result = ja2_save_dealer_item(id, number, limit, stored, ammo, shots);
+-		if (ja2_save_dealer_item_confirm(id, number, limit, stored, ammo, shots, result) != 1) continue;
+-		if (result == INT32_MIN) return false;
+-		item.bItemCondition = static_cast<INT16>(result);
+-		return true;
+-	}
+-	return false;
+-#else
+ 	const INT32 condition = !valid ? INT32_MIN : ammo ? static_cast<INT16>(shots) : item.bItemCondition;
+ 	if (condition == INT32_MIN) return false;
+ 	item.bItemCondition = static_cast<INT16>(condition);
+@@ -1112,6 +1124,111 @@
+ 
+ static BOOLEAN LoadArmsDealerInventoryFromSavedGameFile(CHAR8** ppBuffer, BOOLEAN fRefreshIntel = TRUE)
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(sizeof(int) == 4 && sizeof(ARMS_DEALER_STATUS) == 48020);
++    static_assert(sizeof(OLD_ARMS_DEALER_STATUS_101) == 20 && sizeof(OLD_DEALER_ITEM_HEADER_101) == 24);
++    static_assert(ARMS_DEALER_ELGIN == 17 && ARMS_DEALER_MANNY == 18);
++    struct Pending {
++        MapLBERollback rollback;
++        CHAR8* cursor;
++        std::vector<ARMS_DEALER_STATUS> status;
++        std::vector<DealerItemList> lists;
++        DealerItemList::iterator item;
++    };
++    struct Legacy {
++        OLD_ARMS_DEALER_STATUS_101 status[NUM_ARMS_DEALERS];
++        std::unique_ptr<OLD_DEALER_ITEM_HEADER_101[]> headers;
++        OLD_DEALER_SPECIAL_ITEM_101 special;
++        std::optional<DEALER_SPECIAL_ITEM> converted;
++    };
++    std::optional<Pending> pending;
++    std::optional<Legacy> legacy;
++    OLD_DEALER_ITEM_HEADER_101* header = nullptr;
++    UINT8 dealer = 0;
++    UINT16 index = 0;
++    int size = 0;
++    auto action = [&](uint8_t op, uint32_t arg) -> uint32_t {
++        switch (op) {
++        case 0: return ppBuffer && *ppBuffer;
++        case 1: return SavedDealerStatusCount(guiCurrentSaveGameVersion);
++        case 2: return fRefreshIntel;
++        case 3: pending.emplace().cursor = *ppBuffer; break;
++        case 4: return LoadDataFromBuffer(&size, pending->cursor, arg, "ArmsDealer count");
++        case 5: return size;
++        case 6:
++            pending->status.resize(arg);
++            memcpy(pending->status.data(), gArmsDealerStatus, sizeof(gArmsDealerStatus));
++            pending->lists.resize(arg);
++            break;
++        case 7: return LoadDataFromBuffer(pending->status.data(), pending->cursor, arg, "ArmsDealerStatus");
++        case 8: return LoadDataFromBuffer(pending->status.data(), pending->cursor, arg, "ArmsDealerStatus 101");
++        case 9:
++            dealer = static_cast<UINT8>(arg);
++            size = 0;
++            return LoadDataFromBuffer(&size, pending->cursor, sizeof(size), "ArmsDealer inventory size");
++        case 10: return size;
++        case 11: return LoadBufferContainsElements(pending->cursor, arg, SIZEOF_DEALER_SPECIAL_ITEM_POD, 0, "ArmsDealer inventory items");
++        case 12:
++            pending->lists[dealer].resize(arg);
++            pending->item = pending->lists[dealer].begin();
++            break;
++        case 13: return pending->item->Load(&pending->cursor);
++        case 14: return RestoreDealerItem(*pending->item);
++        case 15: ++pending->item; break;
++        case 16: return gfBufferLoadFailed;
++        case 17: memcpy(gArmsDealerStatus, pending->status.data(), sizeof(gArmsDealerStatus)); break;
++        case 18: gArmsDealersInventory.swap(pending->lists); break;
++        case 19:
++            *ppBuffer = pending->cursor;
++            pending->rollback.committed = true;
++            break;
++        case 20: ShutDownArmsDealers(); break;
++        case 21:
++            legacy.emplace().headers.reset(new (std::nothrow) OLD_DEALER_ITEM_HEADER_101[arg]);
++            return legacy->headers != nullptr;
++        case 22: gArmsDealersInventory.resize(arg); break;
++        case 23: return LoadDataFromBuffer(legacy->status, *ppBuffer, arg, "OldArmsDealerStatus");
++        case 24: return LoadDataFromBuffer(legacy->headers.get(), *ppBuffer, arg, "OldArmsDealersInventory");
++        case 25: InitializeOneArmsDealer(static_cast<UINT8>(arg)); break;
++        case 26: legacy->converted.emplace(); break;
++        case 27:
++            dealer = static_cast<UINT8>(arg);
++            gArmsDealerStatus[dealer] = legacy->status[dealer];
++            break;
++        case 28: return gMAXITEMS_READ;
++        case 29:
++            index = static_cast<UINT16>(arg);
++            header = &legacy->headers[static_cast<size_t>(dealer) * MAXITEMS + index];
++            gArmsDealerStatus[dealer].fPreviouslyEligible[index] = header->fPreviouslyEligible;
++            gArmsDealerStatus[dealer].ubStrayAmmo[index] = header->ubStrayAmmo;
++            break;
++        case 30: return header->ubPerfectItems;
++        case 31: {
++            auto& list = gArmsDealersInventory[dealer];
++            list.push_back(DEALER_SPECIAL_ITEM());
++            auto& item = list.back();
++            CreateObjectForDealer(index, 100, header->ubPerfectItems, &item.object);
++            item.bItemCondition = item.object[0]->data.objectStatus;
++            break;
++        }
++        case 32: return header->ubQtyOnOrder;
++        case 33: OrderDealerItems(dealer, index, header->ubQtyOnOrder, header->uiOrderArrivalTime); break;
++        case 34: return header->ubElementsAlloced;
++        case 35: return LoadDataFromBuffer(&legacy->special, *ppBuffer, sizeof(legacy->special), "OldDealerSpecialItem");
++        case 36: legacy->converted->ConvertFrom101(*header, legacy->special, dealer, index); break;
++        case 37: pending.reset(); legacy.reset(); break;
++        case 38: HandlePossibleArmsDealerIntelRefresh(TRUE); break;
++        }
++        return 0;
++    };
++    try {
++        return save_block::Run(action, ja2_save_dealer_inventory_read);
++    } catch (const std::bad_alloc&) {
++        // Only the modern staging scope handles allocation failure.
++        if (pending) return FALSE;
++        throw;
++    }
++#else
+ 	UINT8	ubArmsDealer;
+ 	UINT16	usItemIndex;
+ 
+@@ -1119,9 +1236,6 @@
+ 		return FALSE;
+ 
+ 	const UINT32 statusCount = SavedDealerStatusCount(guiCurrentSaveGameVersion);
+-#ifdef P710_RUST_SAVE
+-	if (!statusCount) return FALSE;
+-#endif
+ 	if ( statusCount > NUM_ORIGINAL_ARMS_DEALERS )
+ 	try
+ 	{
+@@ -1281,6 +1395,7 @@
+ 		HandlePossibleArmsDealerIntelRefresh(TRUE);
+ 
+ 	return(TRUE);
++#endif
+ }
+ 
+ #if defined(P710_NATIVE_HOST)
+@@ -1344,6 +1459,19 @@
+ 
+ BOOLEAN DEALER_SPECIAL_ITEM::Load(CHAR8** ppBuffer)
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(SIZEOF_DEALER_SPECIAL_ITEM_POD == 17);
++    auto action = [&](uint8_t op, uint32_t size) -> uint32_t {
++        switch (op) {
++        case 0: return guiCurrentSaveGameVersion;
++        case 1: AssertGE(guiCurrentSaveGameVersion, NIV_SAVEGAME_DATATYPE_CHANGE); break;
++        case 2: return LoadDataFromBuffer(this, *ppBuffer, size, "DEALER_SPECIAL_ITEM");
++        case 3: return object.Load(ppBuffer);
++        }
++        return 0;
++    };
++    return save_block::Run(action, ja2_save_dealer_special_read);
++#else
+ 	UINT32 uiNumBytesRead;
+ 	//if we are at the most current version, then fine
+ 	if ( guiCurrentSaveGameVersion >= NIV_SAVEGAME_DATATYPE_CHANGE )
+@@ -1363,6 +1491,7 @@
+ 		AssertGE(guiCurrentSaveGameVersion, NIV_SAVEGAME_DATATYPE_CHANGE);
+ 	}
+ 	return TRUE;
++#endif
+ }
+ 
+ BOOLEAN REAL_OBJECT::Save(HWFILE hFile)
+diff --git a/Tactical/Keys.cpp b/Tactical/Keys.cpp
+--- a/Tactical/Keys.cpp
++++ b/Tactical/Keys.cpp
+@@ -34,6 +34,9 @@
+ #include "GameVersion.h"
+ #include "BufferMan.h"
+ #include "SaveTableLayout.h"
++#ifdef P710_RUST_SAVE
++#include "SaveBlockRead.h"
++#endif
+ 
+ DOOR_STATUS		*gpDoorStatus = NULL;
+ UINT8					gubNumDoorStatus=0;
+@@ -2080,18 +2083,23 @@
+ {
+ 	static_assert(MORE_LOCKS_AND_KEYS == 153 && NUM_KEYS_OLD == 64 && NUM_KEYS == 255);
+ #ifdef P710_RUST_SAVE
+-	save_table::Layout plan;
+-	if (!save_table::Plan(uiSaveGameVersion, save_table::Keys, plan) ||
+-		plan.limit > NUM_KEYS || plan.fixed > plan.limit)
+-	{
+-		// The outer loader checks only this flag for the key table.
+-		gfBufferLoadFailed = TRUE;
+-		return FALSE;
+-	}
++    static_assert(sizeof(KEY) == 8);
++    Ja2SaveTableLayout plan{};
++    auto action = [&](uint8_t op, uint32_t size) -> uint32_t {
++        switch (op) {
++        case 0: plan = ja2_save_table_layout(uiSaveGameVersion, save_table::Keys); break;
++        case 1: return ja2_save_table_layout_confirm(uiSaveGameVersion, save_table::Keys, plan);
++        case 2: return plan.limit;
++        case 3: return plan.fixed;
++        case 4: return LoadDataFromBuffer(KeyTable, *ppBuffer, size, "KeyTable");
++        case 5: gfBufferLoadFailed = TRUE; break;
++        }
++        return 0;
++    };
++    return save_block::Run(action, ja2_save_keys_read);
+ #else
+ 	const UINT16 count = uiSaveGameVersion < MORE_LOCKS_AND_KEYS ? NUM_KEYS_OLD : NUM_KEYS;
+ 	const auto plan = save_table::Plan(uiSaveGameVersion, save_table::Keys, {count, count});
+-#endif
+ 	const INT32 size = sizeof(KEY) * plan.fixed;
+ 
+ 	// Load the KeyTable
+@@ -2101,6 +2109,7 @@
+ 	}
+ 
+ 	return(TRUE);
++#endif
+ }
+ 
+ void ExamineDoorsOnEnteringSector( )

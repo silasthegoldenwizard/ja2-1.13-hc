@@ -1,0 +1,166 @@
+diff --git a/Strategic/Queen Command.cpp b/Strategic/Queen Command.cpp
+--- a/Strategic/Queen Command.cpp
++++ b/Strategic/Queen Command.cpp
+@@ -3,6 +3,7 @@
+ 	#include "Queen Command.h"
+ #ifdef P710_RUST_SAVE
+ #include "ja2_save.h"
++#include "ObjectWriteHost.h"
+ #endif
+ 	#include "Overhead Types.h"
+ 	#include "strategicmap.h"
+@@ -2657,6 +2658,27 @@
+ 
+ BOOLEAN SaveUnderGroundSectorInfoToSaveGame( HWFILE hFile )
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(sizeof(UNDERGROUND_SECTORINFO) == 104);
++    UNDERGROUND_SECTORINFO* node = nullptr;
++    UINT32 written = 0;
++    auto action = [&](uint8_t op, uint32_t value, bool) -> uint32_t {
++        switch (op) {
++        case 0: node = gpUndergroundSectorInfoHead; return node != nullptr;
++        case 1: node = node->next; return node != nullptr;
++        case 2: {
++            const auto count = ja2_save_sector_encode(value);
++            FileWrite(hFile, count.bytes, sizeof count.bytes, &written);
++            return written;
++        }
++        case 3:
++            FileWrite(hFile, node, sizeof *node, &written);
++            return written;
++        default: return 0;
++        }
++    };
++    return RunHostedWrite(action, ja2_save_sector_write);
++#else
+ 	UINT32	uiNumBytesWritten;
+ 	UINT32	uiNumOfRecords=0;
+ 	UNDERGROUND_SECTORINFO *TempNode = gpUndergroundSectorInfoHead;
+@@ -2670,12 +2692,7 @@
+ 
+ 
+ 	//Write how many nodes there are
+-#ifdef P710_RUST_SAVE
+-	const auto count = ja2_save_sector_encode(uiNumOfRecords);
+-	FileWrite(hFile, count.bytes, sizeof count.bytes, &uiNumBytesWritten);
+-#else
+ 	FileWrite( hFile, &uiNumOfRecords, sizeof( UINT32 ), &uiNumBytesWritten );
+-#endif
+ 	if( uiNumBytesWritten != sizeof( UINT32 ) )
+ 	{
+ 		return(FALSE);
+@@ -2696,6 +2713,7 @@
+ 	}
+ 
+ 	return( TRUE );
++#endif
+ }
+ 
+ BOOLEAN LoadUnderGroundSectorInfoFromSavedGame(CHAR8** ppBuffer)
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1040,6 +1040,16 @@
+   add_test(NAME save.general_span_dispatch COMMAND p710_native_general_save_tests --general-span-dispatch)
+   add_test(NAME save.general_dispatch COMMAND p710_native_general_save_tests --general-dispatch)
+ endif()
++
++add_executable(p710_native_sector_write_tests
++  "${P710_ENGINE_ROOT}/tests/native-core/native_sector_write_tests.cpp")
++target_link_libraries(p710_native_sector_write_tests PRIVATE
++  ${P710_ENGINE_TARGETS} Lua ${P710_NATIVE_LINK_PROVIDERS} RakNet::RakNet)
++target_link_options(p710_native_sector_write_tests PRIVATE "LINKER:--wrap=_Z9FileWritejPKvjPj" "LINKER:--wrap=_Z9FileClosej")
++if(P710_RUST_SAVE)
++  target_compile_definitions(p710_native_sector_write_tests PRIVATE P710_RUST_SAVE)
++endif()
++add_test(NAME save.sector_write_matrix COMMAND p710_native_sector_write_tests)
+ 
+ add_executable(p710_native_movement_write_tests
+   "${P710_ENGINE_ROOT}/tests/native-core/native_movement_write_tests.cpp")
+diff --git a/tests/native-core/native_sector_write_tests.cpp b/tests/native-core/native_sector_write_tests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/native-core/native_sector_write_tests.cpp
+@@ -0,0 +1,81 @@
++#include "BufferMan.h"
++#include "Campaign Init.h"
++#include "Queen Command.h"
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <cstddef>
++#include <initializer_list>
++
++namespace {
++using Node = UNDERGROUND_SECTORINFO;
++static_assert(sizeof(Node) == 104 && offsetof(Node, next) == 24);
++struct Pool { Node nodes[64]; } storage;
++Pool* pool = &storage;
++struct Failure { unsigned id, action; };
++unsigned cases, scenario, step, target, status, mode, count, total;
++bool throwing;
++void check(bool ok) {
++    if (!ok) {
++        std::fprintf(stderr, "sector case %u step %u scenario %u\n", cases, step, scenario);
++        std::abort();
++    }
++}
++void run(unsigned stop, unsigned rc, unsigned length, bool raises) {
++    ++cases;
++    target = stop;
++    status = rc;
++    mode = length;
++    throwing = raises;
++    step = 0;
++    auto* nodes = pool->nodes;
++    count = scenario == 1 ? 64 : scenario == 3 ? 3 : 0;
++    total = 1 + (scenario == 2 ? 2 : scenario == 3 ? 0 : count);
++    for (unsigned i = 0; i < 64; ++i) {
++        std::memset(nodes+i, cases+i, sizeof(Node));
++        nodes[i].next = i+1 < count ? nodes+i+1 : nullptr;
++    }
++    gpUndergroundSectorInfoHead = count ? nodes : nullptr;
++    try {
++        const BOOLEAN ok = SaveUnderGroundSectorInfoToSaveGame(29);
++        check(!raises && ok == !length && step == (length ? stop : total));
++    } catch (Failure e) {
++        check(raises && e.id == cases && e.action == stop && step == stop);
++    }
++}
++}
++extern "C" void __wrap__Z9FileClosej(HWFILE) { check(false); }
++extern "C" BOOLEAN __wrap__Z9FileWritejPKvjPj(HWFILE file, const void* p, UINT32 n, UINT32* out) {
++    check(file == 29 && p && out && ++step <= total);
++    auto* nodes = pool->nodes;
++    if (step == 1) check(n == 4 && !std::memcmp(p, &count, 4));
++    else {
++        unsigned index = scenario == 2 ? (step == 2 ? 17 : 51) : step-2;
++        check(n == sizeof(Node) && p == nodes+index);
++        if (scenario == 2 && step == 3) check(nodes[51].uiFlags == 0x12345678);
++    }
++    const UINT32 sizes[] = {n, 0, n-1, n+1, 0xffffffffu};
++    *out = sizes[step == target ? mode : 0];
++    BOOLEAN rc = step == target ? status : 1;
++    if (throwing && step == target) throw Failure{cases, step};
++    if (scenario == 2 && step == 1) gpUndergroundSectorInfoHead = nodes+17;
++    if (scenario == 2 && step == 2) {
++        nodes[17].next = nodes+51;
++        nodes[51].uiFlags = 0x12345678;
++    }
++    if (scenario == 3 && step == 1) gpUndergroundSectorInfoHead = nullptr;
++    return rc;
++}
++int main() {
++    for (scenario = 0; scenario < 4; ++scenario) run(0, 1, 0, false);
++    scenario = 1;
++    for (unsigned stop = 1; stop <= 65; ++stop)
++        for (unsigned rc : {0u, 1u, 2u, 255u})
++            for (unsigned length = 0; length < 5; ++length)
++                for (bool raises : {false, true}) {
++                    run(stop, rc, length, raises);
++                    run(0, 1, 0, false);
++                }
++    gpUndergroundSectorInfoHead = nullptr;
++    std::printf("PASS: %u sector cases, live head and links\n", cases);
++}

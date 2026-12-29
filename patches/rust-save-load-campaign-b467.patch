@@ -1,0 +1,612 @@
+diff --git a/Ja2/SaveLoadScreen.cpp b/Ja2/SaveLoadScreen.cpp
+--- a/Ja2/SaveLoadScreen.cpp
++++ b/Ja2/SaveLoadScreen.cpp
+@@ -3542,8 +3542,23 @@
+ #endif
+ }
+ 
++#ifdef P710_RUST_SAVE
++#include "SaveBlockRead.h"
++#endif
+ BOOLEAN LoadDataSaveFromSavedGame(CHAR8** ppBuffer)
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(sizeof(AutoSaveToSlot) == 5 && TRUE == 1);
++    auto action = [&](uint8_t op, uint32_t index) -> uint32_t {
++        if (op == 0) return index == sizeof(AutoSaveToSlot) &&
++            LoadDataFromBuffer(&AutoSaveToSlot, *ppBuffer, index, "AutoSaveToSlot");
++        if (index >= 5) return FALSE;
++        if (op == 1) return AutoSaveToSlot[index];
++        AutoSaveToSlot[index] = op == 3 ? TRUE : FALSE;
++        return TRUE;
++    };
++    return save_block::Run(action, ja2_save_autosave_slots_read);
++#else
+ 	//Briefing room
+ 	if ( !LoadDataFromBuffer(&AutoSaveToSlot, *ppBuffer, sizeof(AutoSaveToSlot), "AutoSaveToSlot") )
+ 	{
+@@ -3578,4 +3593,5 @@
+ 	}
+ 
+ 	return(TRUE);
+-}
++#endif
++}
+diff --git a/Laptop/BriefingRoom_Data.cpp b/Laptop/BriefingRoom_Data.cpp
+--- a/Laptop/BriefingRoom_Data.cpp
++++ b/Laptop/BriefingRoom_Data.cpp
+@@ -1178,8 +1178,39 @@
+ #endif
+ }
+ 
++#ifdef P710_RUST_SAVE
++#include "SaveBlockRead.h"
++#endif
+ BOOLEAN LoadBriefingRoomFromSavedGame(CHAR8** ppBuffer)
+ {
++#ifdef P710_RUST_SAVE
++#ifdef ENABLE_BRIEFINGROOM
++    static_assert(NUM_MISSION == 1020 && sizeof(saveBriefingRoomData) == 12240);
++    CHAR8* before = *ppBuffer;
++    auto action = [&](uint8_t op, uint32_t index) -> uint32_t {
++        switch (op) {
++        case 0: return TRUE;
++        case 1: return LoadDataFromBuffer(&saveBriefingRoomData, *ppBuffer, sizeof(saveBriefingRoomData), "saveBriefingRoomData");
++        case 2: return INT32(*ppBuffer - before);
++        case 4: return LoadDataFromBuffer(&saveBriefingRoomSpecialMissionData, *ppBuffer,
++                         sizeof(saveBriefingRoomSpecialMissionData), "saveBriefingRoomSpecialMissionData");
++        case 3: case 5: {
++            if (index >= NUM_MISSION) return FALSE;
++            auto& target = (op == 3 ? gBriefingRoomData : gBriefingRoomSpecialMissionData)[index];
++            const auto& source = (op == 3 ? saveBriefingRoomData : saveBriefingRoomSpecialMissionData)[index];
++            target.Hidden = source.Hidden;
++            target.CheckMission = source.CheckMission;
++            return TRUE;
++        }
++        default: return FALSE;
++        }
++    };
++#else
++    (void)ppBuffer;
++    auto action = [](uint8_t, uint32_t) -> uint32_t { return FALSE; };
++#endif
++    return save_block::Run(action, ja2_save_briefing_read);
++#else
+ #ifdef ENABLE_BRIEFINGROOM
+ 	UINT32	uiNumBytesRead;
+ 	UINT32 i;
+@@ -1228,4 +1259,5 @@
+ #endif // ENABLE_BRIEFINGROOM
+ 
+ 	return(TRUE);
+-}
++#endif
++}
+diff --git a/Laptop/Encyclopedia_new.cpp b/Laptop/Encyclopedia_new.cpp
+--- a/Laptop/Encyclopedia_new.cpp
++++ b/Laptop/Encyclopedia_new.cpp
+@@ -317,14 +317,26 @@
+ *
+ * @return TRUE if data is read.
+ */
++#ifdef P710_RUST_SAVE
++#include "SaveBlockRead.h"
++#endif
+ BOOLEAN LoadEncyclopediaItemVisibility(CHAR8** ppBuffer)
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(MAXITEMS == 16001);
++    auto action = [&](uint8_t, uint32_t size) -> uint32_t {
++        return size == MAXITEMS && LoadDataFromBuffer(gbEncyclopediaData_ItemVisible, *ppBuffer, size,
++                                                      "Encyclopedia Item Visibility");
++    };
++    return save_block::Run(action, ja2_save_encyclopedia_read);
++#else
+ 	if ( !LoadDataFromBuffer(gbEncyclopediaData_ItemVisible, *ppBuffer, MAXITEMS, "Encyclopedia Item Visibility") )
+ 	{
+ 		return(FALSE);
+ 	}
+ 
+ 	return (TRUE);
++#endif
+ }
+ ///@}
+ 
+diff --git a/Laptop/email.cpp b/Laptop/email.cpp
+--- a/Laptop/email.cpp
++++ b/Laptop/email.cpp
+@@ -6997,8 +6997,33 @@
+ #endif
+ }
+ 
++#ifdef P710_RUST_SAVE
++#include "SaveBlockRead.h"
++#endif
+ BOOLEAN LoadNewEmailDataFromSavedGame(CHAR8** ppBuffer)
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(EMAIL_VAL == 4000);
++    auto* current = pEmailList;
++    auto* check = current;
++    auto action = [&](uint8_t op, uint32_t index) -> uint32_t {
++        switch (op) {
++        case 0:
++            if (!check) return FALSE;
++            if (index < EMAIL_VAL) check = check->Next;
++            return TRUE;
++        case 1: gfBufferLoadFailed = TRUE; return TRUE;
++        case 2: return LoadDataFromBuffer(&gEmailT, *ppBuffer, sizeof(gEmailT), "gEmailT");
++        case 3:
++            if (!current || index >= EMAIL_VAL) return FALSE;
++            current->EmailVersion = gEmailT[index].EmailVersion;
++            current = current->Next;
++            return TRUE;
++        default: return FALSE;
++        }
++    };
++    return save_block::Run(action, ja2_save_email_versions_read);
++#else
+ 	UINT32	uiNumOfEmails = 0;
+ 	EmailPtr	pEmail = pEmailList;
+ 
+@@ -7024,4 +7049,5 @@
+ 	}
+ 
+ 	return(TRUE);
+-}
++#endif
++}
+diff --git a/Laptop/mercs.cpp b/Laptop/mercs.cpp
+--- a/Laptop/mercs.cpp
++++ b/Laptop/mercs.cpp
+@@ -358,8 +358,33 @@
+ #endif
+ }
+ 
++#ifdef P710_RUST_SAVE
++#include "SaveBlockRead.h"
++#endif
+ BOOLEAN LoadNewMercsFromSavedGame(CHAR8** ppBuffer)
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(NUM_PROFILES == 255);
++    CONTITION_FOR_MERC_AVAILABLE saved[NUM_PROFILES];
++    auto action = [&](uint8_t op, uint32_t index) -> uint32_t {
++        switch (op) {
++        case 0: return LoadDataFromBuffer(&saved, *ppBuffer, sizeof(saved), "ConditionsForMercAvailabilityLoad");
++        case 1: if (index >= NUM_PROFILES) return 0; return saved[index].ProfilId;
++        case 2: if (index >= NUM_PROFILES) return 0; return gConditionsForMercAvailability[index].ProfilId;
++        case 3: {
++            if ((index >> 8) >= NUM_PROFILES || (index & 255) >= NUM_PROFILES) return FALSE;
++            auto& target = gConditionsForMercAvailability[index >> 8];
++            const auto& source = saved[index & 255];
++            target.NewMercsAvailable = source.NewMercsAvailable;
++            target.StartMercsAvailable = source.StartMercsAvailable;
++            return TRUE;
++        }
++        case 4: RevaluateMercArray(); return TRUE;
++        default: return FALSE;
++        }
++    };
++    return save_block::Run(action, ja2_save_merc_availability_read);
++#else
+ 	CONTITION_FOR_MERC_AVAILABLE ConditionsForMercAvailabilityLoad[NUM_PROFILES];
+ 
+ 	if ( !LoadDataFromBuffer(&ConditionsForMercAvailabilityLoad, *ppBuffer, sizeof(ConditionsForMercAvailabilityLoad), "ConditionsForMercAvailabilityLoad") )
+@@ -392,6 +417,7 @@
+ 	RevaluateMercArray();
+ 
+ 	return(TRUE);
++#endif
+ }
+ 
+ // silversurfer: this function updates the list of available mercs (gubMercArray) and makes sure that
+diff --git a/Strategic/LuaInitNPCs.cpp b/Strategic/LuaInitNPCs.cpp
+--- a/Strategic/LuaInitNPCs.cpp
++++ b/Strategic/LuaInitNPCs.cpp
+@@ -11145,14 +11145,25 @@
+ #endif
+ }
+ 
++#ifdef P710_RUST_SAVE
++#include "SaveBlockRead.h"
++#endif
+ BOOLEAN LoadLuaGlobalFromSavedGame(CHAR8** ppBuffer)
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(sizeof(gLuaGlobal) == 8000);
++    auto action = [&](uint8_t, uint32_t size) -> uint32_t {
++        return size == sizeof(gLuaGlobal) && LoadDataFromBuffer(&gLuaGlobal, *ppBuffer, size, "gLuaGlobal");
++    };
++    return save_block::Run(action, ja2_save_lua_globals_read);
++#else
+ 	if ( !LoadDataFromBuffer(&gLuaGlobal, *ppBuffer, sizeof(gLuaGlobal), "gLuaGlobal") )
+ 	{
+ 		return(FALSE);
+ 	}
+ 
+ 	return(TRUE);
++#endif
+ }
+ //--------------------------------------------------------------
+ 
+diff --git a/Strategic/Map Screen Interface Map.cpp b/Strategic/Map Screen Interface Map.cpp
+--- a/Strategic/Map Screen Interface Map.cpp
++++ b/Strategic/Map Screen Interface Map.cpp
+@@ -8031,8 +8031,22 @@
+ #endif
+ }
+ 
++#ifdef P710_RUST_SAVE
++#include "SaveBlockRead.h"
++#endif
+ BOOLEAN LoadHiddenTownFromSavedGame(CHAR8** ppBuffer)
+ {
++#ifdef P710_RUST_SAVE
++    auto action = [&](uint8_t op, uint32_t) -> uint32_t {
++        switch (op) {
++        case 0: return LoadDataFromBuffer(&gfHiddenTown, *ppBuffer, sizeof(gfHiddenTown), "gfHiddenTown");
++        case 1: return LoadDataFromBuffer(&gfDrawHiddenTown, *ppBuffer, sizeof(gfDrawHiddenTown), "gfDrawHiddenTown");
++        case 2: return LoadDataFromBuffer(&gfIconTown, *ppBuffer, sizeof(gfIconTown), "gfIconTown");
++        default: return FALSE;
++        }
++    };
++    return save_block::Run(action, ja2_save_hidden_towns_read);
++#else
+ 	if ( !LoadDataFromBuffer(&gfHiddenTown, *ppBuffer, sizeof(gfHiddenTown), "gfHiddenTown") )
+ 	{
+ 		return(FALSE);
+@@ -8049,6 +8063,7 @@
+ 	}
+ 
+ 	return(TRUE);
++#endif
+ }
+ 
+ // Flugente: militia pathing
+diff --git a/Tactical/Soldier Profile.cpp b/Tactical/Soldier Profile.cpp
+--- a/Tactical/Soldier Profile.cpp
++++ b/Tactical/Soldier Profile.cpp
+@@ -239,8 +239,33 @@
+ extern SOLDIERTYPE			*gpSMCurrentMerc;
+ extern BOOLEAN	gfRerenderInterfaceFromHelpText;
+ 
++#ifdef P710_RUST_SAVE
++#include "SaveBlockRead.h"
++#endif
+ BOOLEAN LoadNewSystemMercsFromSaveGame(CHAR8** ppBuffer)
+ {
++#ifdef P710_RUST_SAVE
++    static_assert(NUM_PROFILES == 255 && PROFILETYPE_NONE == 0 && PROFILETYPE_AIM == 1 && PROFILETYPE_MAX == 7);
++    UINT8 ids[NUM_PROFILES];
++    auto action = [&](uint8_t op, uint32_t index) -> uint32_t {
++        switch (op) {
++        case 0:
++            for (auto& type : gProfileType) type = PROFILETYPE_NONE;
++            return TRUE;
++        case 1: return LoadDataFromBuffer(&ids, *ppBuffer, sizeof(ids), "New System Mercs Profiles");
++        case 2: return index < NUM_PROFILES ? ids[index] : 255;
++        case 3:
++            if ((index & 255) >= NUM_PROFILES || (index >> 8) >= PROFILETYPE_MAX) return FALSE;
++            gProfileType[index & 255] = index >> 8;
++            return TRUE;
++        case 4:
++            for (int i = 0; i < NUM_PROFILES; ++i) gMercProfiles[i].Type = gProfileType[i];
++            return TRUE;
++        default: return FALSE;
++        }
++    };
++    return save_block::Run(action, ja2_save_profile_types_read);
++#else
+ 	// read the old data from the save file and store it in the new array while you're at it
+ 	for ( int i = 0; i < NUM_PROFILES; ++i )
+ 		gProfileType[i] = PROFILETYPE_NONE;
+@@ -273,6 +298,7 @@
+ 	}
+ 
+ 	return(TRUE);
++#endif
+ }
+ 
+ //Random stats
+diff --git a/Tactical/Vehicles.cpp b/Tactical/Vehicles.cpp
+--- a/Tactical/Vehicles.cpp
++++ b/Tactical/Vehicles.cpp
+@@ -185,8 +185,26 @@
+ void TeleportVehicleToItsClosestSector( INT32 iVehicleId, UINT8 ubGroupID );
+ 
+ // Flugente 2013-05-12: saving and loading an array that is read from xml is utterly pointless. The loading function has to remain for compatibility reasons - please remove the next time savegame compatibility is broken
++#ifdef P710_RUST_SAVE
++#include "SaveBlockRead.h"
++#endif
+ BOOLEAN LoadNewVehiclesFromSaveGame(CHAR8** ppBuffer)
+ {
++#ifdef P710_RUST_SAVE
++    CHAR8* cursor = ppBuffer ? *ppBuffer : nullptr;
++    auto action = [&](uint8_t op, uint32_t) -> uint32_t {
++        switch (op) {
++        case 0: return cursor != nullptr;
++        case 1: {
++            NEW_CAR tmp[NUM_PROFILES];
++            return LoadDataFromBuffer(tmp, cursor, sizeof(tmp), "obsolete vehicle definitions");
++        }
++        case 2: *ppBuffer = cursor; return TRUE;
++        default: return FALSE;
++        }
++    };
++    return save_block::Run(action, ja2_save_obsolete_vehicles_read);
++#else
+ 	if ( ppBuffer == NULL || *ppBuffer == NULL )
+ 		return FALSE;
+ 
+@@ -196,6 +214,7 @@
+ 		return FALSE;
+ 	*ppBuffer = cursor;
+ 	return(TRUE);
++#endif
+ }
+ 
+ void InitAVehicle(int index, int x, int y)
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -426,6 +426,7 @@
+   add_dependencies(p710_engine_TacticalAI p710_rust_save_header)
+   add_dependencies(p710_engine_TileEngine p710_rust_save_header)
+   set_property(SOURCE "${P710_ENGINE_ROOT}/Tactical/Squads.cpp" "${P710_ENGINE_ROOT}/Tactical/Vehicles.cpp"
++                      "${P710_ENGINE_ROOT}/Tactical/Soldier Profile.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/DynamicDialogue.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Keys.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/bullets.cpp"
+@@ -436,6 +437,7 @@
+                       "${P710_ENGINE_ROOT}/Tactical/Tactical Save.cpp" APPEND PROPERTY COMPILE_DEFINITIONS
+     "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,p710_engine_Tactical>:P710_RUST_SAVE>")
+   set_property(SOURCE "${P710_ENGINE_ROOT}/Tactical/Squads.cpp" "${P710_ENGINE_ROOT}/Tactical/Vehicles.cpp"
++                      "${P710_ENGINE_ROOT}/Tactical/Soldier Profile.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/DynamicDialogue.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/Keys.cpp"
+                       "${P710_ENGINE_ROOT}/Tactical/bullets.cpp"
+@@ -1770,6 +1772,7 @@
+ add_test(NAME save.input_clock_entry COMMAND p710_native_save_input_tests --clock-entry)
+ add_test(NAME save.merc_writers COMMAND p710_native_save_input_tests --merc-writers)
+ target_link_options(p710_native_save_input_tests PRIVATE "LINKER:--wrap=_Z14InitVIPSectorsv")
++add_test(NAME save.load_campaign COMMAND p710_native_save_input_tests --load-campaign)
+ add_test(NAME save.load_blocks COMMAND p710_native_save_input_tests --load-blocks)
+ add_test(NAME save.input_slot COMMAND p710_native_save_input_tests --invalid-slot)
+ if(P710_RUST_SAVE)
+diff --git a/tests/native-core/native_save_input_tests.cpp b/tests/native-core/native_save_input_tests.cpp
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -34,6 +34,216 @@
+ #include <cstring>
+ 
+ #include "screenids.h"
++#include "BufferMan.h"
++#include "mercs.h"
++#include "Soldier Profile.h"
++#include "LuaInitNPCs.h"
++#include "Vehicles.h"
++#include "email.h"
++#include "strategicmap.h"
++#include "BriefingRoom_Data.h"
++#include "Encyclopedia_new.h"
++#include <vector>
++extern BOOLEAN AutoSaveToSlot[5];
++extern UINT8 gubMercArray[NUM_PROFILES], NUMBER_OF_MERCS, NUMBER_OF_BAD_MERCS, LAST_MERC_ID;
++extern "C" BOOLEAN __real__Z18LoadDataFromBufferPvRPciPKc(void*, char*&, int, const char*);
++BOOLEAN LoadLuaGlobalFromSavedGame(CHAR8**);
++BOOLEAN LoadBriefingRoomFromSavedGame(CHAR8**);
++BOOLEAN LoadNewVehiclesFromSaveGame(CHAR8**);
++BOOLEAN LoadNewSystemMercsFromSaveGame(CHAR8**);
++BOOLEAN LoadEncyclopediaItemVisibility(CHAR8**);
++BOOLEAN LoadDataSaveFromSavedGame(CHAR8**);
++BOOLEAN LoadNewMercsFromSavedGame(CHAR8**);
++BOOLEAN LoadNewEmailDataFromSavedGame(CHAR8**);
++BOOLEAN LoadHiddenTownFromSavedGame(CHAR8**);
++namespace campaign_test {
++struct Field { void* data; int size; const char* label; };
++static std::vector<Field> fields;
++static bool active;
++static int step, limit, fault, offset, cases;
++static void check(bool ok) {
++    if (!ok) {
++        std::fprintf(stderr, "campaign %d step=%d limit=%d fault=%d offset=%d\n", cases, step, limit, fault, offset);
++        std::abort();
++    }
++}
++static BOOLEAN transfer(void* dst, char*& cursor, int size, const char* label) {
++    check(step < int(fields.size()));
++    auto f = fields[step++];
++    check((!f.data || f.data == dst) && size == f.size && !std::strcmp(label, f.label));
++    check(cursor == gpLoadBufferStart + offset);
++    if (step == limit) {
++        if (fault == 2) throw step;
++        if (fault == 3) return FALSE;
++        if (fault == 4) { ++cursor; ++offset; return FALSE; }
++    }
++    const auto rc = __real__Z18LoadDataFromBufferPvRPciPKc(dst, cursor, size, label);
++    check(bool(rc) == (step != limit || fault != 1));
++    if (rc) offset += size;
++    if (step == limit && fault == 5) return FALSE;
++    return rc;
++}
++using Reader = BOOLEAN (*)(CHAR8**);
++static void matrix(Reader read, int variant = 0) {
++    int bytes = 0;
++    for (auto f : fields) bytes += f.size;
++    std::vector<char> input(bytes + 4);
++    char* start = input.data() + 3;
++    for (int i = 0; i < bytes; ++i) start[i] = char(i * 19 + 27);
++    const bool merc = read == LoadNewMercsFromSavedGame, types = read == LoadNewSystemMercsFromSaveGame;
++    const bool slots = read == LoadDataSaveFromSavedGame, mail = read == LoadNewEmailDataFromSavedGame;
++    const bool briefing = read == LoadBriefingRoomFromSavedGame, vehicle = read == LoadNewVehiclesFromSaveGame;
++    std::vector<Email> messages(mail ? variant : 0);
++    if (merc) {
++        CONTITION_FOR_MERC_AVAILABLE saved[NUM_PROFILES]{};
++        saved[0].ProfilId = saved[1].ProfilId = 255;
++        saved[0].NewMercsAvailable = 9;
++        saved[0].StartMercsAvailable = TRUE;
++        saved[254].ProfilId = 3;
++        saved[254].NewMercsAvailable = 7;
++        std::memcpy(start, saved, sizeof(saved));
++    }
++    if (types) {
++        std::memset(start, 255, bytes);
++        for (int k = 0; k < 6; ++k) {
++            start[k * 255 + k] = char(k);
++            start[k * 255 + 254] = char(254);
++        }
++    }
++    if (slots) {
++        std::memset(start, 2, 5);
++        if (variant < 5) start[variant] = TRUE;
++        if (!variant) start[3] = TRUE;
++    }
++    auto run = [&](int stop, int mode, int size) {
++        ++cases; step = 0; limit = stop; fault = mode; offset = 3;
++        gpLoadBufferStart = input.data(); giLoadBufferSize = size + 3; gfBufferLoadFailed = mode == 6;
++        char* cursor = start;
++        for (auto f : fields) if (f.data) std::memset(f.data, 85, f.size);
++        CONTITION_FOR_MERC_AVAILABLE expected[NUM_PROFILES]{};
++        if (merc) {
++            gGameExternalOptions.fAllMercsAvailable = FALSE;
++            expected[0].ProfilId = expected[1].ProfilId = 255;
++            expected[2].ProfilId = 42; expected[254].ProfilId = 3;
++            for (auto& m : expected) { m.usDay = 77; m.NewMercsAvailable = 4; }
++            std::memcpy(gConditionsForMercAvailability, expected, sizeof(expected));
++            std::memset(gubMercArray, 85, NUM_PROFILES);
++            LAST_MERC_ID = NUMBER_OF_MERCS = NUMBER_OF_BAD_MERCS = LaptopSaveInfo.gubLastMercIndex = 85;
++        }
++        if (types) {
++            std::memset(gProfileType, 85, NUM_PROFILES);
++            for (auto& profile : gMercProfiles) profile.Type = 5;
++        }
++        if (mail) {
++            pEmailList = messages.empty() ? nullptr : messages.data();
++            for (int i = 0; i < variant; ++i) {
++                messages[i].Next = i+1 == variant ? nullptr : &messages[i+1];
++                messages[i].EmailVersion = 85; messages[i].EmailType = 97;
++            }
++        }
++        if (briefing) for (auto* list : {gBriefingRoomData, gBriefingRoomSpecialMissionData}) {
++            for (int i = 0; i < NUM_MISSION; ++i) {
++                list[i].Hidden = 85; list[i].CheckMission = 79; list[i].uiIndex = 61;
++            }
++        }
++        const bool overflow = mail && variant > EMAIL_VAL;
++        const bool fallback = briefing && stop == 1 && (mode == 1 || mode == 3 || mode == 5);
++        const bool success = (!stop && !overflow) || fallback;
++        active = true;
++        try { auto rc = read(&cursor); check(mode != 2 && rc == success); }
++        catch (int value) { check(mode == 2 && value == stop); }
++        active = false;
++        check(gfBufferLoadFailed == (mode == 1 || mode == 6 || overflow));
++        check(cursor == (vehicle && stop ? start : input.data() + offset));
++        check(step == (overflow ? 0 : stop && !(fallback && mode == 5) ? stop : int(fields.size())));
++        int done = step - (stop && (mode != 5 || types));
++        int pos = 0;
++        for (int i = 0; i < int(fields.size()); ++i) {
++            auto f = fields[i];
++            if (f.data && !slots) {
++                if (i < done) check(!std::memcmp(f.data, start + pos, f.size));
++                else for (int j = 0; j < f.size; ++j) check(static_cast<UINT8*>(f.data)[j] == 85);
++            }
++            pos += f.size;
++        }
++        if (merc) {
++            if (success) {
++                expected[0].NewMercsAvailable = expected[1].NewMercsAvailable = 9;
++                expected[0].StartMercsAvailable = expected[1].StartMercsAvailable = 1;
++                expected[254].NewMercsAvailable = 7;
++            }
++            check(!std::memcmp(expected, gConditionsForMercAvailability, sizeof(expected)));
++            for (int i = 0; i < 255; ++i) check(gubMercArray[i] == (success ? expected[i].ProfilId : 85));
++            check(NUMBER_OF_MERCS == (success ? 4 : 85) && LAST_MERC_ID == (success ? 3 : 85));
++            check(NUMBER_OF_BAD_MERCS == (success ? 1 : 85) && LaptopSaveInfo.gubLastMercIndex == NUMBER_OF_BAD_MERCS);
++        }
++        if (types) for (int i = 0; i < 255; ++i) {
++            int type = i == 254 ? done : i < done ? i+1 : 0;
++            check(gProfileType[i] == type && gMercProfiles[i].Type == (success ? type : 5));
++        }
++        if (slots) for (int i = 0; i < 5; ++i) {
++            int expectedSlot = done ? start[i] : 85;
++            if (success && variant < 5 && i == variant) expectedSlot = 0;
++            if (success && variant < 5 && i == (variant+1)%5) expectedSlot = 1;
++            check(AutoSaveToSlot[i] == expectedSlot);
++        }
++        if (mail) for (int i = 0; i < variant; ++i) {
++            check(messages[i].EmailVersion == (success ? gEmailT[i].EmailVersion : 85));
++            check(messages[i].EmailType == 97 && messages[i].Next == (i+1 == variant ? nullptr : &messages[i+1]));
++        }
++        if (briefing) for (int k = 0; k < 2; ++k) {
++            auto* target = k ? gBriefingRoomSpecialMissionData : gBriefingRoomData;
++            auto* saved = k ? saveBriefingRoomSpecialMissionData : saveBriefingRoomData;
++            const bool published = k ? success && done == 2 : done > 0;
++            for (int i = 0; i < NUM_MISSION; ++i) {
++                check(target[i].uiIndex == 61 && target[i].Hidden == (published ? saved[i].Hidden : 85));
++                check(target[i].CheckMission == (published ? saved[i].CheckMission : 79));
++            }
++        }
++    };
++    run(0, 0, bytes);
++    if (!mail || variant <= EMAIL_VAL) {
++        int pos = 0;
++        for (int i = 0; i < int(fields.size()); ++i) {
++            for (int mode : {1, 2, 3, 4, 5}) {
++                run(i+1, mode, mode == 1 ? pos + fields[i].size - 1 : bytes);
++                run(0, 0, bytes + 1);
++            }
++            pos += fields[i].size;
++        }
++        run(0, 6, bytes);
++    }
++    pEmailList = nullptr; gpLoadBufferStart = nullptr; giLoadBufferSize = 0;
++}
++static int test() {
++    fields = {{nullptr, sizeof(gConditionsForMercAvailability), "ConditionsForMercAvailabilityLoad"}};
++    matrix(LoadNewMercsFromSavedGame);
++    fields.assign(6, {nullptr, NUM_PROFILES, "New System Mercs Profiles"});
++    matrix(LoadNewSystemMercsFromSaveGame);
++    fields = {{gLuaGlobal, sizeof(gLuaGlobal), "gLuaGlobal"}};
++    matrix(LoadLuaGlobalFromSavedGame);
++    char* empty = nullptr;
++    check(!LoadNewVehiclesFromSaveGame(nullptr) && !LoadNewVehiclesFromSaveGame(&empty));
++    fields = {{nullptr, sizeof(NEW_CAR)*NUM_PROFILES, "obsolete vehicle definitions"}};
++    matrix(LoadNewVehiclesFromSaveGame);
++    fields = {{AutoSaveToSlot, 5, "AutoSaveToSlot"}};
++    for (int i = 0; i <= 5; ++i) matrix(LoadDataSaveFromSavedGame, i);
++    fields = {{gEmailT, sizeof(gEmailT), "gEmailT"}};
++    for (int count : {0, 1, 4000, 4001, 3999}) matrix(LoadNewEmailDataFromSavedGame, count);
++    fields = {{gfHiddenTown, sizeof(gfHiddenTown), "gfHiddenTown"},
++              {gfDrawHiddenTown, sizeof(gfDrawHiddenTown), "gfDrawHiddenTown"},
++              {gfIconTown, sizeof(gfIconTown), "gfIconTown"}};
++    matrix(LoadHiddenTownFromSavedGame);
++    fields = {{saveBriefingRoomData, sizeof(saveBriefingRoomData), "saveBriefingRoomData"},
++              {saveBriefingRoomSpecialMissionData, sizeof(saveBriefingRoomSpecialMissionData), "saveBriefingRoomSpecialMissionData"}};
++    matrix(LoadBriefingRoomFromSavedGame);
++    fields = {{gbEncyclopediaData_ItemVisible, MAXITEMS, "Encyclopedia Item Visibility"}};
++    matrix(LoadEncyclopediaItemVisibility);
++    std::printf("PASS: %d campaign reads, partial states, throws and followups\n", cases);
++    return 0;
++}
++}
++
+ #include "opplist.h"
+ #include "random.h"
+ #include "Meanwhile.h"
+@@ -2777,6 +2987,7 @@
+ 
+ extern "C" BOOLEAN __wrap__Z18LoadDataFromBufferPvRPciPKc(
+     void* destination, char*& cursor, int length, const char* label) {
++    if (campaign_test::active) return campaign_test::transfer(destination, cursor, length, label);
+     if (block_test::active) return block_test::transfer(destination,cursor,length,label);
+     if (!p.active)
+         return __real__Z18LoadDataFromBufferPvRPciPKc(destination, cursor, length, label);
+@@ -4413,6 +4624,7 @@
+ void chainCallerStart(unsigned fault, bool current);
+ unsigned chainCallerCount();
+ int main(int argc, char** argv) {
++    if (argc == 2 && !std::strcmp(argv[1], "--load-campaign")) return campaign_test::test();
+     if (argc == 2 && !std::strcmp(argv[1], "--load-blocks")) return block_test::test();
+     if (argc == 2 && !std::strcmp(argv[1], "--merc-writers")) return merc_test::matrix();
+     if (argc == 2 && !std::strcmp(argv[1], "--save-pause")) return saveEntryMatrix(false, false, false, false, true, true);

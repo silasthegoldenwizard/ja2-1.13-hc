@@ -20,6 +20,83 @@ pub fn count(count: u32) -> u8 {
     count.min(32) as u8
 }
 
+/// Head and next classify the live native cursor: end, temporary, permanent.
+/// The count byte and the node's Save status have different success rules.
+pub fn write(host: &mut impl super::object_write::Host) -> Result<bool, super::IoAbort> {
+    const HEAD: u8 = 0;
+    const NEXT: u8 = 1;
+    const COUNT: u8 = 2;
+    const SAVE: u8 = 3;
+    let mut node = host.event(HEAD, 0, false)?;
+    let mut permanent = 0u32;
+    while node != 0 {
+        if node == 2 {
+            permanent = permanent.saturating_add(1);
+        }
+        node = host.event(NEXT, 0, false)?;
+    }
+    let mut remaining = count(permanent);
+    if host.event(COUNT, u32::from(remaining), false)? != 1 {
+        return Ok(false);
+    }
+    node = host.event(HEAD, 0, false)?;
+    while node != 0 {
+        if node == 2 {
+            if remaining == 0 {
+                break;
+            }
+            if host.event(SAVE, 0, false)? == 0 {
+                return Ok(false);
+            }
+            remaining -= 1;
+        }
+        node = host.event(NEXT, 0, false)?;
+    }
+    Ok(true)
+}
+
+#[test]
+fn schedule_write_live_passes_and_status() {
+    struct Trace<'a>(&'a [(u8, u32, u32)]);
+    impl super::object_write::Host for Trace<'_> {
+        fn event(&mut self, op: u8, value: u32, map: bool) -> Result<u32, super::IoAbort> {
+            let Some((&(action, expected, result), rest)) = self.0.split_first() else {
+                return Err(super::IoAbort);
+            };
+            self.0 = rest;
+            assert_eq!((op, value, map), (action, expected, false));
+            Ok(result)
+        }
+    }
+    assert_eq!(count(u32::MAX), 32);
+    let path = [
+        (0, 0, 1),
+        (1, 0, 2),
+        (1, 0, 0),
+        (2, 1, 1),
+        (0, 0, 2),
+        (3, 0, 255),
+        (1, 0, 1),
+        (1, 0, 2),
+    ];
+    for i in 0..=path.len() {
+        let mut h = Trace(&path[..i]);
+        assert_eq!(
+            write(&mut h),
+            if i == path.len() {
+                Ok(true)
+            } else {
+                Err(super::IoAbort)
+            }
+        );
+        assert!(h.0.is_empty());
+    }
+    assert_eq!(write(&mut Trace(&[(0, 0, 0), (2, 0, 2)])), Ok(false));
+    let mut short = path;
+    short[5].2 = 0;
+    assert_eq!(write(&mut Trace(&short[..6])), Ok(false));
+}
+
 pub fn order(mut times: [u16; 4]) -> [u8; 3] {
     let mut plan = [0; 3];
     for (i, step) in (0_u8..3).zip(&mut plan) {

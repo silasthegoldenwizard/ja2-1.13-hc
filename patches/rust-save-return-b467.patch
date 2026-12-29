@@ -1,0 +1,358 @@
+diff --git a/Ja2/SaveEntry.inc b/Ja2/SaveEntry.inc
+--- a/Ja2/SaveEntry.inc
++++ b/Ja2/SaveEntry.inc
+@@ -1,6 +1,7 @@
+     Ja2HeaderStatePlan headerStatePlan{};
+     Ja2DescriptionPlan descriptionPlan{};
+     Ja2HeaderSectorPlan headerSectorPlan{};
++    Ja2SaveReturnPlan saveReturnPlan{};
+     {
+         static_assert(INT_MIN == INT32_MIN && INT_MAX == INT32_MAX && UINT8_MAX == 255);
+         static_assert(NUM_SAVE_GAMES == 255 && EARLIST_SPECIAL_SAVE == 247 && SAVE__END_TURN_NUM == 248);
+@@ -38,6 +39,12 @@
+                 for (unsigned attempt = 0; attempt < 2 && !ready; ++attempt) {
+                     headerSectorPlan = ja2_save_header_sector_plan();
+                     ready = ja2_save_header_sector_plan_confirm(headerSectorPlan) == 1;
++                }
++                if (!ready) return FALSE;
++                ready = false;
++                for (unsigned attempt = 0; attempt < 2 && !ready; ++attempt) {
++                    saveReturnPlan = ja2_save_return_plan();
++                    ready = ja2_save_return_plan_confirm(saveReturnPlan) == 1;
+                 }
+                 if (!ready) return FALSE;
+                 alreadySaving = true;
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -6811,6 +6811,12 @@
+ 	SetMusicMode( GetMusicMode() );
+ 
+ 	//Unset the fact that we are saving a game
++#ifdef P710_RUST_SAVE
++    {
++        unsigned edge = 0;
++#include "SaveReturn.inc"
++    }
++#else
+ 	gTacticalStatus.uiFlags &= ~LOADING_SAVED_GAME;
+ 
+ 	UnPauseAfterSaveGame();
+@@ -6834,6 +6840,7 @@
+ 	TimingLogStop();
+ #endif
+ 	return( TRUE );
++#endif
+ 
+ 	//if there is an error saving the game
+ FAILED_TO_SAVE:
+@@ -6847,6 +6854,12 @@
+ 
+ 	FileClose( hFile );
+ 
++#ifdef P710_RUST_SAVE
++    {
++        unsigned edge = 11;
++#include "SaveReturn.inc"
++    }
++#else
+ 	if ( fWePausedIt )
+ 	{
+ 		UnPauseAfterSaveGame();
+@@ -6880,6 +6893,7 @@
+ 
+ 	alreadySaving = false;
+ 	return( FALSE );
++#endif
+ }
+ 
+ 
+diff --git a/Ja2/SaveReturn.inc b/Ja2/SaveReturn.inc
+new file mode 100644
+--- /dev/null
++++ b/Ja2/SaveReturn.inc
+@@ -0,0 +1,39 @@
++        // The confirmed paths terminate with a return, including builds
++        // where beta checks or timing calls compile out.
++        for (;;) {
++            edge = saveReturnPlan.next[edge];
++            switch (edge) {
++            case 1: gTacticalStatus.uiFlags &= ~LOADING_SAVED_GAME; break;
++            case 2:
++            case 13: UnPauseAfterSaveGame(); break;
++#ifdef JA2BETAVERSION
++            case 3:
++            case 15: InitShutDownMapTempFileTest(FALSE, "SaveMapTempFile", ubSaveGameID); break;
++            case 4: ValidateSoldierInitLinks(2); break;
++#endif
++            case 5:
++            case 16: NextLoopCheckForEnoughFreeHardDriveSpace(); break;
++            case 6:
++            case 21: alreadySaving = false; break;
++#if LOADSAVEGAME_LOGTIME
++            case 7: TimingLog("Update functions", 9); break;
++            case 8: TimingLogTotalTime("SaveSavedGame total", 9); break;
++            case 9: TimingLogStop(); break;
++#endif
++            case 10: return TRUE;
++            case 12: if (!fWePausedIt) edge = 23; break;
++            case 14: ScreenMsg(FONT_MCOLOR_WHITE, MSG_INTERFACE, zSaveLoadText[SLG_SAVE_GAME_ERROR]); break;
++            case 17:
++#ifdef JA2BETAVERSION
++                if (fDisableDueToBattleRoster || fDisableMapInterfaceDueToBattle) break;
++#endif
++                edge = 24;
++                break;
++#ifdef JA2BETAVERSION
++            case 18: gubReportMapscreenLock = 2; break;
++#endif
++            case 19: Assert(guiCurrentSaveGameVersion == SAVE_GAME_VERSION); break;
++            case 20: guiCurrentSaveGameVersion = SAVE_GAME_VERSION; break;
++            case 22: return FALSE;
++            }
++        }
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1360,6 +1360,7 @@
+   "LINKER:--wrap=_ZN3ja26native10FormatWideEPwmPKwz"
+   "LINKER:--wrap=_Z40NewWayOfSavingEnemyAndCivliansToTempFilessahh"
+   "LINKER:--wrap=_Z9FileWritejPKvjPj"
++  "LINKER:--wrap=_Z9ScreenMsgthPKwz"
+   "LINKER:--wrap=_Z21SetCurrentWorldSectorssa"
+   "LINKER:--wrap=_Z46LoadCurrentSectorsInformationFromTempItemsFilev"
+   "LINKER:--wrap=_Z41InitExitGameDialogBecauseFileHackDetectedv"
+@@ -1424,6 +1425,7 @@
+   "LINKER:--wrap=_Z38LoadUnderGroundSectorInfoFromSavedGamePPc" "LINKER:--wrap=_Z33UpdateFortificationPossibleAmountv"
+   "LINKER:--wrap=_Z30LoadSquadInfoFromSavedGameFilePPc" "LINKER:--wrap=_Z44LoadStrategicMovementGroupsFromSavedGameFilePPc"
+   "LINKER:--wrap=_Z33LoadMapTempFilesFromSavedGameFilePPc")
++add_test(NAME save.save_return COMMAND p710_native_save_input_tests --save-return)
+ add_test(NAME save.header_sector COMMAND p710_native_save_input_tests --header-sector)
+ add_test(NAME save.description COMMAND p710_native_save_input_tests --description)
+ add_test(NAME save.header_state COMMAND p710_native_save_input_tests --header-state)
+@@ -1464,6 +1466,7 @@
+   add_test(NAME save.chain_dispatch COMMAND p710_native_save_input_tests --chain-dispatch)
+   add_test(NAME save.gate_effects COMMAND p710_native_save_input_tests --gate-effects)
+   add_test(NAME save.prefix_effects COMMAND p710_native_save_input_tests --prefix-effects)
++  add_test(NAME save.save_return_effects COMMAND p710_native_save_input_tests --save-return-effects)
+   add_test(NAME save.header_sector_effects COMMAND p710_native_save_input_tests --header-sector-effects)
+   add_test(NAME save.description_effects COMMAND p710_native_save_input_tests --description-effects)
+   add_test(NAME save.header_state_effects COMMAND p710_native_save_input_tests --header-state-effects)
+@@ -1491,6 +1494,7 @@
+     "LINKER:--wrap=ja2_save_refuel_sites_confirm"
+     "LINKER:--wrap=ja2_save_resume_plan_confirm"
+     "LINKER:--wrap=ja2_save_inventory_load_confirm"
++    "LINKER:--wrap=ja2_save_return_plan" "LINKER:--wrap=ja2_save_return_plan_confirm"
+     "LINKER:--wrap=ja2_save_header_sector_plan" "LINKER:--wrap=ja2_save_header_sector_plan_confirm"
+     "LINKER:--wrap=ja2_save_description_plan" "LINKER:--wrap=ja2_save_description_plan_confirm"
+     "LINKER:--wrap=ja2_save_header_state_plan" "LINKER:--wrap=ja2_save_header_state_plan_confirm"
+diff --git a/tests/native-core/native_save_input_tests.cpp b/tests/native-core/native_save_input_tests.cpp
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -19,6 +19,8 @@
+ #include "FileMan.h"
+ #include "FileManBackend.h"
+ #include "native_format.h"
++#include "message.h"
++#include "Font Control.h"
+ #ifdef P710_RUST_SAVE
+ #include "ja2_save.h"
+ #endif
+@@ -41,6 +43,8 @@
+ extern BOOLEAN gfSchedulesHosed, gfStartedFadingOut, fFirstTimeInGameScreen;
+ void PreservedGameLoadFailureCallBack(UINT8);
+ void FailedLoadingGameCallBack(UINT8);
++static bool saveReturnActive;
++static void saveReturnStep(unsigned);
+ namespace {
+ struct StopAtMap {};
+ struct FailureProbe {
+@@ -82,6 +86,7 @@
+ }
+ extern "C" void __real__Z40NextLoopCheckForEnoughFreeHardDriveSpacev();
+ extern "C" void __wrap__Z40NextLoopCheckForEnoughFreeHardDriveSpacev() {
++    if (saveReturnActive) return saveReturnStep(22);
+     if (!failure.active) return __real__Z40NextLoopCheckForEnoughFreeHardDriveSpacev();
+     requireRoute(failure.dialogs == 1 && !failure.disk++);
+     failure.flags |= unsigned(gfSchedulesHosed) << 24;
+@@ -1726,6 +1731,10 @@
+     } catch (...) { mark(ReadError); throw; }
+ }
+ extern "C" void __wrap__Z9FileClosej(HWFILE file) {
++    if (saveReturnActive) {
++        if (file != 0) std::abort();
++        return saveReturnStep(19);
++    }
+     if (soldierMail && p.active && reports >= 5) {
+         check(file == 500 + opens && ++closes == opens);
+         return;
+@@ -2990,6 +2999,9 @@
+     INT16 x, y;
+     INT8 z;
+ } sectorProbe;
++struct {
++    unsigned fault, plans, checks;
++} saveReturnProbe;
+ struct SaveProbe {
+     bool active, paused;
+     int id;
+@@ -3007,6 +3019,21 @@
+ }
+ }
+ #ifdef P710_RUST_SAVE
++extern "C" decltype(ja2_save_return_plan) __real_ja2_save_return_plan;
++extern "C" Ja2SaveReturnPlan __wrap_ja2_save_return_plan() {
++    entryCheck(!alreadySaving && !saving.step && sectorProbe.plans && sectorProbe.plans == sectorProbe.checks &&
++               saveReturnProbe.plans == saveReturnProbe.checks && saving.id != 247 && saving.id <= 255);
++    auto plan = __real_ja2_save_return_plan();
++    ++saveReturnProbe.plans;
++    if (saveReturnProbe.fault == 2 || (saveReturnProbe.fault == 1 && saveReturnProbe.plans == 1)) plan.next[23] ^= 1;
++    return plan;
++}
++extern "C" decltype(ja2_save_return_plan_confirm) __real_ja2_save_return_plan_confirm;
++extern "C" uint8_t __wrap_ja2_save_return_plan_confirm(Ja2SaveReturnPlan plan) {
++    entryCheck(!alreadySaving && !saving.step && saveReturnProbe.plans == ++saveReturnProbe.checks);
++    const auto status = __real_ja2_save_return_plan_confirm(plan);
++    return saveReturnProbe.fault == 4 || (saveReturnProbe.fault == 3 && saveReturnProbe.checks == 1) ? 2 : status;
++}
+ extern "C" decltype(ja2_save_header_sector_plan) __real_ja2_save_header_sector_plan;
+ extern "C" Ja2HeaderSectorPlan __wrap_ja2_save_header_sector_plan() {
+     entryCheck(!alreadySaving && !saving.step && description.plans && description.plans == description.checks &&
+@@ -3193,6 +3220,7 @@
+ extern "C" BOOLEAN __wrap__Z43SaveCurrentSectorsInformationToTempItemFilev() {
+     if (!saving.active) return __real__Z43SaveCurrentSectorsInformationToTempItemFilev();
+     entryStep(17);
++    if (saveReturnActive) return FALSE;
+     if (sectorActive) return TRUE;
+     if (descriptionActive) {
+         static CHAR16 quick[] = L"Q%1", blank[] = L"", missing[] = L"NA";
+@@ -3305,12 +3333,45 @@
+     entryStep(22);
+     throw EntryStop{};
+ }
+-static int saveEntryMatrix(bool effects, bool header = false, bool descriptions = false, bool sectors = false) {
++static void saveReturnStep(unsigned step) {
++    entryCheck(gTacticalStatus.uiFlags == (tacticalSentinel | LOADING_SAVED_GAME) &&
++               guiCurrentSaveGameVersion == SAVE_GAME_VERSION);
++    if (step == 21 && (saving.paused || guiCurrentScreen == SAVE_LOAD_SCREEN)) {
++        entryCheck(saving.step == 19);
++        saving.step = 20;
++    }
++    entryStep(step);
++    if (step == 19) {
++        static CHAR16 late[] = L"After close";
++        zSaveLoadText[SLG_SAVE_GAME_ERROR] = late;
++    }
++}
++extern "C" void __real__Z9ScreenMsgthPKwz(UINT16, UINT8, const CHAR16*, ...);
++extern "C" void __wrap__Z9ScreenMsgthPKwz(UINT16 color, UINT8 priority, const CHAR16* format, ...) {
++    if (!saveReturnActive) {
++        CHAR16 text[512]{};
++        va_list args;
++        va_start(args, format);
++        ja2::native::VFormatWide(text, 512, format, args);
++        va_end(args);
++        return __real__Z9ScreenMsgthPKwz(color, priority, L"%s", text);
++    }
++    entryCheck(color == FONT_MCOLOR_WHITE);
++    if (priority == MSG_ERROR) {
++        entryCheck(!std::wcscmp(format, L"ERROR in SaveCurrentSectorsInformationToTempItemFile()"));
++        return saveReturnStep(18);
++    }
++    entryCheck(priority == MSG_INTERFACE && format == zSaveLoadText[SLG_SAVE_GAME_ERROR] &&
++               !std::wcscmp(format, L"After close"));
++    saveReturnStep(21);
++}
++static int saveEntryMatrix(bool effects, bool header = false, bool descriptions = false, bool sectors = false, bool returns = false) {
+     static STR16 messages[MSG_SAVE_END_TURN_SAVE_SAVING_TEXT + 1]{}, texts[SLG_SAVING_GAME_MESSAGE + 1]{};
+     static CHAR16 timed[] = L"Auto", turn[] = L"Turn", normal[] = L"Normal", desc[] = L"Fixture";
+     static CHAR16 ext[] = L"sav", save[] = L"Slot";
+     descriptionActive = descriptions;
+     sectorActive = sectors;
++    saveReturnActive = returns;
+     if (sectors) {
+         messages[MSG_QUICKSAVE_NAME] = save;
+         gGameExternalOptions.fEnableInventoryPoolQ = FALSE;
+@@ -3330,6 +3391,11 @@
+         headerProbe.plans = headerProbe.checks = 0;
+         description.plans = description.checks = description.formats = 0;
+         sectorProbe.plans = sectorProbe.checks = 0;
++        saveReturnProbe.plans = saveReturnProbe.checks = 0;
++        if (returns) {
++            texts[SLG_SAVE_GAME_ERROR] = normal;
++            guiCurrentSaveGameVersion = SAVE_GAME_VERSION;
++        }
+         if (descriptions) {
+             std::wmemset(description.text, L'!', 12);
+             description.text[1] = L'A';
+@@ -3355,9 +3421,13 @@
+         const bool slot = id != 247 && id <= 255 && fault != 2 && fault != 4;
+         const bool ready = slot && headerProbe.fault != 2 && headerProbe.fault != 4;
+         const bool described = ready && description.fault != 2 && description.fault != 4;
+-        const bool accept = described && sectorProbe.fault != 2 && sectorProbe.fault != 4;
++        const bool located = described && sectorProbe.fault != 2 && sectorProbe.fault != 4;
++        const bool accept = located && saveReturnProbe.fault != 2 && saveReturnProbe.fault != 4;
+         const bool complete = accept && stop >= 11;
+-        entryCheck(stopped == accept && alreadySaving == accept && saving.step == (accept ? stop : 0u));
++        const bool returned = returns && accept && stop == 23;
++        entryCheck(stopped == (accept && !returned) && alreadySaving == stopped &&
++                   saving.step == (returned ? 22u : accept ? stop : 0u));
++        if (returns) entryCheck(guiCurrentSaveGameVersion == SAVE_GAME_VERSION);
+         entryCheck(gubSaveGameLoc == (complete ? id : 88) &&
+                    gTacticalStatus.uiFlags == (tacticalSentinel | (complete ? LOADING_SAVED_GAME : 0)) &&
+                    fMapPanelDirty == (complete && after == MAP_SCREEN) && fTeamPanelDirty == fMapPanelDirty &&
+@@ -3367,6 +3437,7 @@
+         entryCheck(headerProbe.plans == headerProbe.checks && headerProbe.plans == (!slot ? 0u : headerProbe.fault ? 2u : 1u));
+         entryCheck(description.plans == description.checks && description.plans == (!ready ? 0u : description.fault ? 2u : 1u));
+         entryCheck(sectorProbe.plans == sectorProbe.checks && sectorProbe.plans == (!described ? 0u : sectorProbe.fault ? 2u : 1u));
++        entryCheck(saveReturnProbe.plans == saveReturnProbe.checks && saveReturnProbe.plans == (!located ? 0u : saveReturnProbe.fault ? 2u : 1u));
+ #endif
+         if (descriptions) {
+             const auto cap = description.capacity;
+@@ -3381,7 +3452,26 @@
+         }
+     };
+     auto follow = [&] { run(0, normal, GAME_SCREEN, MAP_SCREEN, true, 11, 0); };
+-    if (sectors) {
++    if (returns) {
++        auto attempt = [&](bool paused, UINT32 target, unsigned stop, unsigned fault) {
++            saveReturnProbe.fault = fault;
++            run(8, normal, GAME_SCREEN, target, paused, stop, 0);
++            saveReturnProbe.fault = 0;
++            run(0, normal, MAP_SCREEN, GAME_SCREEN, false, 23, 0);
++        };
++        if (effects) {
++            for (unsigned fault = 1; fault <= 4; ++fault) attempt(false, MAP_SCREEN, 23, fault);
++            std::puts("PASS: save return retries before alreadySaving and clean followup");
++        } else {
++            for (bool paused : {false,true}) for (auto target : {MAP_SCREEN, SAVE_LOAD_SCREEN}) {
++                for (unsigned stop = 18; stop <= 23; ++stop) {
++                    if (stop == 20 && (paused || target == SAVE_LOAD_SCREEN)) continue;
++                    attempt(paused, target, stop, 0);
++                }
++            }
++            std::puts("PASS: failed save close, pause, message, space and clean followup");
++        }
++    } else if (sectors) {
+         auto attempt = [&](SectorCase scenario, unsigned stop, unsigned fault) {
+             sectorProbe.scenario = scenario;
+             sectorProbe.fault = fault;
+@@ -3481,6 +3571,7 @@
+ }
+ extern "C" void __real__Z11UnPauseGamev();
+ extern "C" void __wrap__Z11UnPauseGamev() {
++    if (saveReturnActive) return saveReturnStep(20);
+     if (!resumed.active) return __real__Z11UnPauseGamev();
+     resumed.actions = 10 * resumed.actions + 3;
+ }
+@@ -3699,6 +3790,10 @@
+ void chainCallerStart(unsigned fault, bool current);
+ unsigned chainCallerCount();
+ int main(int argc, char** argv) {
++    if (argc == 2 && !std::strcmp(argv[1], "--save-return")) return saveEntryMatrix(false, false, false, false, true);
++#ifdef P710_RUST_SAVE
++    if (argc == 2 && !std::strcmp(argv[1], "--save-return-effects")) return saveEntryMatrix(true, false, false, false, true);
++#endif
+     if (argc == 2 && !std::strcmp(argv[1], "--header-sector")) return saveEntryMatrix(false, false, false, true);
+ #ifdef P710_RUST_SAVE
+     if (argc == 2 && !std::strcmp(argv[1], "--header-sector-effects")) return saveEntryMatrix(true, false, false, true);

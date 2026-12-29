@@ -1,0 +1,195 @@
+diff --git a/Ja2/SaveEntry.inc b/Ja2/SaveEntry.inc
+--- a/Ja2/SaveEntry.inc
++++ b/Ja2/SaveEntry.inc
+@@ -2,6 +2,7 @@
+     Ja2DescriptionPlan descriptionPlan{};
+     Ja2HeaderSectorPlan headerSectorPlan{};
+     Ja2SaveReturnPlan saveReturnPlan{};
++    Ja2WriterTailPlan writerTailPlan{};
+     {
+         static_assert(INT_MIN == INT32_MIN && INT_MAX == INT32_MAX && UINT8_MAX == 255);
+         static_assert(NUM_SAVE_GAMES == 255 && EARLIST_SPECIAL_SAVE == 247 && SAVE__END_TURN_NUM == 248);
+@@ -45,6 +46,12 @@
+                 for (unsigned attempt = 0; attempt < 2 && !ready; ++attempt) {
+                     saveReturnPlan = ja2_save_return_plan();
+                     ready = ja2_save_return_plan_confirm(saveReturnPlan) == 1;
++                }
++                if (!ready) return FALSE;
++                ready = false;
++                for (unsigned attempt = 0; attempt < 2 && !ready; ++attempt) {
++                    writerTailPlan = ja2_save_writer_tail_plan();
++                    ready = ja2_save_writer_tail_plan_confirm(writerTailPlan) == 1;
+                 }
+                 if (!ready) return FALSE;
+                 alreadySaving = true;
+diff --git a/Ja2/SaveLoadGame.cpp b/Ja2/SaveLoadGame.cpp
+--- a/Ja2/SaveLoadGame.cpp
++++ b/Ja2/SaveLoadGame.cpp
+@@ -6745,6 +6745,9 @@
+ 	}
+ 
+ 	// Flugente: dynamic dialogue
++#ifdef P710_RUST_SAVE
++#include "SaveWriterTail.inc"
++#else
+ 	if ( !SaveDynamicDialogue( hFile  ) )
+ 	{
+ 		ScreenMsg( FONT_MCOLOR_WHITE, MSG_ERROR, L"ERROR writing Dynamic Dialogue" );
+@@ -6777,6 +6780,7 @@
+ 		ScreenMsg( FONT_MCOLOR_WHITE, MSG_ERROR, L"ERROR writing rebel command data" );
+ 		goto FAILED_TO_SAVE;
+ 	}
++#endif
+ #if LOADSAVEGAME_LOGTIME
+ 	TimingLog("File read done", 10);
+ #endif
+diff --git a/Ja2/SaveWriterTail.inc b/Ja2/SaveWriterTail.inc
+new file mode 100644
+--- /dev/null
++++ b/Ja2/SaveWriterTail.inc
+@@ -0,0 +1,28 @@
++    // The entire graph was confirmed before alreadySaving. Only native calls
++    // touch the stream. Zero selects the failure edge for the current writer.
++    for (unsigned action = writerTailPlan.next[0]; action != 0; ) {
++        BOOLEAN result = FALSE;
++        switch (action) {
++        case 1: result = SaveDynamicDialogue(hFile); break;
++        case 2: result = SavePMC(hFile); break;
++        case 3: result = SaveASDData(hFile); break;
++        case 4: result = SaveIndividualMilitiaData(hFile); break;
++        case 5: result = RebelCommand::Save(hFile); break;
++        case 6:
++            ScreenMsg(FONT_MCOLOR_WHITE, MSG_ERROR, L"ERROR writing Dynamic Dialogue");
++            goto FAILED_TO_SAVE;
++        case 7:
++            ScreenMsg(FONT_MCOLOR_WHITE, MSG_ERROR, L"ERROR writing PMC data");
++            goto FAILED_TO_SAVE;
++        case 8:
++            ScreenMsg(FONT_MCOLOR_WHITE, MSG_ERROR, L"ERROR writing Arulco special division data");
++            goto FAILED_TO_SAVE;
++        case 9:
++            ScreenMsg(FONT_MCOLOR_WHITE, MSG_ERROR, L"ERROR writing individual militia data");
++            goto FAILED_TO_SAVE;
++        case 10:
++            ScreenMsg(FONT_MCOLOR_WHITE, MSG_ERROR, L"ERROR writing rebel command data");
++            goto FAILED_TO_SAVE;
++        }
++        action = writerTailPlan.next[result ? action : action + 5];
++    }
+diff --git a/platform/linux/CMakeLists.txt b/platform/linux/CMakeLists.txt
+--- a/platform/linux/CMakeLists.txt
++++ b/platform/linux/CMakeLists.txt
+@@ -1467,6 +1467,7 @@
+   add_test(NAME save.chain_dispatch COMMAND p710_native_save_input_tests --chain-dispatch)
+   add_test(NAME save.gate_effects COMMAND p710_native_save_input_tests --gate-effects)
+   add_test(NAME save.prefix_effects COMMAND p710_native_save_input_tests --prefix-effects)
++  add_test(NAME save.writer_tail_effects COMMAND p710_native_save_input_tests --writer-tail-effects)
+   add_test(NAME save.save_pause_effects COMMAND p710_native_save_input_tests --save-pause-effects)
+   add_test(NAME save.save_return_effects COMMAND p710_native_save_input_tests --save-return-effects)
+   add_test(NAME save.header_sector_effects COMMAND p710_native_save_input_tests --header-sector-effects)
+@@ -1496,6 +1497,7 @@
+     "LINKER:--wrap=ja2_save_refuel_sites_confirm"
+     "LINKER:--wrap=ja2_save_resume_plan_confirm"
+     "LINKER:--wrap=ja2_save_inventory_load_confirm"
++    "LINKER:--wrap=ja2_save_writer_tail_plan" "LINKER:--wrap=ja2_save_writer_tail_plan_confirm"
+     "LINKER:--wrap=ja2_save_return_plan" "LINKER:--wrap=ja2_save_return_plan_confirm"
+     "LINKER:--wrap=ja2_save_header_sector_plan" "LINKER:--wrap=ja2_save_header_sector_plan_confirm"
+     "LINKER:--wrap=ja2_save_description_plan" "LINKER:--wrap=ja2_save_description_plan_confirm"
+diff --git a/tests/native-core/native_save_input_tests.cpp b/tests/native-core/native_save_input_tests.cpp
+--- a/tests/native-core/native_save_input_tests.cpp
++++ b/tests/native-core/native_save_input_tests.cpp
+@@ -3003,6 +3003,9 @@
+     unsigned fault, plans, checks;
+ } saveReturnProbe;
+ struct {
++    unsigned plans, checks, fault, edge;
++} tailProbe;
++struct {
+     bool active;
+     BOOLEAN paused;
+     UINT32 afterQuery, afterClose;
+@@ -3025,6 +3028,22 @@
+ }
+ }
+ #ifdef P710_RUST_SAVE
++extern "C" decltype(ja2_save_writer_tail_plan) __real_ja2_save_writer_tail_plan;
++extern "C" Ja2WriterTailPlan __wrap_ja2_save_writer_tail_plan() {
++    entryCheck(!alreadySaving && !saving.step && saveReturnProbe.plans &&
++               saveReturnProbe.plans == saveReturnProbe.checks && tailProbe.plans == tailProbe.checks);
++    auto plan = __real_ja2_save_writer_tail_plan();
++    ++tailProbe.plans;
++    if (tailProbe.fault == 2 || (tailProbe.fault == 1 && tailProbe.plans == 1))
++        plan.next[tailProbe.edge] ^= 1;
++    return plan;
++}
++extern "C" decltype(ja2_save_writer_tail_plan_confirm) __real_ja2_save_writer_tail_plan_confirm;
++extern "C" uint8_t __wrap_ja2_save_writer_tail_plan_confirm(Ja2WriterTailPlan candidate) {
++    entryCheck(!alreadySaving && !saving.step && tailProbe.plans == ++tailProbe.checks);
++    const auto status = __real_ja2_save_writer_tail_plan_confirm(candidate);
++    return tailProbe.fault == 4 || (tailProbe.fault == 3 && tailProbe.checks == 1) ? 2 : status;
++}
+ extern "C" decltype(ja2_save_return_plan) __real_ja2_save_return_plan;
+ extern "C" Ja2SaveReturnPlan __wrap_ja2_save_return_plan() {
+     entryCheck(!alreadySaving && !saving.step && sectorProbe.plans && sectorProbe.plans == sectorProbe.checks &&
+@@ -3375,7 +3394,7 @@
+     saveReturnStep(21);
+ }
+ static int saveEntryMatrix(bool effects, bool header = false, bool descriptions = false, bool sectors = false,
+-                           bool returns = false, bool pauseScreens = false) {
++                           bool returns = false, bool pauseScreens = false, bool writerTail = false) {
+     static STR16 messages[MSG_SAVE_END_TURN_SAVE_SAVING_TEXT + 1]{}, texts[SLG_SAVING_GAME_MESSAGE + 1]{};
+     static CHAR16 timed[] = L"Auto", turn[] = L"Turn", normal[] = L"Normal", desc[] = L"Fixture";
+     static CHAR16 ext[] = L"sav", save[] = L"Slot";
+@@ -3402,6 +3421,7 @@
+         description.plans = description.checks = description.formats = 0;
+         sectorProbe.plans = sectorProbe.checks = 0;
+         saveReturnProbe.plans = saveReturnProbe.checks = 0;
++        tailProbe.plans = tailProbe.checks = 0;
+         if (returns) {
+             texts[SLG_SAVE_GAME_ERROR] = normal;
+             guiCurrentSaveGameVersion = SAVE_GAME_VERSION;
+@@ -3432,7 +3452,8 @@
+         const bool ready = slot && headerProbe.fault != 2 && headerProbe.fault != 4;
+         const bool described = ready && description.fault != 2 && description.fault != 4;
+         const bool located = described && sectorProbe.fault != 2 && sectorProbe.fault != 4;
+-        const bool accept = located && saveReturnProbe.fault != 2 && saveReturnProbe.fault != 4 && !pauseProbe.corrupt;
++        const bool exits = located && saveReturnProbe.fault != 2 && saveReturnProbe.fault != 4 && !pauseProbe.corrupt;
++        const bool accept = exits && tailProbe.fault != 2 && tailProbe.fault != 4;
+         const bool complete = accept && stop >= 11;
+         const bool returned = returns && accept && stop == 23;
+         entryCheck(stopped == (accept && !returned) && alreadySaving == stopped &&
+@@ -3449,6 +3470,7 @@
+         entryCheck(sectorProbe.plans == sectorProbe.checks && sectorProbe.plans == (!described ? 0u : sectorProbe.fault ? 2u : 1u));
+         entryCheck(saveReturnProbe.plans == saveReturnProbe.checks &&
+                    saveReturnProbe.plans == (!located ? 0u : saveReturnProbe.fault || pauseProbe.corrupt ? 2u : 1u));
++        entryCheck(tailProbe.plans == tailProbe.checks && tailProbe.plans == (!exits ? 0u : tailProbe.fault ? 2u : 1u));
+ #endif
+         if (descriptions) {
+             const auto cap = description.capacity;
+@@ -3463,7 +3485,17 @@
+         }
+     };
+     auto follow = [&] { run(0, normal, GAME_SCREEN, MAP_SCREEN, true, 11, 0); };
+-    if (pauseScreens) {
++    if (writerTail) {
++        for (unsigned edge = 0; edge < 11; ++edge) {
++            for (unsigned fault : {1,2,3,4}) {
++                tailProbe = {0, 0, fault, edge};
++                run(8, normal, GAME_SCREEN, MAP_SCREEN, false, 23, 0);
++                tailProbe = {};
++                run(0, normal, MAP_SCREEN, GAME_SCREEN, true, 23, 0);
++            }
++        }
++        std::puts("PASS: writer tail retries and rejection before effects with clean followup");
++    } else if (pauseScreens) {
+         auto attempt = [&](BOOLEAN paused, UINT32 query, UINT32 close, unsigned stop, unsigned corrupt) {
+             pauseProbe = {true, paused, query, close, corrupt};
+             run(8, normal, query == SAVE_LOAD_SCREEN ? GAME_SCREEN : SAVE_LOAD_SCREEN,
+@@ -3825,6 +3857,7 @@
+ int main(int argc, char** argv) {
+     if (argc == 2 && !std::strcmp(argv[1], "--save-pause")) return saveEntryMatrix(false, false, false, false, true, true);
+ #ifdef P710_RUST_SAVE
++    if (argc == 2 && !std::strcmp(argv[1], "--writer-tail-effects")) return saveEntryMatrix(true, false, false, false, true, false, true);
+     if (argc == 2 && !std::strcmp(argv[1], "--save-pause-effects")) return saveEntryMatrix(true, false, false, false, true, true);
+ #endif
+     if (argc == 2 && !std::strcmp(argv[1], "--save-return")) return saveEntryMatrix(false, false, false, false, true);
